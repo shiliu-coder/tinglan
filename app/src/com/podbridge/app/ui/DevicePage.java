@@ -115,7 +115,7 @@ public final class DevicePage extends Page {
             x.append(conn.ordinal());
             x.append('|').append(xs.hasBattery() ? 'b' : '-');
             x.append('|').append(xs.noiseMode >= 0 && conn == PodRuntime.Connection.CONNECTED ? 'n' : '-');
-            x.append('|').append(xs.noiseMode >= 0 && xs.noiseLevel >= 0 && conn == PodRuntime.Connection.CONNECTED ? 'l' : '-');
+            x.append('|').append(xs.noiseMode > 0 && xs.noiseLevel >= 0 && conn == PodRuntime.Connection.CONNECTED ? 'l' : '-');
             x.append('|').append(xs.eqPreset >= 0 && conn == PodRuntime.Connection.CONNECTED ? 'e' : '-');
             x.append('|').append(xs.inEarRaw >= 0 ? 'i' : '-');
             if (conn == PodRuntime.Connection.CONNECTED) {
@@ -762,13 +762,16 @@ public final class DevicePage extends Page {
             TextView hint = Ui.text(ctx, "通过 SET_TARGET_INFO 切换模式，然后读取配置项 11 校准显示；请在佩戴状态操作。", 12, ctx.getColor(R.color.text3), false);
             hint.setLineSpacing(0f, 1.2f);
             nc.addView(hint);
-            if (xs.noiseMode >= 0 && xs.noiseLevel >= 0) {
+            if (xs.noiseMode > 0 && xs.noiseLevel >= 0) {
                 nc.addView(Ui.divider(ctx));
                 LinearLayout.LayoutParams llp = Ui.matchWrap();
                 llp.topMargin = Ui.dp(ctx, 8);
+                String[] levelLabels = xs.noiseMode == XiaomiProtocol.NOISE_TRANSPARENCY
+                        ? new String[]{"标准", "增强人声", "增强环境音"}
+                        : new String[]{"均衡", "轻度", "深度"};
                 nc.addView(Ui.text(ctx, "降噪等级（机型相关，配置项 11，写入后读回校验）", 13, ctx.getColor(R.color.sub), false), llp);
                 int lv = xs.noiseLevel <= 2 ? xs.noiseLevel : -1;
-                xmNoiseLevelSeg = new SegmentedControl(ctx, new String[]{"等级 0", "等级 1", "等级 2"}, lv,
+                xmNoiseLevelSeg = new SegmentedControl(ctx, levelLabels, lv,
                         i -> rt.xiaomiSetNoiseLevel(i));
                 LinearLayout.LayoutParams nllp = Ui.matchWrap();
                 nllp.topMargin = Ui.dp(ctx, 6);

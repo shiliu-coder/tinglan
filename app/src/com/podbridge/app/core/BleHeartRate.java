@@ -9,6 +9,24 @@ public final class BleHeartRate {
     private BleHeartRate() {
     }
 
+    /**
+     * True when the accessory identity belongs to Powerbeats Pro 2, whose heart
+     * rate is exposed as the standard BLE "Powerbeats HR" broadcast rather than
+     * over the AirPods AACP/RTBuddy channel. Checks the model number too so a
+     * user-renamed device still takes the BLE path.
+     */
+    public static boolean isPowerbeatsIdentity(String name, String modelNumber) {
+        if (modelNumber != null) {
+            String m = modelNumber.trim().toUpperCase(java.util.Locale.ROOT);
+            if (m.equals("A3157") || m.startsWith("A315")) return true;
+        }
+        if (name != null) {
+            String n = name.toLowerCase(java.util.Locale.ROOT);
+            return n.contains("powerbeats");
+        }
+        return false;
+    }
+
     public static final class Sample {
         public final int bpm;
         public final boolean contactSupported;
