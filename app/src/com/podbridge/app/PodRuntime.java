@@ -19,6 +19,7 @@ import android.widget.Toast;
 
 import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.Controls;
+import com.podbridge.app.core.Frames;
 import com.podbridge.app.core.GestureDetector;
 import com.podbridge.app.core.Messages;
 import com.podbridge.app.core.Proximity;
@@ -140,6 +141,7 @@ public final class PodRuntime {
     private final BleScanner scanner = new BleScanner();
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private final GestureDetector gestureDetector = new GestureDetector();
+    private final Frames.StreamDecoder streamDecoder = new Frames.StreamDecoder();
     private final IslandOverlay islandOverlay;
 
     // debug-only demo state (see enableDemoState)
@@ -152,11 +154,15 @@ public final class PodRuntime {
 
         @Override
         public void run() {
-            if (!demoMode || !finding) return;
-            scanRssi = levels[i++ % levels.length];
-            scanRssiAt = System.currentTimeMillis();
-            notifyChanged();
-            main.postDelayed(this, 1500);
+            try {
+                if (!demoMode || !finding) return;
+                scanRssi = levels[i++ % levels.length];
+                scanRssiAt = System.currentTimeMillis();
+                notifyChanged();
+                main.postDelayed(this, 1500);
+            } catch (Throwable t) {
+                Log.e(TAG, "demoScanTick failed", t);
+            }
         }
     };
 
@@ -290,15 +296,39 @@ public final class PodRuntime {
     }
 
     // ---- settings ----------------------------------------------------------
-    public boolean autoConnect() { return prefs.getBoolean(KEY_AUTO_CONNECT, true); }
-    public boolean popup() { return prefs.getBoolean(KEY_POPUP, true); }
-    public boolean earAuto() { return prefs.getBoolean(KEY_EAR_AUTO, true); }
-    public boolean stemKeys() { return prefs.getBoolean(KEY_STEM_KEYS, true); }
-    public boolean claimOwnership() { return prefs.getBoolean(KEY_CLAIM, true); }
-    public boolean headGestures() { return prefs.getBoolean(KEY_HEAD_GESTURES, true); }
-    public boolean autoReconnect() { return prefs.getBoolean(KEY_AUTO_RECONNECT, true); }
-    public int lowBatteryThreshold() { return prefs.getInt(KEY_LOW_BATTERY, 20); }
-    public boolean island() { return prefs.getBoolean(KEY_ISLAND, false); }
+    private boolean prefBool(String key, boolean def) {
+        try {
+            return prefs.getBoolean(key, def);
+        } catch (Throwable t) {
+            return def;
+        }
+    }
+
+    private int prefInt(String key, int def) {
+        try {
+            return prefs.getInt(key, def);
+        } catch (Throwable t) {
+            return def;
+        }
+    }
+
+    private String prefStr(String key, String def) {
+        try {
+            return prefs.getString(key, def);
+        } catch (Throwable t) {
+            return def;
+        }
+    }
+
+    public boolean autoConnect() { return prefBool(KEY_AUTO_CONNECT, true); }
+    public boolean popup() { return prefBool(KEY_POPUP, true); }
+    public boolean earAuto() { return prefBool(KEY_EAR_AUTO, true); }
+    public boolean stemKeys() { return prefBool(KEY_STEM_KEYS, true); }
+    public boolean claimOwnership() { return prefBool(KEY_CLAIM, true); }
+    public boolean headGestures() { return prefBool(KEY_HEAD_GESTURES, true); }
+    public boolean autoReconnect() { return prefBool(KEY_AUTO_RECONNECT, true); }
+    public int lowBatteryThreshold() { return prefInt(KEY_LOW_BATTERY, 20); }
+    public boolean island() { return prefBool(KEY_ISLAND, false); }
 
     public void setAutoConnect(boolean v) { prefs.edit().putBoolean(KEY_AUTO_CONNECT, v).apply(); notifyChanged(); }
 
@@ -354,7 +384,7 @@ public final class PodRuntime {
     }
 
     public boolean hasSavedDevice() {
-        String saved = prefs.getString(KEY_ADDRESS, null);
+        String saved = prefStr(KEY_ADDRESS, null);
         return saved != null && !saved.isEmpty();
     }
 
@@ -365,7 +395,7 @@ public final class PodRuntime {
             JSONObject o = new JSONObject();
             String name = st.name();
             if (name == null || name.isEmpty() || "AirPods".equals(name)) {
-                String saved = prefs.getString(KEY_NAME, null);
+                String saved = prefStr(KEY_NAME, null);
                 if (saved != null && !saved.isEmpty()) name = saved;
             }
             o.put("name", name == null ? "AirPods" : name);
@@ -389,7 +419,7 @@ public final class PodRuntime {
             o.put("at", System.currentTimeMillis());
             prefs.edit().putString(KEY_WIDGET, o.toString()).apply();
             PodWidgets.updateAll(app);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.w(TAG, "widget snapshot: " + e);
         }
     }
@@ -415,7 +445,7 @@ public final class PodRuntime {
     public void autoConnectIfEnabled() {
         if (demoMode) return;
         if (!autoConnect()) return;
-        String saved = prefs.getString(KEY_ADDRESS, null);
+        String saved = prefStr(KEY_ADDRESS, null);
         if (saved == null || saved.isEmpty()) return;
         if (connection != Connection.DISCONNECTED) return;
         userDisconnected = false;
@@ -557,6 +587,7 @@ public final class PodRuntime {
     private void teardownSession() {
         cancelPoll();
         client.close();
+        streamDecoder.reset();
         MediaKeys.restore(app);
         Session s = session;
         session = null;
@@ -570,18 +601,29 @@ public final class PodRuntime {
     private void handlePacket(byte[] data) {
         Session s = session;
         if (s == null) return;
-        List<Session.Event> events;
+        List<byte[]> frames;
         try {
-            events = s.ingest(data);
+            frames = streamDecoder.feed(data);
         } catch (Throwable t) {
-            Log.e(TAG, "ingest failed", t);
+            Log.e(TAG, "deframe failed", t);
+            streamDecoder.reset();
             return;
         }
-        for (Session.Event e : events) {
+        if (frames.isEmpty()) return;
+        for (byte[] frame : frames) {
+            List<Session.Event> events;
             try {
-                handleEvent(e);
+                events = s.ingest(frame);
             } catch (Throwable t) {
-                Log.e(TAG, "event handling failed", t);
+                Log.e(TAG, "ingest failed", t);
+                continue;
+            }
+            for (Session.Event e : events) {
+                try {
+                    handleEvent(e);
+                } catch (Throwable t) {
+                    Log.e(TAG, "event handling failed", t);
+                }
             }
         }
         publishState();
@@ -671,6 +713,7 @@ public final class PodRuntime {
         boolean wasActive = wasConnected || wasConnecting;
         cancelPoll();
         client.close();
+        streamDecoder.reset();
         MediaKeys.restore(app);
         session = null;
         if (s != null) s.disconnected();
@@ -705,8 +748,12 @@ public final class PodRuntime {
         error = "连接已断开，" + (delay / 1000) + " 秒后自动重连（第 " + reconnectAttempt + " 次）…";
         notifyChanged();
         reconnectRunnable = () -> {
-            reconnectRunnable = null;
-            if (connection == Connection.DISCONNECTED && !userDisconnected) connect(address);
+            try {
+                reconnectRunnable = null;
+                if (connection == Connection.DISCONNECTED && !userDisconnected) connect(address);
+            } catch (Throwable t) {
+                Log.e(TAG, "reconnect failed", t);
+            }
         };
         main.postDelayed(reconnectRunnable, delay);
     }
@@ -848,13 +895,25 @@ public final class PodRuntime {
     /** Hands the last [max] packet-log entries to [cb] on the main thread. */
     public void packetLog(int max, java.util.function.Consumer<List<Session.LogEntry>> cb) {
         if (demoMode) {
-            main.post(() -> cb.accept(Collections.emptyList()));
+            main.post(() -> {
+                try {
+                    cb.accept(Collections.emptyList());
+                } catch (Throwable t) {
+                    Log.e(TAG, "packetLog cb failed", t);
+                }
+            });
             return;
         }
         postSession(() -> {
             Session s = session;
             List<Session.LogEntry> out = s == null ? java.util.Collections.emptyList() : s.packetLog(max);
-            main.post(() -> cb.accept(out));
+            main.post(() -> {
+                try {
+                    cb.accept(out);
+                } catch (Throwable t) {
+                    Log.e(TAG, "packetLog cb failed", t);
+                }
+            });
         });
     }
 
@@ -892,13 +951,13 @@ public final class PodRuntime {
         if (cachedHistory != null && historyCacheVersion == historyVersion) return cachedHistory;
         List<BatterySample> out = new ArrayList<>();
         try {
-            JSONArray arr = new JSONArray(prefs.getString(KEY_HISTORY, "[]"));
+            JSONArray arr = new JSONArray(prefStr(KEY_HISTORY, "[]"));
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
                 out.add(new BatterySample(o.optLong("t", 0), o.optInt("l", -1), o.optInt("r", -1), o.optInt("s", -1), o.optInt("c", -1)));
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
         cachedHistory = Collections.unmodifiableList(out);
         historyCacheVersion = historyVersion;
@@ -911,7 +970,7 @@ public final class PodRuntime {
         int s = st.batterySingle != null ? st.batterySingle.level : -1;
         int c = st.batteryCase != null ? st.batteryCase.level : -1;
         if (l < 0 && r < 0 && s < 0 && c < 0) return;
-        List<BatterySample> list = batteryHistory();
+        List<BatterySample> list = new ArrayList<>(batteryHistory());
         long now = System.currentTimeMillis();
         BatterySample last = list.isEmpty() ? null : list.get(list.size() - 1);
         if (last != null && last.left == l && last.right == r && last.single == s && last.caseLevel == c && now - last.t < 60000) return;
@@ -927,11 +986,11 @@ public final class PodRuntime {
                 if (b.single >= 0) o.put("s", b.single);
                 if (b.caseLevel >= 0) o.put("c", b.caseLevel);
                 arr.put(o);
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
             }
         }
         prefs.edit().putString(KEY_HISTORY, arr.toString()).apply();
-        cachedHistory = Collections.unmodifiableList(list);
+        cachedHistory = Collections.unmodifiableList(new ArrayList<>(list));
         historyVersion++;
         historyCacheVersion = historyVersion;
     }
@@ -962,7 +1021,7 @@ public final class PodRuntime {
     public synchronized List<Profile> profiles() {
         List<Profile> out = new ArrayList<>();
         try {
-            JSONObject root = new JSONObject(prefs.getString(KEY_PROFILES, "{}"));
+            JSONObject root = new JSONObject(prefStr(KEY_PROFILES, "{}"));
             Iterator<String> it = root.keys();
             while (it.hasNext()) {
                 String addr = it.next();
@@ -970,7 +1029,7 @@ public final class PodRuntime {
                 if (o == null) continue;
                 out.add(new Profile(addr, o.optString("name", null), o.optString("irk", null), o.optString("enc", null)));
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
         return out;
     }
@@ -978,7 +1037,7 @@ public final class PodRuntime {
     private synchronized void rememberProfile(String addr, String name, String irkHex, String encHex) {
         if (addr == null) return;
         try {
-            JSONObject root = new JSONObject(prefs.getString(KEY_PROFILES, "{}"));
+            JSONObject root = new JSONObject(prefStr(KEY_PROFILES, "{}"));
             JSONObject o = root.optJSONObject(addr);
             if (o == null) o = new JSONObject();
             if (name != null && !name.isEmpty()) o.put("name", name);
@@ -986,7 +1045,7 @@ public final class PodRuntime {
             if (encHex != null) o.put("enc", encHex);
             root.put(addr, o);
             prefs.edit().putString(KEY_PROFILES, root.toString()).apply();
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 
@@ -1027,7 +1086,7 @@ public final class PodRuntime {
                 String name = d.getName() == null ? d.getAddress() : d.getName();
                 out.add(new DeviceEntry(name, d.getAddress(), isAirpods(name)));
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.w(TAG, "bondedDevices: " + e);
         }
         return out;
@@ -1035,8 +1094,15 @@ public final class PodRuntime {
 
     // ---- BLE scanning: popup, find-earbuds, RSSI ---------------------------
     private void updateScan() {
-        if (Looper.myLooper() == Looper.getMainLooper()) updateScanOnMain();
-        else main.post(this::updateScanOnMain);
+        Runnable task = () -> {
+            try {
+                updateScanOnMain();
+            } catch (Throwable t) {
+                Log.e(TAG, "updateScan failed", t);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) task.run();
+        else main.post(task);
     }
 
     private void updateScanOnMain() {
@@ -1058,7 +1124,13 @@ public final class PodRuntime {
             lidOpen = false;
             return;
         }
-        scanner.start(a, finding, (data, addr, rssi) -> main.post(() -> onAdvert(data, addr, rssi)));
+        scanner.start(a, finding, (data, addr, rssi) -> main.post(() -> {
+            try {
+                onAdvert(data, addr, rssi);
+            } catch (Throwable t) {
+                Log.e(TAG, "onAdvert failed", t);
+            }
+        }));
     }
 
     public void setFinding(boolean on) {
@@ -1084,11 +1156,11 @@ public final class PodRuntime {
         byte[] rpa = new byte[6];
         try {
             for (int i = 0; i < 6; i++) rpa[i] = (byte) Integer.parseInt(parts[i], 16);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return;
         }
         List<Profile> candidates = new ArrayList<>();
-        candidates.add(new Profile(null, prefs.getString(KEY_NAME, null), prefs.getString(KEY_IRK, null), prefs.getString(KEY_ENC, null)));
+        candidates.add(new Profile(null, prefStr(KEY_NAME, null), prefStr(KEY_IRK, null), prefStr(KEY_ENC, null)));
         candidates.addAll(profiles());
         boolean haveIrk = false;
         Profile matchedProfile = null;
@@ -1121,7 +1193,7 @@ public final class PodRuntime {
         if (open && !lidOpen && now - lastPopupAt > 4000) {
             lastPopupAt = now;
             String name = matchedProfile != null ? matchedProfile.name : null;
-            if (name == null) name = prefs.getString(KEY_NAME, null);
+            if (name == null) name = prefStr(KEY_NAME, null);
             if (name == null && ad.model() != null) name = ad.model().name;
             launchPopup(name == null ? "AirPods" : name, ad);
         }
@@ -1144,7 +1216,7 @@ public final class PodRuntime {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         try {
             app.startActivity(i);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.w(TAG, "popup failed: " + e);
             // Background activity starts can be refused; surface the same numbers as a heads-up notification.
             try {
@@ -1154,12 +1226,28 @@ public final class PodRuntime {
                 if (ad.caseLevel != null) sb.append("充电盒 ").append(ad.caseLevel.level).append('%');
                 String text = sb.toString().trim();
                 PodNotify.alert(app, name + " 已开盖", text.isEmpty() ? "点击查看电量" : text);
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
             }
         }
     }
 
     // ---- debug demo state --------------------------------------------------
+    /** Debug builds only: feed a raw AACP frame into a synthetic session to
+     * exercise the real deframer / Session / battery-history / widget pipeline. */
+    public void debugInjectFrame(byte[] frame) {
+        if (frame == null || frame.length == 0) return;
+        postSession(() -> {
+            boolean fresh = connection != Connection.CONNECTED;
+            if (fresh) {
+                if (session == null) session = new Session();
+                streamDecoder.reset();
+            }
+            connection = Connection.CONNECTED;
+            error = null;
+            handlePacket(frame);
+        });
+    }
+
     /**
      * Debug builds only: populates a realistic connected state so every
      * connected-only page can be inspected on an emulator without AirPods.
@@ -1286,7 +1374,13 @@ public final class PodRuntime {
         public void onCallStateChanged(int state) {
             final int mapped = state == TelephonyManager.CALL_STATE_RINGING ? 1
                     : state == TelephonyManager.CALL_STATE_OFFHOOK ? 2 : 0;
-            main.post(() -> handleCallState(mapped));
+            main.post(() -> {
+                try {
+                    handleCallState(mapped);
+                } catch (Throwable t) {
+                    Log.e(TAG, "handleCallState failed", t);
+                }
+            });
         }
     }
 
@@ -1345,18 +1439,26 @@ public final class PodRuntime {
         postSession(() -> doRequest(Session.REQ_HEAD_TRACKING_START));
         removeGestureTimeout();
         gestureTimeout = () -> {
-            gestureTimeout = null;
-            if (!gestureActive) return;
-            gestureActive = false;
-            gestureStatus = "未检测到手势";
-            postSession(() -> doRequest(Session.REQ_HEAD_TRACKING_STOP));
-            notifyChanged();
-            main.postDelayed(() -> {
-                if (!gestureActive) {
-                    gestureStatus = "";
-                    notifyChanged();
-                }
-            }, 2500);
+            try {
+                gestureTimeout = null;
+                if (!gestureActive) return;
+                gestureActive = false;
+                gestureStatus = "未检测到手势";
+                postSession(() -> doRequest(Session.REQ_HEAD_TRACKING_STOP));
+                notifyChanged();
+                main.postDelayed(() -> {
+                    try {
+                        if (!gestureActive) {
+                            gestureStatus = "";
+                            notifyChanged();
+                        }
+                    } catch (Throwable t) {
+                        Log.e(TAG, "gesture timeout failed", t);
+                    }
+                }, 2500);
+            } catch (Throwable t) {
+                Log.e(TAG, "gesture timeout failed", t);
+            }
         };
         main.postDelayed(gestureTimeout, 12000);
         notifyChanged();
@@ -1381,14 +1483,18 @@ public final class PodRuntime {
         main.post(() -> {
             try {
                 Toast.makeText(app, status, Toast.LENGTH_SHORT).show();
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
             }
         });
         notifyChanged();
         main.postDelayed(() -> {
-            if (!gestureActive) {
-                gestureStatus = "";
-                notifyChanged();
+            try {
+                if (!gestureActive) {
+                    gestureStatus = "";
+                    notifyChanged();
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "gesture status reset failed", t);
             }
         }, 3000);
     }

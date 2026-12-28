@@ -160,14 +160,16 @@ public final class Proximity {
     public static Result analyze(byte[] adv, byte[] encKey, byte[] irk, byte[] rpa) {
         if (adv == null) return new Result(false, null, null, "advertisement is null");
         Boolean verified = null;
-        if (irk != null && rpa != null && irk.length == 16 && rpa.length == 6) {
-            verified = verifyAddress(rpa, irk);
-        }
-        byte[] key = verified != null && verified ? encKey : null;
         try {
+            if (irk != null && rpa != null && irk.length == 16 && rpa.length == 6) {
+                verified = verifyAddress(rpa, irk);
+            }
+            byte[] key = verified != null && verified ? encKey : null;
             return new Result(true, verified, parse(adv, key), null);
         } catch (Bytes.DecodeException e) {
             return new Result(false, verified, null, e.getMessage());
+        } catch (Throwable t) {
+            return new Result(false, verified, null, String.valueOf(t));
         }
     }
 

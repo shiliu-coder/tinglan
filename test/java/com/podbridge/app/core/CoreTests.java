@@ -59,6 +59,7 @@ public final class CoreTests {
         testProximity();
         testSession();
         testGestures();
+        testStreamAndFuzz();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -768,6 +769,72 @@ public final class CoreTests {
             d.reset();
             for (int v : new int[]{0, 800, -800, 800, -800}) result = d.feed(0, v);
             eq(result, GestureDetector.NOD, "works after reset");
+        });
+    }
+
+    // ---- Stream decoding & malformed input hardening -----------------------
+    static void testStreamAndFuzz() {
+        check("stream decoder reassembles split frames and splits coalesced frames", () -> {
+            byte[] handshake = Frames.handshake().encode();
+            byte[] batteryReq = Frames.message(Messages.batteryRequest()).encode();
+            Frames.StreamDecoder d = new Frames.StreamDecoder();
+            // split the handshake across three reads
+            eq(d.feed(Arrays.copyOfRange(handshake, 0, 3)).size(), 0, "partial 1");
+            eq(d.feed(Arrays.copyOfRange(handshake, 3, 9)).size(), 0, "partial 2");
+            List<byte[]> got = d.feed(Arrays.copyOfRange(handshake, 9, handshake.length));
+            eq(got.size(), 1, "frame completed");
+            eqHex(got.get(0), Bytes.hex(handshake), "handshake bytes");
+            // two frames in one read
+            byte[] both = new byte[batteryReq.length * 2];
+            System.arraycopy(batteryReq, 0, both, 0, batteryReq.length);
+            System.arraycopy(batteryReq, 0, both, batteryReq.length, batteryReq.length);
+            List<byte[]> two = d.feed(both);
+            eq(two.size(), 2, "coalesced frames");
+            eqHex(two.get(1), Bytes.hex(batteryReq), "second frame");
+            // garbage prefix is skipped and the next frame still decoded
+            byte[] messy = {0x7F, 0x7F, 0x01, 0x02, 0x03};
+            List<byte[]> afterGarbage = d.feed(messy);
+            eq(afterGarbage.size(), 0, "garbage only");
+            List<byte[]> recovered = d.feed(batteryReq);
+            eq(recovered.size(), 1, "resynced after garbage");
+            eqHex(recovered.get(0), Bytes.hex(batteryReq), "recovered frame");
+        });
+        check("stream decoder buffers partial variable-length message frames", () -> {
+            byte[] info = Frames.message(new Messages.InformationMsg(Arrays.asList(
+                    "AirPods Pro", "A3048", "Apple Inc.", "SERIAL", "1.2.3"))).encode();
+            Frames.StreamDecoder d = new Frames.StreamDecoder();
+            int half = info.length / 2;
+            eq(d.feed(Arrays.copyOfRange(info, 0, 4)).size(), 0, "header only");
+            eq(d.feed(Arrays.copyOfRange(info, 4, half)).size(), 0, "half payload");
+            List<byte[]> done = d.feed(Arrays.copyOfRange(info, half, info.length));
+            eq(done.size(), 1, "completed after split");
+            eqHex(done.get(0), Bytes.hex(info), "full information frame");
+            eq(d.pending(), 0, "no leftover");
+        });
+        check("malformed frames and adverts never throw", () -> {
+            java.util.Random rnd = new java.util.Random(1234);
+            for (int i = 0; i < 400; i++) {
+                byte[] junk = new byte[rnd.nextInt(48)];
+                rnd.nextBytes(junk);
+                Frames.decodeAll(junk);
+                Session sess = new Session();
+                sess.ingest(junk);
+                Proximity.analyze(junk, null, null, null);
+                Proximity.analyze(junk, new byte[16], new byte[16], new byte[6]);
+                Proximity.analyze(junk, new byte[3], new byte[16], new byte[6]);
+                byte[] all = new byte[junk.length];
+                Arrays.fill(all, (byte) 0xFF);
+                new Session().ingest(all);
+            }
+            byte[] longFfs = new byte[64];
+            Arrays.fill(longFfs, (byte) 0xFF);
+            Frames.StreamDecoder d = new Frames.StreamDecoder();
+            d.feed(longFfs);
+            d.feed(longFfs);
+            ok(d.pending() <= 70000, "partial buffer bounded");
+            Session s = new Session();
+            s.ingest(longFfs);
+            ok(s.packetLog(10).size() > 0, "packets logged even when undecodable");
         });
     }
 }

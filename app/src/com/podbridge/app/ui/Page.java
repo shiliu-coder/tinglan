@@ -76,26 +76,35 @@ public abstract class Page {
 
     /** Called by the activity whenever runtime state (or settings) changed. */
     public final void refresh() {
-        Session.State st = rt.state();
-        PodRuntime.Connection conn = rt.connection();
-        String key = key(st, conn);
-        if (!key.equals(lastKey)) {
-            lastKey = key;
-            final int y = scroll.getScrollY();
-            container.removeAllViews();
+        try {
+            Session.State st = rt.state();
+            PodRuntime.Connection conn = rt.connection();
+            String key = key(st, conn);
+            if (!key.equals(lastKey)) {
+                lastKey = key;
+                final int y = scroll.getScrollY();
+                container.removeAllViews();
+                binding = true;
+                try {
+                    rebuild(st, conn);
+                } finally {
+                    binding = false;
+                }
+                if (y > 0) scroll.post(() -> {
+                    try {
+                        scroll.scrollTo(0, y);
+                    } catch (Throwable ignored) {
+                    }
+                });
+            }
             binding = true;
             try {
-                rebuild(st, conn);
+                bind(st, conn);
             } finally {
                 binding = false;
             }
-            if (y > 0) scroll.post(() -> scroll.scrollTo(0, y));
-        }
-        binding = true;
-        try {
-            bind(st, conn);
-        } finally {
-            binding = false;
+        } catch (Throwable t) {
+            com.podbridge.app.PodApp.report(ctx, "page.refresh", t);
         }
     }
 
@@ -185,12 +194,12 @@ public abstract class Page {
                 return nm.isNotificationListenerAccessGranted(
                         new android.content.ComponentName(ctx, com.podbridge.app.PodNotificationListener.class));
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
         try {
             String enabled = android.provider.Settings.Secure.getString(ctx.getContentResolver(), "enabled_notification_listeners");
             return enabled != null && enabled.contains(ctx.getPackageName());
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return false;
         }
     }
@@ -199,7 +208,7 @@ public abstract class Page {
         try {
             android.app.NotificationManager nm = ctx.getSystemService(android.app.NotificationManager.class);
             return nm == null || nm.areNotificationsEnabled();
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return true;
         }
     }
@@ -208,7 +217,7 @@ public abstract class Page {
         try {
             android.os.PowerManager pm = ctx.getSystemService(android.os.PowerManager.class);
             return pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return false;
         }
     }

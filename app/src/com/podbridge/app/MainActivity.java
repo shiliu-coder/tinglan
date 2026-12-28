@@ -27,6 +27,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.Session;
 import com.podbridge.app.ui.ConnectPage;
 import com.podbridge.app.ui.DevicePage;
@@ -72,7 +73,12 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     // ---- lifecycle ---------------------------------------------------------
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
+        try {
+            super.onCreate(savedInstanceState);
+        } catch (Throwable t) {
+            showCrashScreen(t);
+            return;
+        }
         try {
             onCreateInner(savedInstanceState);
         } catch (Throwable t) {
@@ -87,7 +93,11 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         Intent intent = getIntent();
         boolean demoRequested = intent != null && intent.getBooleanExtra("demo", false);
         boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        if (debuggable && intent != null && intent.getBooleanExtra("forceCrash", false)) {
+            throw new IllegalStateException("PodBridge debug startup crash test");
+        }
         if (demoRequested && debuggable) rt.enableDemoState();
+        if (debuggable && intent != null && intent.hasExtra("debugFrame")) injectDebugFrame(intent);
         if (debuggable && intent != null && "widgets".equals(intent.getStringExtra("preview"))) {
             setContentView(buildWidgetPreview());
             applySystemBars();
@@ -116,26 +126,35 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        setIntent(intent);
-        if (intent == null) return;
-        boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
-        if (intent.getBooleanExtra("demo", false) && debuggable) {
-            rt.enableDemoState();
-            refreshCurrent();
-        }
-        if (intent.hasExtra("tab")) {
-            showTab(intent.getIntExtra("tab", 0), true);
+        try {
+            setIntent(intent);
+            if (intent == null) return;
+            boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            if (intent.getBooleanExtra("demo", false) && debuggable) {
+                rt.enableDemoState();
+                refreshCurrent();
+            }
+            if (debuggable && intent.hasExtra("debugFrame")) injectDebugFrame(intent);
+            if (intent.hasExtra("tab")) {
+                showTab(intent.getIntExtra("tab", 0), true);
+            }
+        } catch (Throwable t) {
+            PodApp.report(this, "onNewIntent", t);
         }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        rt.addListener(this);
-        rt.setAppForeground(true);
-        rt.onPermissionsChanged();
-        refreshChrome();
-        refreshCurrent();
+        try {
+            rt.addListener(this);
+            rt.setAppForeground(true);
+            rt.onPermissionsChanged();
+            refreshChrome();
+            refreshCurrent();
+        } catch (Throwable t) {
+            PodApp.report(this, "onResume", t);
+        }
     }
 
     @Override
@@ -161,10 +180,20 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         if (pages == null) return;
-        applySystemBars();
-        refreshChrome();
-        for (Page p : pages) p.themeChanged();
-        updateHeader(pages[tab].scrollView().getScrollY());
+        try {
+            applySystemBars();
+            refreshChrome();
+            for (Page p : pages) {
+                try {
+                    p.themeChanged();
+                } catch (Throwable t) {
+                    PodApp.report(this, "themeChanged", t);
+                }
+            }
+            updateHeader(pages[tab].scrollView().getScrollY());
+        } catch (Throwable t) {
+            PodApp.report(this, "onConfigurationChanged", t);
+        }
     }
 
     @Override
@@ -184,15 +213,17 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_PERMISSIONS) {
-            rt.onPermissionsChanged();
-            refreshChrome();
             refreshCurrent();
         }
     }
 
     @Override
     public void onStateChanged() {
-        runOnUiThread(this::refreshCurrent);
+        try {
+            runOnUiThread(this::refreshCurrent);
+        } catch (Throwable t) {
+            PodApp.report(this, "onStateChanged", t);
+        }
     }
 
     /** Debug-only preview of the three widget layouts (adb --es preview widgets). */
@@ -216,12 +247,21 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 blp.setMargins(kind == 0 ? Ui.dp(this, 20) : 0, 0, 0, 0);
                 col.addView(box, blp);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 col.addView(Ui.text(this, "预览失败: " + e, 12, getColor(R.color.danger), false));
             }
         }
         sv.addView(col);
         return sv;
+    }
+
+    private void injectDebugFrame(Intent intent) {
+        try {
+            byte[] frame = Bytes.parseHex(intent.getStringExtra("debugFrame"));
+            if (frame != null) rt.debugInjectFrame(frame);
+        } catch (Throwable t) {
+            PodApp.report(this, "debugFrame", t);
+        }
     }
 
     /** Last-resort screen: never crash on launch; show the stack trace so it can be reported. */
@@ -384,22 +424,35 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     // ---- tab & chrome ------------------------------------------------------
     private void showTab(int index, boolean scrollTop) {
         if (index < 0 || index > 2) return;
-        tab = index;
-        for (int i = 0; i < pages.length; i++) {
-            pages[i].view().setVisibility(i == index ? View.VISIBLE : View.GONE);
+        if (pages == null) return;
+        try {
+            tab = index;
+            for (int i = 0; i < pages.length; i++) {
+                pages[i].view().setVisibility(i == index ? View.VISIBLE : View.GONE);
+            }
+            refreshChrome();
+            if (index == 2) rt.onPermissionsChanged();
+            pages[index].refresh();
+            if (scrollTop) {
+                pages[index].scrollView().scrollTo(0, 0);
+            }
+            updateHeader(pages[index].scrollView().getScrollY());
+        } catch (Throwable t) {
+            PodApp.report(this, "showTab", t);
         }
-        refreshChrome();
-        if (index == 2) rt.onPermissionsChanged();
-        pages[index].refresh();
-        if (scrollTop) {
-            pages[index].scrollView().scrollTo(0, 0);
-        }
-        updateHeader(pages[index].scrollView().getScrollY());
     }
 
     /** Updates window-level colors, the header pill and tab bar tints. */
     private void refreshChrome() {
         if (rootView == null) return;
+        try {
+            refreshChromeInner();
+        } catch (Throwable t) {
+            PodApp.report(this, "refreshChrome", t);
+        }
+    }
+
+    private void refreshChromeInner() {
         int bg = getColor(R.color.bg);
         rootView.setBackgroundColor(bg);
         topBar.setBackgroundColor(bg);
@@ -442,9 +495,13 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
 
     private void refreshCurrent() {
         if (pages == null || tab < 0 || tab >= pages.length) return;
-        refreshChrome();
-        pages[tab].refresh();
-        updateHeader(pages[tab].scrollView().getScrollY());
+        try {
+            refreshChrome();
+            pages[tab].refresh();
+            updateHeader(pages[tab].scrollView().getScrollY());
+        } catch (Throwable t) {
+            PodApp.report(this, "refreshCurrent", t);
+        }
     }
 
     // ---- Page.Host ---------------------------------------------------------
@@ -480,7 +537,11 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             rt.onPermissionsChanged();
             refreshCurrent();
         } else {
-            requestPermissions(missing.toArray(new String[0]), REQ_PERMISSIONS);
+            try {
+                requestPermissions(missing.toArray(new String[0]), REQ_PERMISSIONS);
+            } catch (Throwable t) {
+                PodApp.report(this, "requestPermissions", t);
+            }
         }
     }
 
@@ -489,7 +550,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
             return true;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return false;
         }
     }
@@ -560,13 +621,21 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     public void toast(String msg) {
         try {
             android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show();
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 
     // ---- dialogs -----------------------------------------------------------
     @Override
     public void showRenameDialog(String current) {
+        try {
+            showRenameDialogInner(current);
+        } catch (Throwable t) {
+            PodApp.report(this, "showRenameDialog", t);
+        }
+    }
+
+    private void showRenameDialogInner(String current) {
         EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT);
         input.setSingleLine(true);
@@ -591,13 +660,23 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             if (dialog.getWindow() != null) {
                 dialog.getWindow().setBackgroundDrawableResource(R.drawable.shape_dialog);
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 
     @Override
     public void showLogDialog() {
         rt.packetLog(200, entries -> {
+            try {
+                showLogDialogInner(entries);
+            } catch (Throwable t) {
+                PodApp.report(this, "showLogDialog", t);
+            }
+        });
+    }
+
+    private void showLogDialogInner(java.util.List<Session.LogEntry> entries) {
+        {
             if (isFinishing() || isDestroyed()) return;
             StringBuilder sb = new StringBuilder();
             String crash = PodApp.readCrash(this);
@@ -622,9 +701,9 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                         .create();
                 dialog.show();
                 styleDialog(dialog);
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
                 // activity went away before the log arrived
             }
-        });
+        }
     }
 }

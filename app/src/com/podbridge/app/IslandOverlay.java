@@ -69,7 +69,7 @@ final class IslandOverlay {
         if (attached && root != null) {
             try {
                 wm.removeView(root);
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
             }
         }
         attached = false;
@@ -203,7 +203,7 @@ final class IslandOverlay {
         try {
             wm.addView(root, lp);
             attached = true;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             attached = false;
             root = null;
             compactView = expandedView = null;

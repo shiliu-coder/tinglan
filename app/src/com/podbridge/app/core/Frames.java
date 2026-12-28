@@ -178,6 +178,99 @@ public final class Frames {
         return new Batch(frames, pos);
     }
 
+    /**
+     * Reassembles whole frames from an L2CAP byte stream. BluetoothSocket reads
+     * are not frame-aligned: one read may hold several frames or half of a frame,
+     * so complete frames are emitted as soon as they arrive and partial tails are
+     * kept for the next read. Garbage bytes are skipped by resynchronising.
+     */
+    public static final class StreamDecoder {
+        private static final int MAX_PARTIAL = 70000;
+        private byte[] buf = new byte[0];
+
+        public void reset() {
+            buf = new byte[0];
+        }
+
+        public int pending() {
+            return buf.length;
+        }
+
+        public List<byte[]> feed(byte[] chunk) {
+            List<byte[]> out = new ArrayList<>();
+            if (chunk != null && chunk.length > 0) {
+                byte[] next = new byte[buf.length + chunk.length];
+                System.arraycopy(buf, 0, next, 0, buf.length);
+                System.arraycopy(chunk, 0, next, buf.length, chunk.length);
+                buf = next;
+            }
+            int pos = 0;
+            while (buf.length - pos >= 4) {
+                int kind = (buf[pos] & 0xFF) | ((buf[pos + 1] & 0xFF) << 8);
+                int total;
+                if (kind == KIND_CONNECT) {
+                    total = 16;
+                } else if (kind == KIND_CONNECT_RESPONSE) {
+                    total = 18;
+                } else if (kind == KIND_DISCONNECT || kind == KIND_DISCONNECT_RESPONSE) {
+                    total = 6;
+                } else if (kind == KIND_MESSAGE) {
+                    if (buf.length - pos < 6) break;
+                    int t = (buf[pos + 4] & 0xFF) | ((buf[pos + 5] & 0xFF) << 8);
+                    byte[] payload = new byte[buf.length - pos - 6];
+                    System.arraycopy(buf, pos + 6, payload, 0, payload.length);
+                    int plen;
+                    try {
+                        plen = Messages.payloadLength(t, payload);
+                    } catch (Throwable e) {
+                        plen = -1;
+                    }
+                    if (plen < 0) {
+                        if ("unknown".equals(Messages.typeName(t))) {
+                            total = buf.length - pos;
+                        } else if (buf.length - pos > MAX_PARTIAL) {
+                            pos++;
+                            continue;
+                        } else {
+                            break; // wait for more bytes
+                        }
+                    } else {
+                        total = 4 + 2 + plen;
+                    }
+                } else {
+                    pos++; // not a frame header: resync
+                    continue;
+                }
+                if (total <= 0 || total > MAX_PARTIAL) {
+                    pos++;
+                    continue;
+                }
+                if (buf.length - pos < total) break; // wait for the rest of the frame
+                byte[] frame = new byte[total];
+                System.arraycopy(buf, pos, frame, 0, total);
+                boolean valid;
+                try {
+                    decode(frame);
+                    valid = true;
+                } catch (Throwable e) {
+                    valid = false;
+                }
+                if (!valid) {
+                    pos++;
+                    continue;
+                }
+                out.add(frame);
+                pos += total;
+            }
+            if (pos > 0) {
+                byte[] rest = new byte[buf.length - pos];
+                System.arraycopy(buf, pos, rest, 0, rest.length);
+                buf = rest;
+            }
+            return out;
+        }
+    }
+
     /** Total length of the frame starting at buf[pos], or -1 when indeterminate. */
     private static int encodedLength(byte[] buf, int pos) {
         int kind = (buf[pos] & 0xFF) | ((buf[pos + 1] & 0xFF) << 8);

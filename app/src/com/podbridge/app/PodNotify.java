@@ -36,7 +36,7 @@ final class PodNotify {
             ch.setShowBadge(false);
             ch.setDescription("AirPods 连接状态、电量与降噪模式");
             nm.createNotificationChannel(ch);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 
@@ -72,18 +72,28 @@ final class PodNotify {
             }
         }
         if (n == null) {
-            Notification.Builder plain = new Notification.Builder(ctx, CHANNEL)
-                    .setSmallIcon(R.drawable.ic_notification)
-                    .setContentTitle(lastTitle)
-                    .setContentText(lastText)
-                    .setContentIntent(content)
-                    .setOngoing(true)
-                    .setOnlyAlertOnce(true)
-                    .setShowWhen(false)
-                    .setCategory(Notification.CATEGORY_STATUS)
-                    .addAction(new Notification.Action.Builder(actionIcon, "切换模式", cycle).build())
-                    .addAction(new Notification.Action.Builder(actionIcon, "断开", disconnect).build());
-            n = plain.build();
+            try {
+                Notification.Builder plain = new Notification.Builder(ctx, CHANNEL)
+                        .setSmallIcon(R.drawable.ic_notification)
+                        .setContentTitle(lastTitle)
+                        .setContentText(lastText)
+                        .setContentIntent(content)
+                        .setOngoing(true)
+                        .setOnlyAlertOnce(true)
+                        .setShowWhen(false)
+                        .setCategory(Notification.CATEGORY_STATUS)
+                        .addAction(new Notification.Action.Builder(actionIcon, "切换模式", cycle).build())
+                        .addAction(new Notification.Action.Builder(actionIcon, "断开", disconnect).build());
+                n = plain.build();
+            } catch (Throwable t) {
+                Notification.Builder minimal = new Notification.Builder(ctx, CHANNEL)
+                        .setSmallIcon(R.drawable.ic_notification)
+                        .setContentTitle(lastTitle)
+                        .setContentText(lastText)
+                        .setOngoing(true)
+                        .setOnlyAlertOnce(true);
+                n = minimal.build();
+            }
         }
         return n;
     }
@@ -123,7 +133,7 @@ final class PodNotify {
             if (nm == null) return;
             ensureChannel(ctx);
             nm.notify(ID, build(ctx));
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 
@@ -147,7 +157,7 @@ final class PodNotify {
                     .setCategory(Notification.CATEGORY_STATUS)
                     .build();
             nm.notify(ALERT_ID, n);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 
@@ -155,7 +165,7 @@ final class PodNotify {
         try {
             NotificationManager nm = ctx.getSystemService(NotificationManager.class);
             if (nm != null) nm.cancel(ID);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 }

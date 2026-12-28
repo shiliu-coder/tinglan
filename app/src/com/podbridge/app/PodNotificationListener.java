@@ -11,15 +11,21 @@ import android.service.notification.NotificationListenerService;
 public final class PodNotificationListener extends NotificationListenerService {
     @Override
     public void onListenerConnected() {
-        super.onListenerConnected();
-        PodRuntime rt = PodRuntime.peek();
-        if (rt != null) rt.onNotificationAccessChanged();
+        try {
+            super.onListenerConnected();
+            PodRuntime rt = PodRuntime.peek();
+            if (rt != null) rt.onNotificationAccessChanged();
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
     public void onListenerDisconnected() {
-        super.onListenerDisconnected();
-        PodRuntime rt = PodRuntime.peek();
-        if (rt != null) rt.onNotificationAccessChanged();
+        try {
+            super.onListenerDisconnected();
+            PodRuntime rt = PodRuntime.peek();
+            if (rt != null) rt.onNotificationAccessChanged();
+        } catch (Throwable ignored) {
+        }
     }
 }

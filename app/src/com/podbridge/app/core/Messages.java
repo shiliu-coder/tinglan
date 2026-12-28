@@ -773,6 +773,14 @@ public final class Messages {
                 int len = u16leAt(p, 0);
                 return len < 0 ? -1 : 2 + len;
             }
+            case INFORMATION: {
+                // flags(1) + strings length(2) + version(2) + strings
+                int len = u16leAt(p, 1);
+                return len < 0 ? -1 : 5 + len;
+            }
+            case HEAD_TRACKING:
+                // Inbound sensor sample notifications have a fixed 49-byte payload.
+                return 49;
             case SOURCE_FEATURE_CAPABILITIES:
                 return 8;
             default:
