@@ -8,8 +8,19 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.content.ContentResolver;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -35,6 +46,7 @@ import com.podbridge.app.ui.Page;
 import com.podbridge.app.ui.SettingsPage;
 import com.podbridge.app.ui.Ui;
 
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -60,6 +72,13 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     private PodRuntime rt;
     private int tab = 0;
     private int lastUiMode = -1;
+    private int lastAccent = -1;
+    private String lastBgKey = "";
+    private int barTopColor = 0;
+    private int barBottomColor = 0;
+    private Bitmap bgBitmap;
+    private String bgBitmapUri;
+    private static final int REQ_PICK_BG = 42;
     private FrameLayout rootView;
     private FrameLayout pageHost;
     private Page[] pages;
@@ -390,7 +409,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         for (int i = 0; i < 3; i++) {
             final int index = i;
             boolean selected = i == tab;
-            int color = getColor(selected ? R.color.accent : R.color.sub);
+            int color = selected ? Ui.accentColor(this) : getColor(R.color.sub);
             LinearLayout item = Ui.column(this);
             item.setGravity(Gravity.CENTER_HORIZONTAL);
             item.setPadding(Ui.dp(this, 18), Ui.dp(this, 6), Ui.dp(this, 18), Ui.dp(this, 6));
@@ -456,8 +475,14 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
 
     private void refreshChromeInner() {
         int bg = getColor(R.color.bg);
-        rootView.setBackgroundColor(bg);
-        topBar.setBackgroundColor(bg);
+        Drawable background = buildAppBackground(bg);
+        if (background != null) {
+            rootView.setBackground(background);
+            topBar.setBackgroundColor(0x00000000);
+        } else {
+            rootView.setBackgroundColor(bg);
+            topBar.setBackgroundColor(bg);
+        }
         navLine.setBackgroundColor(getColor(R.color.line));
         GradientDrawable navBg = new GradientDrawable();
         navBg.setColor(getColor(R.color.tabBg));
@@ -480,7 +505,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         compactTitle.setTextColor(getColor(R.color.text));
         for (int i = 0; i < navItems.length; i++) {
             boolean sel = i == tab;
-            int color = getColor(sel ? R.color.accent : R.color.sub);
+            int color = sel ? Ui.accentColor(this) : getColor(R.color.sub);
             navItems[i].setTextColor(color);
             navItems[i].setTypeface(Ui.font(sel ? 600 : 400));
             navIcons[i].setColorFilter(color);
@@ -489,9 +514,125 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
 
     private void fitSystemBarsColors() {
         try {
-            getWindow().setStatusBarColor(getColor(R.color.bg));
-            getWindow().setNavigationBarColor(getColor(R.color.bg));
+            int bg = getColor(R.color.bg);
+            getWindow().setStatusBarColor(barTopColor != 0 ? barTopColor : bg);
+            getWindow().setNavigationBarColor(barBottomColor != 0 ? barBottomColor : bg);
         } catch (Throwable ignored) {
+        }
+    }
+
+    /** Builds the configured app background; null means the default solid bg color. */
+    private Drawable buildAppBackground(int bg) {
+        barTopColor = bg;
+        barBottomColor = bg;
+        int style = rt.backgroundStyle();
+        boolean night = Ui.isNight(this);
+        if (style >= 1 && style <= 3) {
+            int[][] light = {
+                    {},
+                    {0xFFEAF2FF, 0xFFF5F7FB, 0xFFE6F4F3},
+                    {0xFFDCEBFF, 0xFFF0F6FF, 0xFFD9F3F1},
+                    {0xFFFFE9E2, 0xFFF8ECFF, 0xFFE9E5FF},
+            };
+            int[][] dark = {
+                    {},
+                    {0xFF0B1220, 0xFF111214, 0xFF0A191B},
+                    {0xFF071B2E, 0xFF0A1928, 0xFF062026},
+                    {0xFF2A1322, 0xFF1A1226, 0xFF101322},
+            };
+            int[] colors = night ? dark[style] : light[style];
+            GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, colors);
+            barTopColor = colors[0];
+            barBottomColor = colors[2];
+            return g;
+        }
+        if (style == 4) {
+            Bitmap bmp = loadBackgroundBitmap(rt.backgroundUri());
+            if (bmp != null) {
+                barTopColor = bg;
+                barBottomColor = bg;
+                Drawable cover = new CoverDrawable(bmp);
+                Drawable scrim = new ColorDrawable(night ? 0x99000000 : 0x66FFFFFF);
+                return new LayerDrawable(new Drawable[]{cover, scrim});
+            }
+        }
+        return null;
+    }
+
+    private Bitmap loadBackgroundBitmap(String uriStr) {
+        if (uriStr == null || uriStr.isEmpty()) return null;
+        if (bgBitmap != null && uriStr.equals(bgBitmapUri)) return bgBitmap;
+        try {
+            ContentResolver cr = getContentResolver();
+            android.net.Uri uri = android.net.Uri.parse(uriStr);
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream in = cr.openInputStream(uri)) {
+                BitmapFactory.decodeStream(in, null, bounds);
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            int maxDim = Math.max(getResources().getDisplayMetrics().widthPixels,
+                    getResources().getDisplayMetrics().heightPixels);
+            int sample = 1;
+            while (Math.max(bounds.outWidth / sample, bounds.outHeight / sample) > maxDim * 2) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            Bitmap bmp;
+            try (InputStream in = cr.openInputStream(uri)) {
+                bmp = BitmapFactory.decodeStream(in, null, opts);
+            }
+            if (bmp != null) {
+                bgBitmap = bmp;
+                bgBitmapUri = uriStr;
+            }
+            return bmp;
+        } catch (Throwable t) {
+            PodApp.report(this, "background image", t);
+            return null;
+        }
+    }
+
+    private static final class CoverDrawable extends Drawable {
+        private final Bitmap bmp;
+        private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private final Rect src = new Rect();
+        private final Rect dst = new Rect();
+
+        CoverDrawable(Bitmap bmp) {
+            this.bmp = bmp;
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            int w = getBounds().width();
+            int h = getBounds().height();
+            if (w <= 0 || h <= 0) return;
+            float bw = bmp.getWidth();
+            float bh = bmp.getHeight();
+            if (bw <= 0 || bh <= 0) return;
+            float scale = Math.max(w / bw, h / bh);
+            float sw = w / scale;
+            float sh = h / scale;
+            float left = (bw - sw) / 2f;
+            float top = (bh - sh) / 2f;
+            src.set((int) left, (int) top, (int) (left + sw), (int) (top + sh));
+            dst.set(0, 0, w, h);
+            canvas.drawBitmap(bmp, src, dst, paint);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {
+            paint.setColorFilter(colorFilter);
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
         }
     }
 
@@ -499,9 +640,15 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         if (pages == null || tab < 0 || tab >= pages.length) return;
         try {
             int curMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            int curAccent = rt.accent();
+            String curBgKey = rt.backgroundStyle() + ":" + (rt.backgroundUri() == null ? "" : rt.backgroundUri());
             if (lastUiMode == -1) lastUiMode = curMode;
-            if (curMode != lastUiMode) {
+            if (lastAccent == -1) lastAccent = curAccent;
+            if (lastBgKey.isEmpty()) lastBgKey = curBgKey;
+            if (curMode != lastUiMode || curAccent != lastAccent || !curBgKey.equals(lastBgKey)) {
                 lastUiMode = curMode;
+                lastAccent = curAccent;
+                lastBgKey = curBgKey;
                 applySystemBars();
                 refreshChrome();
                 for (Page p : pages) p.themeChanged();
@@ -632,6 +779,41 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         try {
             android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show();
         } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public void pickBackgroundImage() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("image/*");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(i, REQ_PICK_BG);
+        } catch (Throwable t) {
+            PodApp.report(this, "pickBackgroundImage", t);
+            toast("无法打开系统文件选择器");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        try {
+            if (requestCode == REQ_PICK_BG) {
+                if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                    android.net.Uri uri = data.getData();
+                    try {
+                        getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } catch (Throwable ignored) {
+                    }
+                    rt.setBackgroundUri(uri.toString());
+                    rt.setBackgroundStyle(4);
+                }
+                refreshCurrent();
+            }
+        } catch (Throwable t) {
+            PodApp.report(this, "onActivityResult", t);
         }
     }
 

@@ -8,6 +8,26 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.4.0 一期增强：主题/背景管理、灵动岛媒体控制、全系列兼容
+
+- **背景切换**：设置页「外观 → 背景」支持 系统默认 / 晨雾 / 海洋 / 暮色 三种渐变，
+  以及「相册图片」通过系统 `ACTION_OPEN_DOCUMENT` 选择本地图片（仅持久化 URI 读取授权，
+  不申请存储权限）；自定义背景下卡片自动变为半透明玻璃、标题栏透明露出背景，渐变同时匹配系统栏颜色。
+- **主题管理**：外观支持跟随系统 / 浅色 / 深色 + 6 种主题色（系统蓝/青绿/紫色/橙色/粉色/绿色）；
+  按钮、芯片、滑条、折线图、信号格、标签栏选中色全部改为运行时动态配色（`Ui.accentColor` + 程序化
+  RippleDrawable），切换即时生效并持久化；启动时由 `PodApp` 恢复应用级夜间模式。
+- **灵动岛更全面**：展开卡片新增媒体控制（上一首 / 播放暂停 / 下一首，走通知监听 + MediaController）；
+  卡片宽度按屏幕宽度自适应；紧凑态显示 `L 92%  R 88%`（单耳/头戴显示 `xx%`），低电量（≤20%）文字变红；
+  保留三电量、入耳状态、4 个降噪芯片、点外部/6 秒自动收起、应用前台隐藏。
+- **兼容苹果全系列**：新增「高级控制（设备上报）」卡片——除已专用 UI 渲染的控制项外，设备上报的
+  任意其他控制 ID（含新固件/Beats/未知机型）都会自动展示，可按 1/2 或 0/1 布尔语义直接开关，
+  其他数值只读显示；未知机型/Beats 也会显示头部手势入口（不再仅依赖机型能力表）。
+- **修复**：设置页在有可选控制项缺失时（如部分机型没有滑动速度/双击间隔/长按间隔）发生
+  `Integer` 自动拆箱 NPE（通过注入真实控制帧在模拟器发现并修复）。
+- 模拟器已验证：主题色/背景实时切换、相册图片选择与重启持久化、深浅色持久化、自定义背景玻璃卡片、
+  灵动岛展开媒体控制、高级控制卡片显示、无崩溃。
+- 版本 0.4.0（versionCode 9）。
+
 ## 0.3.0 功能扩展与打磨
 
 - **外观设置**：设置页新增「外观」跟随系统 / 浅色 / 深色（`UiModeManager.setApplicationNightMode`
@@ -191,15 +211,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.3.0.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.4.0.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.3.0.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.3.0-debug.apk）
+                  # 产物：dist/PodBridge-v0.4.0.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.4.0-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -303,6 +323,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.4.0** — 一期增强：背景切换（渐变/相册图片）、主题管理（深浅+6 主题色）、灵动岛媒体控制与低电量提示、全系列高级控制兼容、修复可选控制缺失 NPE。
 - **0.3.0** — 功能扩展：外观切换、长按循环模式自定义、多设备/音频源卡片、连接页系统蓝牙状态、EQ 预设、日志复制。
 - **0.2.5** — Pro 3 协议适配与自查修复：未知消息流切分、魔钥响应容错、PPE 布尔语义、连接页错误条/改名设备兜底。
 - **0.2.4** — AirPods Pro 3 连接修复：经典蓝牙安全 L2CAP（auth+encrypt+Apple UUID，隐藏构造器 + HiddenApiBypass）、移除 Pro 3 会断流的 CAPABILITIES_REQUEST、连接页错误条。

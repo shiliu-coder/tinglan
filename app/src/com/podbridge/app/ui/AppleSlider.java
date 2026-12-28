@@ -35,7 +35,7 @@ public final class AppleSlider extends View {
         thumbR = 11 * d;
         trackH = 4 * d;
         trackPaint.setColor(c.getColor(R.color.fill));
-        activePaint.setColor(c.getColor(R.color.accent));
+        activePaint.setColor(Ui.accentColor(c));
         thumbPaint.setColor(0xFFFFFFFF);
         shadowPaint.setColor(0x26000000);
         setClickable(true);

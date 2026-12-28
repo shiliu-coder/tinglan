@@ -92,7 +92,7 @@ public final class DevicePage extends Page {
             if (st.toggle(id) != null) k.append(id).append(',');
         }
         k.append('|').append(st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG) != null ? 'p' : '-');
-        k.append('|').append(st.supports(Models.CAP_HEAD_GESTURES) ? 'g' : '-');
+        k.append('|').append(hasHeadGestures(st) ? 'g' : '-');
         k.append('|');
         if (st.infoFields != null && st.infoFields.size() > 2) k.append(String.join("\u0001", st.infoFields));
         k.append('|').append(recentHistoryValues().size() >= 2 ? 'h' : '-');
@@ -260,7 +260,7 @@ public final class DevicePage extends Page {
             addCard("听力保护", hpLevelSlider.view);
         }
 
-        if (conn == PodRuntime.Connection.CONNECTED && st.supports(Models.CAP_HEAD_GESTURES)) {
+        if (conn == PodRuntime.Connection.CONNECTED && hasHeadGestures(st)) {
             LinearLayout gc = Ui.column(ctx);
             View row = Ui.switchItem(ctx, "点头 / 摇头控制来电", "来电时点头两下接听，摇头两下挂断（需通话权限）", rt.headGestures(), on -> {
                 if (!binding) rt.setHeadGestures(on);
@@ -377,6 +377,10 @@ public final class DevicePage extends Page {
         return col;
     }
 
+    private static boolean hasHeadGestures(Session.State st) {
+        return st.supports(Models.CAP_HEAD_GESTURES) || st.model() == null;
+    }
+
     private static int selectedModeIndex(Session.State st) {
         int mode = st.listeningMode();
         for (Controls.ListeningMode m : Controls.ListeningMode.values()) {
@@ -423,13 +427,13 @@ public final class DevicePage extends Page {
             int idx = selectedModeIndex(st);
             if (idx >= 0) modeSeg.select(idx);
         }
-        if (strengthSlider != null) strengthSlider.bind(st.byteValue(Controls.AUTO_ANC_STRENGTH));
+        if (strengthSlider != null) strengthSlider.bind(st.byteValue(Controls.AUTO_ANC_STRENGTH) != null ? st.byteValue(Controls.AUTO_ANC_STRENGTH) : 65);
         if (allowOffSwitch != null) syncSwitch(allowOffSwitch, Boolean.TRUE.equals(st.toggle(Controls.ALLOW_OFF_OPTION)));
         for (Map.Entry<Integer, AppleSwitch> e : toggleSwitches.entrySet()) {
             Boolean v = st.toggle(e.getKey());
             if (v != null) syncSwitch(e.getValue(), v);
         }
-        if (hpLevelSlider != null) hpLevelSlider.bind(st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG));
+        if (hpLevelSlider != null) hpLevelSlider.bind(st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG) != null ? st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG) : 100);
         if (headGestureSwitch != null) syncSwitch(headGestureSwitch, rt.headGestures());
         if (headGestureStatus != null) {
             String status = rt.gestureStatus();
