@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -56,6 +57,8 @@ public final class SettingsPage extends Page {
     private AppleSwitch attLoudSwitch, attTransEnabledSwitch, attTransConvSwitch, attHearConvSwitch;
     private Ui.Slider attTransNetSlider, attTransBalanceSlider, attTransAmbientSlider, attTransOwnVoiceSlider;
     private Ui.Slider attHearNetSlider, attHearBalanceSlider, attHearToneSlider, attHearAmbientSlider, attHearOwnVoiceSlider;
+    private final Ui.Slider[][] attHearBands = new Ui.Slider[2][8];
+    private static final int[] AUDIOGRAM_FREQS = {250, 500, 1000, 2000, 3000, 4000, 6000, 8000};
     private AppleAtt.TransparencySettings attTransDraft;
     private AppleAtt.HearingAidSettings attHearDraft;
     private TextView attStatus, attErrorView, attRetryBtn;
@@ -114,6 +117,7 @@ public final class SettingsPage extends Page {
         attLoudSwitch = attTransEnabledSwitch = attTransConvSwitch = attHearConvSwitch = null;
         attTransNetSlider = attTransBalanceSlider = attTransAmbientSlider = attTransOwnVoiceSlider = null;
         attHearNetSlider = attHearBalanceSlider = attHearToneSlider = attHearAmbientSlider = attHearOwnVoiceSlider = null;
+        for (Ui.Slider[] row : attHearBands) java.util.Arrays.fill(row, null);
         attTransDraft = null;
         attHearDraft = null;
         attStatus = attErrorView = attRetryBtn = null;
@@ -583,7 +587,41 @@ public final class SettingsPage extends Page {
             attHearOwnVoiceSlider = Ui.slider(ctx, "自身语音放大（-100 ~ 100）", -100, 100,
                     Math.round(hs.ownVoiceAmplification * 100f), v -> hs.ownVoiceAmplification = v / 100f);
             col.addView(attHearOwnVoiceSlider.view);
-            TextView applyHear = Ui.button(ctx, "应用助听器微调", true);
+
+            // Audiogram thresholds (8 bands, dB HL) map to the 8 left/right EQ floats of
+            // the 0x2A hearing-aid payload. Apple's guided test is not implemented; users
+            // can enter/import a known audiogram here and apply it to the earbuds.
+            col.addView(Ui.divider(ctx));
+            LinearLayout.LayoutParams aglp = Ui.matchWrap();
+            aglp.topMargin = Ui.dp(ctx, 8);
+            col.addView(Ui.text(ctx, "听力图 / 听阈（8 段 250–8000 Hz，dB HL）", 14, ctx.getColor(R.color.text), true), aglp);
+            TextView agHint = Ui.text(ctx, "对应 0x2A 载荷中左右耳各 8 个频段值（125/750 Hz 按苹果格式忽略）。本应用不执行苹果引导式听力测试，可手动填入或按已验证的听力图结果调整后应用。",
+                    12, ctx.getColor(R.color.text3), false);
+            agHint.setLineSpacing(0f, 1.2f);
+            col.addView(agHint);
+            for (int band = 0; band < 8; band++) {
+                LinearLayout row = Ui.row(ctx);
+                LinearLayout.LayoutParams rlp = Ui.matchWrap();
+                rlp.topMargin = Ui.dp(ctx, 2);
+                for (int ear = 0; ear < 2; ear++) {
+                    final int earF = ear;
+                    final int bandF = band;
+                    float cur = ear == 0 ? hs.leftEq[band] : hs.rightEq[band];
+                    int val = Math.max(0, Math.min(120, Math.round(cur)));
+                    Ui.Slider sl = Ui.slider(ctx, (ear == 0 ? "左 " : "右 ") + AUDIOGRAM_FREQS[band] + " Hz",
+                            0, 120, val, v -> {
+                                if (binding) return;
+                                if (earF == 0) hs.leftEq[bandF] = v;
+                                else hs.rightEq[bandF] = v;
+                            });
+                    LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    if (ear == 0) slp.setMarginEnd(Ui.dp(ctx, 6));
+                    row.addView(sl.view, slp);
+                    attHearBands[ear][band] = sl;
+                }
+                col.addView(row, rlp);
+            }
+            TextView applyHear = Ui.button(ctx, "应用助听器微调与听力图", true);
             Ui.clickable(applyHear, () -> {
                 if (attHearDraft != null) rt.attSetHearingAid(attHearDraft);
             });
@@ -620,7 +658,11 @@ public final class SettingsPage extends Page {
                     .append('|').append(hs.leftConversationBoost).append(hs.rightConversationBoost)
                     .append('|').append(Math.round(hs.leftAmbientNoiseReduction * 100))
                     .append('|').append(Math.round(hs.rightAmbientNoiseReduction * 100))
-                    .append('|').append(Math.round(hs.ownVoiceAmplification * 100));
+                    .append('|').append(Math.round(hs.ownVoiceAmplification * 100))
+                    .append("|L:");
+            for (float f : hs.leftEq) sb.append(Math.round(f)).append(',');
+            sb.append("R:");
+            for (float f : hs.rightEq) sb.append(Math.round(f)).append(',');
         }
         return sb.toString();
     }
@@ -663,7 +705,15 @@ public final class SettingsPage extends Page {
                 || (attHearBalanceSlider != null && attHearBalanceSlider.isDragging())
                 || (attHearToneSlider != null && attHearToneSlider.isDragging())
                 || (attHearAmbientSlider != null && attHearAmbientSlider.isDragging())
-                || (attHearOwnVoiceSlider != null && attHearOwnVoiceSlider.isDragging());
+                || (attHearOwnVoiceSlider != null && attHearOwnVoiceSlider.isDragging())
+                || bandsDragging();
+    }
+
+    private boolean bandsDragging() {
+        for (Ui.Slider[] row : attHearBands) {
+            for (Ui.Slider s : row) if (s != null && s.isDragging()) return true;
+        }
+        return false;
     }
 
     private void bindAppleAtt() {
@@ -696,6 +746,14 @@ public final class SettingsPage extends Page {
                 if (attHearConvSwitch != null) syncSwitch(attHearConvSwitch, hs.leftConversationBoost || hs.rightConversationBoost);
                 if (attHearAmbientSlider != null) attHearAmbientSlider.bind(Math.round(hs.netAmbientNoiseReduction() * 100f));
                 if (attHearOwnVoiceSlider != null) attHearOwnVoiceSlider.bind(Math.round(hs.ownVoiceAmplification * 100f));
+                for (int band = 0; band < 8; band++) {
+                    if (attHearBands[0][band] != null && !attHearBands[0][band].isDragging()) {
+                        attHearBands[0][band].bind(Math.max(0, Math.min(120, Math.round(hs.leftEq[band]))));
+                    }
+                    if (attHearBands[1][band] != null && !attHearBands[1][band].isDragging()) {
+                        attHearBands[1][band].bind(Math.max(0, Math.min(120, Math.round(hs.rightEq[band]))));
+                    }
+                }
             }
         }
         if (attErrorView != null) {
@@ -786,9 +844,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.9.0" : v;
+            return v == null ? "0.9.1" : v;
         } catch (Throwable e) {
-            return "0.9.0";
+            return "0.9.1";
         }
     }
 
