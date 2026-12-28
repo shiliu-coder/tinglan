@@ -68,6 +68,9 @@ public final class PodRuntime {
     public static final String KEY_LOW_BATTERY = "set.lowBattery";
     public static final String KEY_ISLAND = "set.island";
     public static final String KEY_APPEARANCE = "set.appearance";
+    public static final String KEY_ACCENT = "set.accent";
+    public static final String KEY_BG = "set.bg";
+    public static final String KEY_BG_URI = "set.bg.uri";
     public static final String KEY_WIDGET = "widget.snapshot";
 
     public enum Connection {DISCONNECTED, CONNECTING, CONNECTED}
@@ -336,6 +339,30 @@ public final class PodRuntime {
     public boolean island() { return prefBool(KEY_ISLAND, false); }
     /** 0 = follow system, 1 = light, 2 = dark. */
     public int appearance() { return prefInt(KEY_APPEARANCE, 0); }
+
+    /** Accent palette index: 0 blue, 1 teal, 2 purple, 3 orange, 4 pink, 5 green. */
+    public int accent() { return prefInt(KEY_ACCENT, 0); }
+
+    public void setAccent(int index) {
+        prefs.edit().putInt(KEY_ACCENT, Math.max(0, Math.min(5, index))).apply();
+        notifyChanged();
+    }
+
+    /** 0 system default, 1..3 gradients, 4 custom image (backgroundUri). */
+    public int backgroundStyle() { return prefInt(KEY_BG, 0); }
+
+    public void setBackgroundStyle(int style) {
+        prefs.edit().putInt(KEY_BG, Math.max(0, Math.min(4, style))).apply();
+        notifyChanged();
+    }
+
+    public String backgroundUri() { return prefStr(KEY_BG_URI, null); }
+
+    public void setBackgroundUri(String uri) {
+        if (uri == null) prefs.edit().remove(KEY_BG_URI).apply();
+        else prefs.edit().putString(KEY_BG_URI, uri).apply();
+        notifyChanged();
+    }
 
     public void setAppearance(int mode) {
         int m = Math.max(0, Math.min(2, mode));

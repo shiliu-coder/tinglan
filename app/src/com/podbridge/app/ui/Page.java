@@ -1,6 +1,7 @@
 package com.podbridge.app.ui;
 
 import android.content.Context;
+import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -40,6 +41,8 @@ public abstract class Page {
         void requestPinWidget();
 
         void toast(String msg);
+
+        void pickBackgroundImage();
     }
 
     protected final Host host;
@@ -132,7 +135,16 @@ public abstract class Page {
         boolean hasTitle = title != null && !title.isEmpty();
         if (hasTitle) container.addView(Ui.sectionHeader(ctx, title));
         LinearLayout card = Ui.column(ctx);
-        card.setBackgroundResource(R.drawable.shape_card);
+        if (rt.backgroundStyle() != 0) {
+            GradientDrawable glass = new GradientDrawable();
+            int cardColor = ctx.getColor(R.color.card);
+            glass.setColor((cardColor & 0x00FFFFFF) | 0xD9000000);
+            glass.setCornerRadius(Ui.dp(ctx, 20));
+            glass.setStroke(Math.max(1, Ui.dp(ctx, 0.5f)), ctx.getColor(R.color.glassStroke));
+            card.setBackground(glass);
+        } else {
+            card.setBackgroundResource(R.drawable.shape_card);
+        }
         int padH = Ui.dp(ctx, 16);
         card.setPadding(padH, Ui.dp(ctx, 6), padH, Ui.dp(ctx, 10));
         card.addView(content, Ui.matchWrap());

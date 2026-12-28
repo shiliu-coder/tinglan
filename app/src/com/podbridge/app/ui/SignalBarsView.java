@@ -17,7 +17,7 @@ public final class SignalBarsView extends View {
 
     public SignalBarsView(Context c) {
         super(c);
-        onColor = c.getColor(R.color.accent);
+        onColor = Ui.accentColor(c);
         offColor = c.getColor(R.color.line);
     }
 

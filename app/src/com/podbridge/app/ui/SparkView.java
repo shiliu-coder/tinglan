@@ -21,7 +21,7 @@ public final class SparkView extends View {
 
     public SparkView(Context c) {
         super(c);
-        accent = c.getColor(R.color.accent);
+        accent = Ui.accentColor(c);
         line.setStyle(Paint.Style.STROKE);
         line.setStrokeWidth(Ui.dp(c, 2.2f));
         line.setStrokeCap(Paint.Cap.ROUND);

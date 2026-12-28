@@ -10,8 +10,14 @@ import com.podbridge.app.R;
 import com.podbridge.app.core.Controls;
 import com.podbridge.app.core.Session;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /** Tab 2: HyperOS permission center, app preferences, headphone controls, EQ/tone, log. */
 public final class SettingsPage extends Page {
@@ -26,7 +32,9 @@ public final class SettingsPage extends Page {
     private AppleSwitch swAutoConnect, swPopup, swEarAuto, swStemKeys, swClaim, swAutoReconnect, swIsland;
     private Ui.Slider lowBatterySlider;
     private SegmentedControl appearanceSeg;
+    private Ui.Choices accentChoice, bgChoice;
     private TextView[] cycleChips;
+    private final Map<Integer, AppleSwitch> unknownSwitches = new LinkedHashMap<>();
 
     private Ui.Choices singleChoice, doubleChoice, rightHoldChoice, leftHoldChoice;
     private final Map<Integer, AppleSwitch> connSwitches = new LinkedHashMap<>();
@@ -62,6 +70,7 @@ public final class SettingsPage extends Page {
         k.append('|').append(st.byteValue(Controls.IN_CASE_TONE_VOLUME) != null ? 'i' : '-');
         k.append('|').append(st.control(Controls.HEARING_AID) != null ? 'h' : '-');
         k.append('|').append(st.hasPme ? 't' : '-');
+        k.append('|').append(unknownControlSignature(st));
         return k.toString();
     }
 
@@ -72,7 +81,10 @@ public final class SettingsPage extends Page {
         swAutoConnect = swPopup = swEarAuto = swStemKeys = swClaim = swAutoReconnect = swIsland = null;
         lowBatterySlider = null;
         appearanceSeg = null;
+        accentChoice = null;
+        bgChoice = null;
         cycleChips = null;
+        unknownSwitches.clear();
         singleChoice = doubleChoice = rightHoldChoice = leftHoldChoice = null;
         connSwitches.clear();
         crownChoice = null;
@@ -113,6 +125,24 @@ public final class SettingsPage extends Page {
         LinearLayout.LayoutParams alp = Ui.matchWrap();
         alp.topMargin = Ui.dp(ctx, 6);
         ac.addView(appearanceSeg, alp);
+        ac.addView(Ui.divider(ctx));
+        accentChoice = Ui.selectableChoices(ctx, "主题色",
+                new String[]{"系统蓝", "青绿", "紫色", "橙色", "粉色", "绿色"},
+                Math.max(0, Math.min(5, rt.accent())), i -> rt.setAccent(i));
+        ac.addView(accentChoice.view);
+        ac.addView(Ui.divider(ctx));
+        bgChoice = Ui.selectableChoices(ctx, "背景",
+                new String[]{"系统默认", "晨雾", "海洋", "暮色", "相册图片"},
+                Math.max(0, Math.min(4, rt.backgroundStyle())), i -> {
+                    if (i == 4) host.pickBackgroundImage();
+                    else rt.setBackgroundStyle(i);
+                });
+        ac.addView(bgChoice.view);
+        TextView bgHint = Ui.text(ctx, "选择“相册图片”会打开系统文件选择器，仅保存图片访问授权，不申请存储权限。自定义背景时卡片会自动变为半透明玻璃。", 12, ctx.getColor(R.color.sub), false);
+        bgHint.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams bhlp = Ui.matchWrap();
+        bhlp.topMargin = Ui.dp(ctx, 4);
+        ac.addView(bgHint, bhlp);
         addCard("外观", ac);
 
         // app behaviour
@@ -247,18 +277,18 @@ public final class SettingsPage extends Page {
         Controls.SwipeSpeed[] swipes = Controls.SwipeSpeed.values();
         String[] swipeLabels = new String[swipes.length];
         for (int i = 0; i < swipes.length; i++) swipeLabels[i] = swipes[i].label;
-        swipeChoice = Ui.selectableChoices(ctx, "音量滑动速度", swipeLabels, st.byteValue(Controls.VOLUME_SWIPE_INTERVAL),
+        swipeChoice = Ui.selectableChoices(ctx, "音量滑动速度", swipeLabels, indexOrMinusOne(st.byteValue(Controls.VOLUME_SWIPE_INTERVAL)),
                 i -> rt.apply(Controls.VOLUME_SWIPE_INTERVAL, swipes[i].value));
         mv.addView(swipeChoice.view);
         mv.addView(Ui.divider(ctx));
         Controls.PressSpeed[] speeds = Controls.PressSpeed.values();
         String[] speedLabels = new String[speeds.length];
         for (int i = 0; i < speeds.length; i++) speedLabels[i] = speeds[i].label;
-        dblSpeedChoice = Ui.selectableChoices(ctx, "双击间隔", speedLabels, st.byteValue(Controls.DOUBLE_CLICK_INTERVAL),
+        dblSpeedChoice = Ui.selectableChoices(ctx, "双击间隔", speedLabels, indexOrMinusOne(st.byteValue(Controls.DOUBLE_CLICK_INTERVAL)),
                 i -> rt.apply(Controls.DOUBLE_CLICK_INTERVAL, speeds[i].value));
         mv.addView(dblSpeedChoice.view);
         mv.addView(Ui.divider(ctx));
-        holdSpeedChoice = Ui.selectableChoices(ctx, "长按持续时间", speedLabels, st.byteValue(Controls.CLICK_HOLD_INTERVAL),
+        holdSpeedChoice = Ui.selectableChoices(ctx, "长按持续时间", speedLabels, indexOrMinusOne(st.byteValue(Controls.CLICK_HOLD_INTERVAL)),
                 i -> rt.apply(Controls.CLICK_HOLD_INTERVAL, speeds[i].value));
         mv.addView(holdSpeedChoice.view);
         Integer chime = st.byteValue(Controls.CHIME_VOLUME);
@@ -364,9 +394,76 @@ public final class SettingsPage extends Page {
             addCard("音调增强", tc);
         }
 
+        List<Integer> unknown = unknownControlIds(st);
+        if (!unknown.isEmpty()) {
+            LinearLayout uc = Ui.column(ctx);
+            unknownSwitches.clear();
+            for (int id : unknown) {
+                byte[] raw = st.control(id);
+                if (raw == null || raw.length == 0) continue;
+                int v = raw[0] & 0xFF;
+                String name = Controls.name(id);
+                String title = name != null ? name : String.format(Locale.ROOT, "控制项 0x%02X", id);
+                if (v == 1 || v == 2) {
+                    View row = Ui.switchItem(ctx, title, "设备上报的高级控制项", v == 1, on -> {
+                        if (!binding) rt.toggle(id, on);
+                    });
+                    unknownSwitches.put(id, lastSwitch(row));
+                    addSeparated(uc, row);
+                } else if (v == 0) {
+                    View row = Ui.switchItem(ctx, title, "设备上报的高级控制项", false, on -> {
+                        if (!binding) rt.apply(id, on ? 1 : 0);
+                    });
+                    unknownSwitches.put(id, lastSwitch(row));
+                    addSeparated(uc, row);
+                } else {
+                    addSeparated(uc, Ui.kv(ctx, title, "值 " + v));
+                }
+            }
+            if (uc.getChildCount() > 0) addCard("高级控制（设备上报）", uc);
+        }
+
         LinearLayout lc = Ui.column(ctx);
         lc.addView(Ui.item(ctx, "数据包日志", "查看最近收发的十六进制帧", "查看日志", false, true, host::showLogDialog));
         addCard("调试", lc);
+    }
+
+    private static final Set<Integer> KNOWN_CONTROLS = new HashSet<>();
+
+    static {
+        int[] known = {
+                Controls.EAR_DETECTION, Controls.LISTENING_MODE, Controls.VOICE_TRIGGER,
+                Controls.SINGLE_CLICK_MODE, Controls.DOUBLE_CLICK_MODE, Controls.CLICK_HOLD_MODE,
+                Controls.DOUBLE_CLICK_INTERVAL, Controls.CLICK_HOLD_INTERVAL, Controls.LISTENING_MODE_CONFIGS,
+                Controls.ONE_BUD_ANC_MODE, Controls.CROWN_ROTATION_DIRECTION, Controls.AUTO_ANSWER_MODE,
+                Controls.CHIME_VOLUME, Controls.AUTOMATIC_CONNECTION, Controls.VOLUME_SWIPE_INTERVAL,
+                Controls.VOLUME_SWIPE_MODE, Controls.ADAPTIVE_VOLUME_CONFIG, Controls.SOFTWARE_MUTE_CONFIG,
+                Controls.CONVERSATION_DETECT_CONFIG, Controls.HEARING_AID, Controls.AUTO_ANC_STRENGTH,
+                Controls.HPS_GAIN_SWIPE, Controls.HRM_STATE, Controls.IN_CASE_TONE_CONFIG,
+                Controls.SIRI_MULTITONE_CONFIG, Controls.HEARING_ASSIST_CONFIG, Controls.ALLOW_OFF_OPTION,
+                Controls.SLEEP_DETECTION_CONFIG, Controls.ALLOW_AUTO_CONNECT, Controls.PPE_TOGGLE_CONFIG,
+                Controls.PPE_CAP_LEVEL_CONFIG, Controls.DYNAMIC_END_OF_CHARGE, Controls.IN_CASE_TONE_VOLUME,
+                Controls.OWNS_CONNECTION,
+        };
+        for (int id : known) KNOWN_CONTROLS.add(id);
+    }
+
+    private static List<Integer> unknownControlIds(Session.State st) {
+        List<Integer> out = new ArrayList<>();
+        for (Integer id : st.controls.keySet()) {
+            if (id != null && !KNOWN_CONTROLS.contains(id)) out.add(id);
+        }
+        Collections.sort(out);
+        return out;
+    }
+
+    private static String unknownControlSignature(Session.State st) {
+        StringBuilder sb = new StringBuilder();
+        for (Integer id : unknownControlIds(st)) {
+            byte[] raw = st.control(id);
+            sb.append(id).append(':').append(raw == null ? "" : com.podbridge.app.core.Bytes.hex(raw)).append(',');
+        }
+        return sb.toString();
     }
 
     private Ui.Row addPermissionRow(LinearLayout col, String title, String sub, String what, int pid) {
@@ -412,7 +509,7 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.3.0" : v;
+            return v == null ? "0.4.0" : v;
         } catch (Throwable e) {
             return "0.2.1";
         }
@@ -446,6 +543,8 @@ public final class SettingsPage extends Page {
         syncSwitch(swAutoReconnect, rt.autoReconnect());
         syncSwitch(swIsland, rt.island());
         if (appearanceSeg != null) appearanceSeg.select(Math.max(0, Math.min(2, rt.appearance())));
+        if (accentChoice != null) accentChoice.setSelected(Math.max(0, Math.min(5, rt.accent())));
+        if (bgChoice != null) bgChoice.setSelected(Math.max(0, Math.min(4, rt.backgroundStyle())));
         if (lowBatterySlider != null) lowBatterySlider.bind(rt.lowBatteryThreshold());
 
         if (conn != PodRuntime.Connection.CONNECTED) return;
@@ -473,8 +572,8 @@ public final class SettingsPage extends Page {
                 Ui.styleChip(cycleChips[i], (mask & (1 << i)) != 0);
             }
         }
-        if (chimeSlider != null) chimeSlider.bind(st.byteValue(Controls.CHIME_VOLUME));
-        if (toneVolSlider != null) toneVolSlider.bind(st.byteValue(Controls.IN_CASE_TONE_VOLUME));
+        if (chimeSlider != null) chimeSlider.bind(intOr(st.byteValue(Controls.CHIME_VOLUME), 60));
+        if (toneVolSlider != null) toneVolSlider.bind(intOr(st.byteValue(Controls.IN_CASE_TONE_VOLUME), 50));
 
         byte[] aid = st.control(Controls.HEARING_AID);
         if (aid != null) {
@@ -499,10 +598,18 @@ public final class SettingsPage extends Page {
 
         if (tonePhoneSwitch != null) syncSwitch(tonePhoneSwitch, st.pmePhone);
         if (toneMediaSwitch != null) syncSwitch(toneMediaSwitch, st.pmeMedia);
+        for (Map.Entry<Integer, AppleSwitch> e : unknownSwitches.entrySet()) {
+            byte[] raw = st.control(e.getKey());
+            if (raw != null && raw.length > 0) syncSwitch(e.getValue(), (raw[0] & 0xFF) == 1);
+        }
     }
 
     private static int indexOrMinusOne(Integer value) {
         return value == null ? -1 : value;
+    }
+
+    private static int intOr(Integer value, int fallback) {
+        return value == null ? fallback : value;
     }
 
     private static final int[][] EQ_PRESETS = {

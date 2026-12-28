@@ -13,6 +13,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -184,7 +185,17 @@ final class IslandOverlay {
             modeChips[i] = chip;
         }
 
-        LinearLayout.LayoutParams elp2 = new LinearLayout.LayoutParams(Ui.dp(app, 304), ViewGroup.LayoutParams.WRAP_CONTENT);
+        LinearLayout media = Ui.row(app);
+        media.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams medlp = Ui.matchWrap();
+        medlp.topMargin = Ui.dp(app, 12);
+        exp.addView(media, medlp);
+        media.addView(mediaButton(R.drawable.ic_media_prev, () -> MediaKeys.previous(app)));
+        media.addView(mediaButton(R.drawable.ic_media_playpause, () -> MediaKeys.playPause(app)));
+        media.addView(mediaButton(R.drawable.ic_media_next, () -> MediaKeys.next(app)));
+
+        int cardWidth = Math.min(Ui.dp(app, 304), app.getResources().getDisplayMetrics().widthPixels - Ui.dp(app, 32));
+        LinearLayout.LayoutParams elp2 = new LinearLayout.LayoutParams(cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
         holder.addView(exp, elp2);
         expandedView = exp;
         exp.setVisibility(View.GONE);
@@ -215,6 +226,32 @@ final class IslandOverlay {
         compact.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).start();
     }
 
+    private ImageView mediaButton(int res, Runnable action) {
+        ImageView iv = new ImageView(app);
+        iv.setImageResource(res);
+        iv.setColorFilter(0xFFFFFFFF);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int pad = Ui.dp(app, 9);
+        iv.setPadding(pad, pad, pad, pad);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFF2C2C2E);
+        bg.setCornerRadius(Ui.dp(app, 19));
+        iv.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Ui.dp(app, 54), Ui.dp(app, 38));
+        lp.setMarginStart(Ui.dp(app, 6));
+        lp.setMarginEnd(Ui.dp(app, 6));
+        iv.setLayoutParams(lp);
+        iv.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+            try {
+                action.run();
+                scheduleCollapse();
+            } catch (Throwable ignored) {
+            }
+        });
+        return iv;
+    }
+
     private void bind(Session.State st) {
         if (!attached || compactView == null) return;
         int left = st.batteryLeft != null ? st.batteryLeft.level : -1;
@@ -226,10 +263,19 @@ final class IslandOverlay {
         boolean caseChg = st.batteryCase != null && st.batteryCase.status == 1;
 
         String compact;
-        if (single >= 0) compact = single + "%";
-        else if (left >= 0 || right >= 0) compact = (left >= 0 ? left : "--") + " · " + (right >= 0 ? right : "--");
-        else compact = st.name();
+        int minLevel = Integer.MAX_VALUE;
+        if (single >= 0) {
+            compact = single + "%";
+            minLevel = single;
+        } else if (left >= 0 || right >= 0) {
+            compact = "L " + (left >= 0 ? left : "--") + "%  R " + (right >= 0 ? right : "--") + "%";
+            if (left >= 0) minLevel = Math.min(minLevel, left);
+            if (right >= 0) minLevel = Math.min(minLevel, right);
+        } else {
+            compact = st.name();
+        }
         sync(compactText, compact);
+        compactText.setTextColor(minLevel != Integer.MAX_VALUE && minLevel <= 20 ? 0xFFFF453A : 0xFFFFFFFF);
 
         sync(expName, st.name());
         Controls.ListeningMode lm = Controls.ListeningMode.fromByte(st.listeningMode());

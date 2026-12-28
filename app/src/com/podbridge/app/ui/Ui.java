@@ -1,8 +1,11 @@
 package com.podbridge.app.ui;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -12,6 +15,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
 
 import java.util.function.Consumer;
@@ -19,7 +23,46 @@ import java.util.function.IntConsumer;
 
 /** Apple-style view helpers shared by all pages (cards, rows, buttons, chips, sliders). */
 public final class Ui {
+    private static final int[] ACCENT_LIGHT = {
+            0xFF007AFF, 0xFF0A8F9E, 0xFFAF52DE, 0xFFFF9500, 0xFFFF2D55, 0xFF248A3D,
+    };
+    private static final int[] ACCENT_DARK = {
+            0xFF0A84FF, 0xFF40C8E0, 0xFFBF5AF2, 0xFFFF9F0A, 0xFFFF375F, 0xFF30D158,
+    };
+
     private Ui() {
+    }
+
+    public static boolean isNight(Context c) {
+        return (c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    /** Current theme accent color (follows the user's 主题色 choice and light/dark mode). */
+    public static int accentColor(Context c) {
+        PodRuntime rt = PodRuntime.peek();
+        int idx = rt != null ? rt.accent() : 0;
+        int[] palette = isNight(c) ? ACCENT_DARK : ACCENT_LIGHT;
+        return palette[Math.max(0, Math.min(palette.length - 1, idx))];
+    }
+
+    public static int accentSoftColor(Context c) {
+        int alpha = isNight(c) ? 0x29 : 0x1F;
+        return (accentColor(c) & 0x00FFFFFF) | (alpha << 24);
+    }
+
+    public static int onAccentColor(Context c) {
+        return 0xFFFFFFFF;
+    }
+
+    public static RippleDrawable rippleCapsule(Context c, int bgColor, int rippleColor) {
+        GradientDrawable content = new GradientDrawable();
+        content.setColor(bgColor);
+        content.setCornerRadius(dp(c, 30));
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(0xFFFFFFFF);
+        mask.setCornerRadius(dp(c, 30));
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask);
     }
 
     public static int dp(Context c, float v) {
@@ -100,8 +143,9 @@ public final class Ui {
     }
 
     public static TextView button(Context c, String label, boolean primary) {
-        TextView tv = text(c, label, 15, c.getColor(primary ? R.color.onAccent : R.color.accent), true);
-        tv.setBackgroundResource(primary ? R.drawable.ripple_btn_primary : R.drawable.ripple_btn_soft);
+        TextView tv = text(c, label, 15, primary ? onAccentColor(c) : accentColor(c), true);
+        tv.setBackground(rippleCapsule(c, primary ? accentColor(c) : accentSoftColor(c),
+                c.getColor(primary ? R.color.rippleOnAccent : R.color.ripple)));
         tv.setPadding(dp(c, 16), dp(c, 8), dp(c, 16), dp(c, 8));
         tv.setGravity(Gravity.CENTER);
         tv.setMinHeight(dp(c, 38));
@@ -113,14 +157,16 @@ public final class Ui {
     public static void styleButton(Context c, TextView btn, String label, boolean primary) {
         if (btn == null) return;
         btn.setText(label);
-        btn.setBackgroundResource(primary ? R.drawable.ripple_btn_primary : R.drawable.ripple_btn_soft);
-        btn.setTextColor(c.getColor(primary ? R.color.onAccent : R.color.accent));
+        btn.setBackground(rippleCapsule(c, primary ? accentColor(c) : accentSoftColor(c),
+                c.getColor(primary ? R.color.rippleOnAccent : R.color.ripple)));
+        btn.setTextColor(primary ? onAccentColor(c) : accentColor(c));
     }
 
     public static TextView chip(Context c, String label, boolean selected) {
-        TextView tv = text(c, label, 13, c.getColor(selected ? R.color.onAccent : R.color.text), selected);
-        tv.setBackgroundResource(selected ? R.drawable.ripple_chip_on : R.drawable.ripple_chip);
-        tv.setPadding(dp(c, 14), dp(c, 7), dp(c, 14), dp(c, 7));
+        TextView tv = text(c, label, 13, selected ? onAccentColor(c) : c.getColor(R.color.text), selected);
+        styleChip(tv, selected);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         tv.setGravity(Gravity.CENTER);
         tv.setMinHeight(dp(c, 34));
         return tv;
@@ -130,8 +176,11 @@ public final class Ui {
     public static void styleChip(TextView chip, boolean selected) {
         if (chip == null) return;
         Context c = chip.getContext();
-        chip.setBackgroundResource(selected ? R.drawable.ripple_chip_on : R.drawable.ripple_chip);
-        chip.setTextColor(c.getColor(selected ? R.color.onAccent : R.color.text));
+        int bg = selected ? accentColor(c) : c.getColor(R.color.fill);
+        int ripple = c.getColor(selected ? R.color.rippleOnAccent : R.color.ripple);
+        chip.setBackground(rippleCapsule(c, bg, ripple));
+        chip.setPadding(dp(c, 14), dp(c, 7), dp(c, 14), dp(c, 7));
+        chip.setTextColor(selected ? onAccentColor(c) : c.getColor(R.color.text));
         chip.setTypeface(font(selected ? 600 : 400));
     }
 
@@ -262,7 +311,7 @@ public final class Ui {
         LinearLayout top = row(c);
         top.addView(text(c, title, 16, c.getColor(R.color.text), false), weight());
         final int clamped = Math.max(min, Math.min(max, value));
-        TextView valueView = text(c, String.valueOf(clamped), 15, c.getColor(R.color.accent), true);
+        TextView valueView = text(c, String.valueOf(clamped), 15, accentColor(c), true);
         top.addView(valueView);
         col.addView(top);
         AppleSlider bar = new AppleSlider(c, min, max, clamped);
