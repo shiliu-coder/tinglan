@@ -59,6 +59,34 @@ public final class ConnectPage extends Page {
     private int pairRevision;
     private BroadcastReceiver btReceiver;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable scanTimeout = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                if (!scanning) return;
+                stopScanInternal(adapter());
+                scanning = false;
+                pairRevision++;
+                refresh();
+            } catch (Throwable ignored) {
+            }
+        }
+    };
+    private final Runnable pairingTimeout = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                if (!pairing) return;
+                pairing = false;
+                pairingAddress = null;
+                pairingName = null;
+                pairingError = "配对等待超时：请确认已在系统弹窗点“配对”，或让耳机重新进入配对模式后重试";
+                pairRevision++;
+                refresh();
+            } catch (Throwable ignored) {
+            }
+        }
+    };
 
     public ConnectPage(Host host) {
         super(host);
@@ -121,6 +149,7 @@ public final class ConnectPage extends Page {
             pairRevision++;
             refresh();
         } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
+            main.removeCallbacks(scanTimeout);
             scanning = false;
             pairRevision++;
             refresh();
@@ -153,6 +182,7 @@ public final class ConnectPage extends Page {
             }
             if (pairingAddress != null && pairingAddress.equalsIgnoreCase(addr)) {
                 if (state == BluetoothDevice.BOND_BONDED) {
+                    main.removeCallbacks(pairingTimeout);
                     pairing = false;
                     pairingError = null;
                     String bondedAddr = pairingAddress;
@@ -161,6 +191,7 @@ public final class ConnectPage extends Page {
                     rt.connectAfterBond(bondedAddr, d);
                     host.switchTab(0);
                 } else if (state == BluetoothDevice.BOND_NONE) {
+                    main.removeCallbacks(pairingTimeout);
                     pairing = false;
                     pairingAddress = null;
                     pairingName = null;
@@ -172,6 +203,8 @@ public final class ConnectPage extends Page {
         } else if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
             int st = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
             if (st != BluetoothAdapter.STATE_ON) {
+                main.removeCallbacks(pairingTimeout);
+                main.removeCallbacks(scanTimeout);
                 scanning = false;
                 pairing = false;
                 pairingAddress = null;
@@ -207,6 +240,7 @@ public final class ConnectPage extends Page {
             return;
         }
         ensureReceiver();
+        main.removeCallbacks(scanTimeout);
         stopScanInternal(a);
         found.clear();
         pairingError = null;
@@ -217,6 +251,9 @@ public final class ConnectPage extends Page {
             if (!started) {
                 scanning = false;
                 pairingError = "无法开始扫描，请稍后重试或确认系统蓝牙已开启";
+            } else {
+                main.removeCallbacks(scanTimeout);
+                main.postDelayed(scanTimeout, 25000);
             }
         } catch (Throwable t) {
             scanning = false;
@@ -254,6 +291,8 @@ public final class ConnectPage extends Page {
                 pairingAddress = fd.address;
                 pairingName = fd.name;
                 pairingError = null;
+                main.removeCallbacks(pairingTimeout);
+                main.postDelayed(pairingTimeout, 60000);
             } else {
                 pairing = false;
                 pairingError = "无法发起配对，请确认耳机处于配对模式并靠近手机";
@@ -269,6 +308,8 @@ public final class ConnectPage extends Page {
     @Override
     public void onDestroy() {
         try {
+            main.removeCallbacks(pairingTimeout);
+            main.removeCallbacks(scanTimeout);
             stopScanInternal(adapter());
         } catch (Throwable ignored) {
         }
@@ -419,6 +460,7 @@ public final class ConnectPage extends Page {
             scanRow.addView(Ui.text(ctx, "正在扫描附近设备…", 13, ctx.getColor(R.color.accent), false), Ui.weight());
             TextView stop = Ui.button(ctx, "停止", false);
             Ui.clickable(stop, () -> {
+                main.removeCallbacks(scanTimeout);
                 stopScanInternal(adapter());
                 scanning = false;
                 pairRevision++;
@@ -505,9 +547,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.7.0" : v;
+            return v == null ? "0.7.1" : v;
         } catch (Throwable e) {
-            return "0.7.0";
+            return "0.7.1";
         }
     }
 

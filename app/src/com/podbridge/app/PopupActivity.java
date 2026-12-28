@@ -59,7 +59,7 @@ public final class PopupActivity extends Activity {
 
         LinearLayout card = Ui.column(this);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xF21C1C1E);
+        bg.setColor(0xFF1C1C1E); // opaque: avoid launcher/search-bar ghosting through the card
         bg.setCornerRadius(Ui.dp(this, 28));
         bg.setStroke(Ui.dp(this, 1), 0x26FFFFFF);
         card.setBackground(bg);

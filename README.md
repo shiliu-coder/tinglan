@@ -8,6 +8,20 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.7.1 最终稳定版：全量回归与细节打磨
+
+- **开盖弹窗视觉修复**：弹窗卡片由 95% 半透明改为完全不透明（`0xFF1C1C1E`），修复桌面搜索栏/壁纸透过卡片形成“重影文字”的问题。
+- **XiaomiClient 竞态修复**：仅允许当前持有 socket 的读线程上报断开/未就绪；修复 FD2D 静默通道失败后切换 SPP 成功时，旧读线程可能误把新连接标为未就绪或触发 spurious onClosed 的竞态。
+- **小米运行时加固**：切换到小米模式时停止 AirPods BLE 查找/弹窗扫描；小米演示模式启动时停止心率演示；真正刷新固件时用 `try/finally` 保证 `firmwareBusy` 一定复位；小米设备也纳入低电量提醒（左/右/盒，阈值与恢复逻辑）；连接失败提示明确列出已尝试 FD2D / XiaoAI / SPP 三个通道。
+- **崩溃诊断页细节**：启动被兜底拦截时强制白色状态栏/导航栏 + 深色图标，修复白色图标在白底上不可见。
+- **权限中心细节**：保留每行原始说明，不再把副标题覆盖成“已开启 / 未开启”导致与按钮重复；状态由按钮（已开启置灰 / 去设置 / 授权）表达。
+- **配对/扫描超时保护**：连接页配对等待 60 秒、经典蓝牙发现 25 秒后自动复位状态并提示重试，避免系统不回调时卡在“等待配对/正在扫描”。
+- **小米写入读回校验**：降噪模式（配置 11）与 EQ 预设（配置 7）写入后强制读回；设备未返回或读回不一致时回退到实际值并提示失败，避免“表面成功、实际无效”。
+- **测试**：新增畸形输入模糊测试（Xiaomi 帧解析/配置/TargetInfo、Apple/Xiaomi 固件解析、版本比较、认证非法输入），Java 核心测试 **57 项** + Rust **86+1** 全部通过。
+- **模拟器全量回归**：AirPods 演示三页（模式四档切换、开关、重命名弹窗、固件在线刷新、设置项、主题色/背景、日志弹窗、连接页）；小米演示全控件（降噪三档、6 个 EQ 预设、查找响铃开关、在线固件刷新、设置页 AirPods 专属分区隐藏、连接页设备/断开）；心率演示（校准→实时→关闭→重新开始，持续 2 分钟 125 样本稳定）；开盖弹窗与 3 个组件预览（连接态）；浅色/深色/应用内深色/晨雾渐变/横竖屏旋转；启动崩溃诊断页；全部无崩溃。
+- **已知未真机验证项不变**：AirPods 真机上的头部手势/媒体控制/开盖弹窗/Live Updates、心率真实上报、小米/Redmi 真机 RCSP 全链路仍需真机回归；仅 BLE 的 Xiaomi 型号暂不支持 GATT 回退。
+- 版本 0.7.1（versionCode 14）。
+
 ## 0.7.0 二期基线：小米 / Redmi / POCO 耳机兼容 + 跨来源固件更新识别
 
 - **小米/Redmi/POCO RCSP 控制通道（`XiaomiClient` + `core/XiaomiProtocol` + `core/XiaomiAuth`）**：
@@ -311,15 +325,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.7.0.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.7.1.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.7.0.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.7.0-debug.apk）
+                  # 产物：dist/PodBridge-v0.7.1.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.7.1-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -444,6 +458,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.7.1** — 最终稳定版：全量回归修复（弹窗不透明、XiaomiClient 读线程竞态、小米低电量/扫描清理/固件刷新兜底、权限行去重、崩溃页状态栏）；Java 57 项 + Rust 86+1 测试；模拟器完整回归与 0.7.1 APK。
 - **0.7.0** — 二期基线：小米/Redmi/POCO RCSP RFCOMM 兼容（认证/电量/降噪/EQ/查找）与设备页；Apple + 小米固件更新识别（官方页/MiBudsM8 表解析 + 内置基线 + 主动联网刷新）；56 项 Java 测试。
 - **0.6.1** — 自查修复：入耳暂停策略对齐 Apple、Pro 3 配对指引、开盖弹窗扫描条件、EQ 按设备门控、Live Updates 诚实回退、低电量支持单耳/头戴、配对 3 次重试、权限/查找耳机错误反馈、心率长时会话。
 - **0.6.0** — AirPods Pro 3 心率监测：AACP 1.3 服务初始化 + RTBuddy 流控制/心跳上报解析与校验、自动暂停/重试/传输恢复、设备页实时 BPM 曲线/统计/心率区间/最大心率设置、完整核心测试与模拟器验证。

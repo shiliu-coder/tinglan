@@ -146,7 +146,8 @@ final class XiaomiClient {
             }
         }
         closeSocketOnly();
-        throw lastError != null ? lastError : new IOException("无法建立小米耳机控制通道：设备未提供 RCSP 串口服务");
+        String detail = lastError != null && lastError.getMessage() != null ? lastError.getMessage() : "设备未提供 RCSP 串口服务";
+        throw new IOException("无法建立小米/Redmi 控制通道（已尝试 FD2D / XiaoAI / SPP 串口）：" + detail);
     }
 
     void close() {
@@ -201,7 +202,11 @@ final class XiaomiClient {
             } catch (Throwable e) {
                 if (!closed && openId == id) reason = "控制通道读取失败：" + e.getMessage();
             }
-            if (!closed && openId == id) {
+            // Only the reader owning the current socket may report closure. A failed
+            // setup attempt (e.g. silent SPP channel) exits after closeSocketOnly()
+            // while a later UUID attempt may already be connected; without this guard
+            // it could mark the new connection unready or emit a spurious onClosed.
+            if (!closed && openId == id && socket == s) {
                 ready = false;
                 if (announced) {
                     announced = false;
