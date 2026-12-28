@@ -6,8 +6,10 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.TextView;
 
 import com.podbridge.app.PodRuntime;
+import com.podbridge.app.R;
 import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Session;
 
@@ -34,6 +36,10 @@ public abstract class Page {
         void showRenameDialog(String current);
 
         void showLogDialog();
+
+        void requestPinWidget();
+
+        void toast(String msg);
     }
 
     protected final Host host;
@@ -52,12 +58,19 @@ public abstract class Page {
         scroll = new ScrollView(ctx);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scroll.setVerticalScrollBarEnabled(false);
         container = Ui.column(ctx);
-        container.setPadding(0, Ui.dp(ctx, 8), 0, Ui.dp(ctx, 28));
+        int bottom = Ui.dp(ctx, 118);
+        container.setPadding(0, Ui.dp(ctx, 2), 0, bottom);
         scroll.addView(container, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     public View view() {
+        return scroll;
+    }
+
+    public ScrollView scrollView() {
         return scroll;
     }
 
@@ -100,10 +113,22 @@ public abstract class Page {
     protected abstract void bind(Session.State st, PodRuntime.Connection conn);
 
     // ---- shared helpers ----------------------------------------------------
-    protected void addCard(String title, View content) {
-        View card = Ui.card(ctx, title, content);
+    protected void addLargeTitle(String title) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(Ui.dp(ctx, 12), Ui.dp(ctx, 4), Ui.dp(ctx, 12), Ui.dp(ctx, 6));
+        lp.setMargins(Ui.dp(ctx, 16), Ui.dp(ctx, 2), Ui.dp(ctx, 16), Ui.dp(ctx, 2));
+        container.addView(Ui.largeTitle(ctx, title), lp);
+    }
+
+    protected void addCard(String title, View content) {
+        boolean hasTitle = title != null && !title.isEmpty();
+        if (hasTitle) container.addView(Ui.sectionHeader(ctx, title));
+        LinearLayout card = Ui.column(ctx);
+        card.setBackgroundResource(R.drawable.shape_card);
+        int padH = Ui.dp(ctx, 16);
+        card.setPadding(padH, Ui.dp(ctx, 6), padH, Ui.dp(ctx, 10));
+        card.addView(content, Ui.matchWrap());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(Ui.dp(ctx, 16), hasTitle ? 0 : Ui.dp(ctx, 10), Ui.dp(ctx, 16), Ui.dp(ctx, 4));
         container.addView(card, lp);
     }
 
@@ -133,21 +158,21 @@ public abstract class Page {
         return st.supports(Models.CAP_LISTENING_MODE) || st.listeningMode() != 0;
     }
 
-    protected static void syncSwitch(android.widget.Switch sw, boolean checked) {
+    protected static void syncSwitch(AppleSwitch sw, boolean checked) {
         if (sw != null && sw.isChecked() != checked) sw.setChecked(checked);
     }
 
-    protected static void syncText(android.widget.TextView tv, String text) {
+    protected static void syncText(TextView tv, String text) {
         if (tv != null && !text.contentEquals(tv.getText())) tv.setText(text);
     }
 
-    /** The Switch inside a row built by Ui.switchItem (text column, then Switch). */
-    protected static android.widget.Switch lastSwitch(View row) {
+    /** The AppleSwitch inside a row built by Ui.switchItem. */
+    protected static AppleSwitch lastSwitch(View row) {
         if (row instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) row;
             for (int i = g.getChildCount() - 1; i >= 0; i--) {
                 View c = g.getChildAt(i);
-                if (c instanceof android.widget.Switch) return (android.widget.Switch) c;
+                if (c instanceof AppleSwitch) return (AppleSwitch) c;
             }
         }
         return null;
@@ -159,6 +184,15 @@ public abstract class Page {
             return enabled != null && enabled.contains(ctx.getPackageName());
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    protected boolean notificationsEnabled() {
+        try {
+            android.app.NotificationManager nm = ctx.getSystemService(android.app.NotificationManager.class);
+            return nm == null || nm.areNotificationsEnabled();
+        } catch (Exception e) {
+            return true;
         }
     }
 

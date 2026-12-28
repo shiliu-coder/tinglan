@@ -1,17 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Apple-style semantic palette (light) -->
     <color name="bg">#F2F2F7</color>
     <color name="card">#FFFFFF</color>
     <color name="text">#1C1C1E</color>
     <color name="sub">#6B6F76</color>
+    <color name="text3">#A1A4AB</color>
     <color name="line">#1F3C3C43</color>
-    <color name="accent">#0F6B63</color>
+    <color name="accent">#007AFF</color>
     <color name="onAccent">#FFFFFF</color>
-    <color name="accentSoft">#1F0F6B63</color>
-    <color name="danger">#B3261E</color>
-    <color name="warn">#B26A00</color>
-    <color name="warnSoft">#1FB26A00</color>
-    <color name="ripple">#33000000</color>
-    <color name="rippleOnAccent">#40FFFFFF</color>
+    <color name="accentSoft">#1F007AFF</color>
+    <color name="green">#34C759</color>
+    <color name="greenSoft">#1F34C759</color>
+    <color name="warn">#FF9500</color>
+    <color name="warnSoft">#1FFF9500</color>
+    <color name="danger">#FF3B30</color>
+    <color name="dangerSoft">#1FFF3B30</color>
+    <color name="fill">#E9E9EE</color>
+    <color name="fillStrong">#D1D1D6</color>
+    <color name="glass">#EBFFFFFF</color>
+    <color name="glassStroke">#14000000</color>
+    <color name="tabBg">#F2FFFFFF</color>
+    <color name="switchTrackOff">#E9E9EA</color>
+    <color name="ripple">#1F000000</color>
+    <color name="rippleOnAccent">#33FFFFFF</color>
     <color name="switchThumbOff">#8E9196</color>
+    <color name="segmentThumb">#FFFFFF</color>
 </resources>

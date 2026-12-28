@@ -51,6 +51,8 @@ public final class ConnectPage extends Page {
         boolean ok = permOk();
         boolean bt = rt.isBluetoothEnabled();
 
+        addLargeTitle("连接");
+
         LinearLayout pc = Ui.column(ctx);
         permRow = Ui.itemRow(ctx, "蓝牙权限", ok ? "已授权" : "需要蓝牙连接、扫描（与定位）权限",
                 ok ? "重新授权" : "授权", !ok, host::requestCorePermissions);
@@ -122,9 +124,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.1.0" : v;
+            return v == null ? "0.2.0" : v;
         } catch (Exception e) {
-            return "0.1.0";
+            return "0.2.0";
         }
     }
 

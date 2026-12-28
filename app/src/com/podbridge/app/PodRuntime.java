@@ -64,6 +64,8 @@ public final class PodRuntime {
     public static final String KEY_HEAD_GESTURES = "set.headGestures";
     public static final String KEY_AUTO_RECONNECT = "set.autoReconnect";
     public static final String KEY_LOW_BATTERY = "set.lowBattery";
+    public static final String KEY_ISLAND = "set.island";
+    public static final String KEY_WIDGET = "widget.snapshot";
 
     public enum Connection {DISCONNECTED, CONNECTING, CONNECTED}
 
@@ -138,9 +140,11 @@ public final class PodRuntime {
     private final BleScanner scanner = new BleScanner();
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private final GestureDetector gestureDetector = new GestureDetector();
+    private final IslandOverlay islandOverlay;
 
     // debug-only demo state (see enableDemoState)
     private volatile boolean demoMode;
+    private volatile boolean appForeground;
     private List<BatterySample> demoHistory;
     private final Runnable demoScanTick = new Runnable() {
         private final int[] levels = {-52, -60, -68, -74, -63, -55};
@@ -188,6 +192,7 @@ public final class PodRuntime {
     private PodRuntime(Context app) {
         this.app = app;
         this.prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        this.islandOverlay = new IslandOverlay(app, this);
         registerCallListener();
     }
 
@@ -202,6 +207,11 @@ public final class PodRuntime {
 
     private void notifyChanged() {
         main.post(() -> {
+            try {
+                islandOverlay.update();
+            } catch (Exception e) {
+                Log.w(TAG, "island: " + e);
+            }
             for (Listener l : listeners) {
                 try {
                     l.onStateChanged();
@@ -227,6 +237,17 @@ public final class PodRuntime {
 
     public boolean isDemo() {
         return demoMode;
+    }
+
+    public boolean appForeground() {
+        return appForeground;
+    }
+
+    /** Overlay island hides while one of our own screens is in front. */
+    public void setAppForeground(boolean f) {
+        if (appForeground == f) return;
+        appForeground = f;
+        notifyChanged();
     }
 
     public Session.State state() {
@@ -266,6 +287,7 @@ public final class PodRuntime {
     public boolean headGestures() { return prefs.getBoolean(KEY_HEAD_GESTURES, true); }
     public boolean autoReconnect() { return prefs.getBoolean(KEY_AUTO_RECONNECT, true); }
     public int lowBatteryThreshold() { return prefs.getInt(KEY_LOW_BATTERY, 20); }
+    public boolean island() { return prefs.getBoolean(KEY_ISLAND, true); }
 
     public void setAutoConnect(boolean v) { prefs.edit().putBoolean(KEY_AUTO_CONNECT, v).apply(); notifyChanged(); }
 
@@ -302,6 +324,47 @@ public final class PodRuntime {
         prefs.edit().putInt(KEY_LOW_BATTERY, Math.max(0, Math.min(50, v))).apply();
         batteryAlerted = false;
         notifyChanged();
+    }
+
+    public void setIsland(boolean v) {
+        prefs.edit().putBoolean(KEY_ISLAND, v).apply();
+        notifyChanged();
+    }
+
+    /** Persists the state widgets render from (so they work without the process alive). */
+    private void persistWidgetSnapshot() {
+        try {
+            Session.State st = state;
+            JSONObject o = new JSONObject();
+            String name = st.name();
+            if (name == null || name.isEmpty() || "AirPods".equals(name)) {
+                String saved = prefs.getString(KEY_NAME, null);
+                if (saved != null && !saved.isEmpty()) name = saved;
+            }
+            o.put("name", name == null ? "AirPods" : name);
+            o.put("connected", connection == Connection.CONNECTED);
+            o.put("connecting", connection == Connection.CONNECTING);
+            o.put("mode", st.listeningMode());
+            o.put("ear", st.earSummary());
+            if (st.batteryLeft != null) {
+                o.put("left", st.batteryLeft.level);
+                o.put("leftChg", st.batteryLeft.status == 1);
+            }
+            if (st.batteryRight != null) {
+                o.put("right", st.batteryRight.level);
+                o.put("rightChg", st.batteryRight.status == 1);
+            }
+            if (st.batteryCase != null) {
+                o.put("case", st.batteryCase.level);
+                o.put("caseChg", st.batteryCase.status == 1);
+            }
+            if (st.batterySingle != null) o.put("single", st.batterySingle.level);
+            o.put("at", System.currentTimeMillis());
+            prefs.edit().putString(KEY_WIDGET, o.toString()).apply();
+            PodWidgets.updateAll(app);
+        } catch (Exception e) {
+            Log.w(TAG, "widget snapshot: " + e);
+        }
     }
 
     // ---- connection lifecycle ----------------------------------------------
@@ -361,6 +424,7 @@ public final class PodRuntime {
         prefs.edit().putString(KEY_ADDRESS, target).apply();
         PodService.ensureRunning(app);
         updateNotification();
+        persistWidgetSnapshot();
         notifyChanged();
         final long gen = ++connectGeneration;
         sessionExec.execute(() -> {
@@ -406,6 +470,7 @@ public final class PodRuntime {
             updateScan();
             PodNotify.clear(app);
             PodService.stop(app);
+            persistWidgetSnapshot();
             notifyChanged();
         });
     }
@@ -548,6 +613,7 @@ public final class PodRuntime {
                 checkLowBattery(snap);
             }
         }
+        persistWidgetSnapshot();
         updateNotification();
         notifyChanged();
     }
@@ -581,6 +647,7 @@ public final class PodRuntime {
             PodNotify.clear(app);
             PodService.stop(app);
         }
+        persistWidgetSnapshot();
         notifyChanged();
     }
 
@@ -611,6 +678,7 @@ public final class PodRuntime {
             Controls.Command cmd = new Controls.Command(id, value);
             st.controls.put(cmd.id, cmd.raw.clone());
             state = st;
+            persistWidgetSnapshot();
             notifyChanged();
             return;
         }
@@ -652,6 +720,7 @@ public final class PodRuntime {
             Session.State st = state.copy();
             st.renamedTo = trimmed.isEmpty() ? "AirPods" : trimmed;
             state = st;
+            persistWidgetSnapshot();
             notifyChanged();
             return;
         }
@@ -672,6 +741,7 @@ public final class PodRuntime {
             st.eqMid = Math.max(0, Math.min(100, mid));
             st.eqHigh = Math.max(0, Math.min(100, high));
             state = st;
+            persistWidgetSnapshot();
             notifyChanged();
             return;
         }
@@ -691,6 +761,7 @@ public final class PodRuntime {
             st.pmeMedia = media;
             if (eq != null) st.pmeEq = Arrays.copyOf(eq, 8);
             state = st;
+            persistWidgetSnapshot();
             notifyChanged();
             return;
         }
@@ -758,7 +829,7 @@ public final class PodRuntime {
             String text = parts.toString().trim();
             if (!mode.isEmpty()) text = (text.isEmpty() ? "" : text + " · ") + mode;
             if (text.isEmpty()) text = "已连接";
-            PodNotify.show(app, st.name(), text);
+            PodNotify.show(app, st.name(), text, st.headlineBattery());
         } else if (c == Connection.CONNECTING) {
             PodNotify.show(app, "PodBridge", "正在连接…");
         } else if (error != null && error.contains("重连")) {
@@ -1036,6 +1107,7 @@ public final class PodRuntime {
         state = buildDemoState();
         demoHistory = buildDemoHistory();
         connection = Connection.CONNECTED;
+        persistWidgetSnapshot();
         notifyChanged();
     }
 
@@ -1053,6 +1125,7 @@ public final class PodRuntime {
         state = new Session.State();
         updateScan();
         PodNotify.clear(app);
+        persistWidgetSnapshot();
         notifyChanged();
     }
 

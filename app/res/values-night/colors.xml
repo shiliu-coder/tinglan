@@ -1,17 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#111214</color>
-    <color name="card">#1C1D20</color>
-    <color name="text">#F2F2F7</color>
-    <color name="sub">#9A9FA8</color>
-    <color name="line">#1FEBEBF5</color>
-    <color name="accent">#7BD5C9</color>
-    <color name="onAccent">#04201D</color>
-    <color name="accentSoft">#297BD5C9</color>
-    <color name="danger">#F2B8B5</color>
-    <color name="warn">#F0B45A</color>
-    <color name="warnSoft">#29F0B45A</color>
-    <color name="ripple">#33FFFFFF</color>
+    <!-- Apple-style semantic palette (dark) -->
+    <color name="bg">#000000</color>
+    <color name="card">#1C1C1E</color>
+    <color name="text">#FFFFFF</color>
+    <color name="sub">#98989F</color>
+    <color name="text3">#6B6B70</color>
+    <color name="line">#2E2E32</color>
+    <color name="accent">#0A84FF</color>
+    <color name="onAccent">#FFFFFF</color>
+    <color name="accentSoft">#290A84FF</color>
+    <color name="green">#30D158</color>
+    <color name="greenSoft">#2930D158</color>
+    <color name="warn">#FF9F0A</color>
+    <color name="warnSoft">#29FF9F0A</color>
+    <color name="danger">#FF453A</color>
+    <color name="dangerSoft">#29FF453A</color>
+    <color name="fill">#2C2C2E</color>
+    <color name="fillStrong">#3A3A3C</color>
+    <color name="glass">#E61C1C1E</color>
+    <color name="glassStroke">#1FFFFFFF</color>
+    <color name="tabBg">#F21C1C1E</color>
+    <color name="switchTrackOff">#39393D</color>
+    <color name="ripple">#26FFFFFF</color>
     <color name="rippleOnAccent">#40FFFFFF</color>
     <color name="switchThumbOff">#6B6F76</color>
+    <color name="segmentThumb">#636366</color>
 </resources>

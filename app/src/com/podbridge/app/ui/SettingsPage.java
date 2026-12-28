@@ -1,8 +1,8 @@
 package com.podbridge.app.ui;
 
+import android.provider.Settings;
 import android.view.View;
 import android.widget.LinearLayout;
-import android.widget.Switch;
 import android.widget.TextView;
 
 import com.podbridge.app.PodRuntime;
@@ -13,7 +13,7 @@ import com.podbridge.app.core.Session;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Tab 2: HyperOS permission guide, app preferences, headphone controls, EQ/tone, log. */
+/** Tab 2: HyperOS permission center, app preferences, headphone controls, EQ/tone, log. */
 public final class SettingsPage extends Page {
     private static final Object[][] CONN_TOGGLES = {
             {"自动连接", "自动连接此设备", Controls.AUTOMATIC_CONNECTION},
@@ -22,22 +22,22 @@ public final class SettingsPage extends Page {
             {"软件静音", "通话中的软件静音", Controls.SOFTWARE_MUTE_CONFIG},
     };
 
-    private TextView subOverlay, subNotification, subBattery;
-    private Switch swAutoConnect, swPopup, swEarAuto, swStemKeys, swClaim, swAutoReconnect;
+    private Ui.Row permOverlay, permNotification, permNotify, permBattery;
+    private AppleSwitch swAutoConnect, swPopup, swEarAuto, swStemKeys, swClaim, swAutoReconnect, swIsland;
     private Ui.Slider lowBatterySlider;
 
     private Ui.Choices singleChoice, doubleChoice, rightHoldChoice, leftHoldChoice;
-    private final Map<Integer, Switch> connSwitches = new LinkedHashMap<>();
+    private final Map<Integer, AppleSwitch> connSwitches = new LinkedHashMap<>();
     private Ui.Choices crownChoice;
     private Ui.Choices micChoice, swipeChoice, dblSpeedChoice, holdSpeedChoice;
     private Ui.Slider chimeSlider, toneVolSlider;
-    private Switch aidEnrolledSwitch, aidEnabledSwitch;
-    private Switch eqEnableSwitch;
+    private AppleSwitch aidEnrolledSwitch, aidEnabledSwitch;
+    private AppleSwitch eqEnableSwitch;
     private Ui.Slider eqLowSlider, eqMidSlider, eqHighSlider;
     private final boolean[] eqOn = {false};
     private final int[] eqVals = {50, 50, 50};
     private String lastEqSig;
-    private Switch tonePhoneSwitch, toneMediaSwitch;
+    private AppleSwitch tonePhoneSwitch, toneMediaSwitch;
 
     public SettingsPage(Host host) {
         super(host);
@@ -65,10 +65,8 @@ public final class SettingsPage extends Page {
     // ---- rebuild -----------------------------------------------------------
     @Override
     protected void rebuild(Session.State st, PodRuntime.Connection conn) {
-        subOverlay = null;
-        subNotification = null;
-        subBattery = null;
-        swAutoConnect = swPopup = swEarAuto = swStemKeys = swClaim = swAutoReconnect = null;
+        permOverlay = permNotification = permNotify = permBattery = null;
+        swAutoConnect = swPopup = swEarAuto = swStemKeys = swClaim = swAutoReconnect = swIsland = null;
         lowBatterySlider = null;
         singleChoice = doubleChoice = rightHoldChoice = leftHoldChoice = null;
         connSwitches.clear();
@@ -81,26 +79,24 @@ public final class SettingsPage extends Page {
         lastEqSig = null;
         tonePhoneSwitch = toneMediaSwitch = null;
 
-        // HyperOS permission guide
+        addLargeTitle("设置");
+
+        // HyperOS permission center
         LinearLayout pc = Ui.column(ctx);
-        pc.addView(Ui.text(ctx, PodRuntime.isHyperOs()
-                ? "检测到小米 / HyperOS 系统，以下权限需要手动开启，否则弹窗和后台运行会被拦截。"
-                : "非 HyperOS 设备：以下入口在部分机型上会回退到应用详情页。", 12, ctx.getColor(R.color.sub), false));
         addPermissionRow(pc, "自启动", "允许开机后自动重连", "autostart", 1624);
         addPermissionRow(pc, "后台弹出界面", "开盖弹窗需要（HyperOS 默认拒绝）", "hyperos", 1625);
         addPermissionRow(pc, "蓝牙自主重新配对", "Android 17 / HyperOS 4 新增", "hyperos", 2297);
-        Ui.Row overlayRow = Ui.itemRow(ctx, "显示在其他应用上层", "未开启", "去设置", false, null);
-        Ui.clickable(overlayRow.button, () -> host.openPage("overlay", 0));
-        subOverlay = overlayRow.sub;
-        addSeparated(pc, overlayRow.view);
-        Ui.Row notifRow = Ui.itemRow(ctx, "通知使用权", "未开启", "去设置", false, null);
-        Ui.clickable(notifRow.button, () -> host.openPage("notification", 0));
-        subNotification = notifRow.sub;
-        addSeparated(pc, notifRow.view);
-        Ui.Row batteryRow = Ui.itemRow(ctx, "电池优化白名单", "未设置", "去设置", false, null);
-        Ui.clickable(batteryRow.button, () -> host.openPage("battery", 0));
-        subBattery = batteryRow.sub;
-        addSeparated(pc, batteryRow.view);
+        permOverlay = addPermissionRow(pc, "显示在其他应用上层", "灵动岛悬浮胶囊与开盖弹窗", "overlay", 0);
+        permNotification = addPermissionRow(pc, "通知使用权", "读取耳机通知（可选）", "notification", 0);
+        permNotify = addPermissionRow(pc, "通知权限", "常驻状态通知与低电量提醒", "appnotify", 0);
+        permBattery = addPermissionRow(pc, "电池优化白名单", "避免后台被清理", "battery", 0);
+        TextView hint = Ui.text(ctx, PodRuntime.isHyperOs()
+                ? "检测到小米 / HyperOS 系统：以上权限未开启时，弹窗和后台保活会被系统拦截。"
+                : "非 HyperOS 设备：以上入口在部分机型上会回退到应用详情页。", 12, ctx.getColor(R.color.sub), false);
+        hint.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams hlp = Ui.matchWrap();
+        hlp.topMargin = Ui.dp(ctx, 8);
+        pc.addView(hint, hlp);
         addCard("HyperOS 4 权限引导", pc);
 
         // app behaviour
@@ -123,10 +119,18 @@ public final class SettingsPage extends Page {
         View r6 = Ui.switchItem(ctx, "断线自动重连", "连接意外断开时自动重试（最多 5 次）", rt.autoReconnect(), on -> { if (!binding) rt.setAutoReconnect(on); });
         swAutoReconnect = lastSwitch(r6);
         addSeparated(ab, r6);
+        View r7 = Ui.switchItem(ctx, "灵动岛悬浮胶囊", "屏幕顶部显示耳机电量与降噪切换（需悬浮窗权限）", rt.island(), on -> {
+            if (binding) return;
+            rt.setIsland(on);
+            if (on && !Settings.canDrawOverlays(ctx)) host.openPage("overlay", 0);
+        });
+        swIsland = lastSwitch(r7);
+        addSeparated(ab, r7);
         lowBatterySlider = Ui.slider(ctx, "低电量提醒阈值（0 为关闭）", 0, 50, rt.lowBatteryThreshold(), v -> {
             if (!binding) rt.setLowBatteryThreshold(v);
         });
         addSeparated(ab, lowBatterySlider.view);
+        addSeparated(ab, Ui.item(ctx, "桌面小组件", "电量 / 设备卡 / 状态条，添加到桌面", "添加", false, true, host::requestPinWidget));
         addCard("本应用行为", ab);
 
         if (conn == PodRuntime.Connection.CONNECTED) {
@@ -135,7 +139,9 @@ public final class SettingsPage extends Page {
 
         LinearLayout about = Ui.column(ctx);
         about.addView(Ui.kv(ctx, "PodBridge", appVersion()));
-        about.addView(Ui.text(ctx, "Java 原生协议核心 + 原生界面；免 root 直连 AirPods。数据只保存在本机，不联网。", 12, ctx.getColor(R.color.sub), false));
+        TextView desc = Ui.text(ctx, "Java 原生协议核心 + 原生界面；免 root 直连 AirPods。数据只保存在本机，不联网。", 12, ctx.getColor(R.color.sub), false);
+        desc.setLineSpacing(0f, 1.2f);
+        about.addView(desc);
         addCard("关于", about);
     }
 
@@ -265,7 +271,11 @@ public final class SettingsPage extends Page {
         eqc.addView(eqMidSlider.view);
         eqHighSlider = Ui.slider(ctx, "高频", 0, 100, eqVals[2], v -> eqVals[2] = v);
         eqc.addView(eqHighSlider.view);
-        eqc.addView(Ui.item(ctx, null, null, "应用", true, true, () -> rt.setEq(eqOn[0], eqVals[0], eqVals[1], eqVals[2])));
+        LinearLayout applyRow = Ui.row(ctx);
+        applyRow.setGravity(android.view.Gravity.END);
+        applyRow.setPadding(0, Ui.dp(ctx, 6), 0, Ui.dp(ctx, 2));
+        applyRow.addView(Ui.item(ctx, null, null, "应用", true, true, () -> rt.setEq(eqOn[0], eqVals[0], eqVals[1], eqVals[2])));
+        eqc.addView(applyRow);
         addCard("均衡器", eqc);
 
         if (st.hasPme) {
@@ -293,10 +303,11 @@ public final class SettingsPage extends Page {
         addCard("调试", lc);
     }
 
-    private void addPermissionRow(LinearLayout col, String title, String sub, String what, int pid) {
+    private Ui.Row addPermissionRow(LinearLayout col, String title, String sub, String what, int pid) {
         Ui.Row row = Ui.itemRow(ctx, title, sub, "去设置", false, null);
         Ui.clickable(row.button, () -> host.openPage(what, pid));
         addSeparated(col, row.view);
+        return row;
     }
 
     private static int indexOfButton(Integer value) {
@@ -335,18 +346,31 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.1.0" : v;
+            return v == null ? "0.2.0" : v;
         } catch (Exception e) {
-            return "0.1.0";
+            return "0.2.0";
+        }
+    }
+
+    private void bindPermRow(Ui.Row row, boolean ok, String okText, String offText) {
+        if (row == null || row.sub == null) return;
+        syncText(row.sub, ok ? okText : offText);
+        row.sub.setTextColor(ctx.getColor(ok ? R.color.green : R.color.sub));
+        if (row.button != null) {
+            Ui.styleButton(ctx, row.button, ok ? "已开启" : "去设置", false);
+            row.button.setEnabled(!ok);
+            row.button.setAlpha(ok ? 0.55f : 1f);
         }
     }
 
     // ---- bind (in place) ---------------------------------------------------
     @Override
     protected void bind(Session.State st, PodRuntime.Connection conn) {
-        syncText(subOverlay, android.provider.Settings.canDrawOverlays(ctx) ? "已开启" : "未开启");
-        syncText(subNotification, hasNotificationAccess() ? "已开启" : "未开启");
-        syncText(subBattery, batteryIgnored() ? "已忽略电池优化" : "未设置");
+        boolean overlay = Settings.canDrawOverlays(ctx);
+        bindPermRow(permOverlay, overlay, "已开启", "未开启");
+        bindPermRow(permNotification, hasNotificationAccess(), "已开启", "未开启");
+        bindPermRow(permNotify, notificationsEnabled(), "已开启", "未开启");
+        bindPermRow(permBattery, batteryIgnored(), "已放行", "未设置");
 
         syncSwitch(swAutoConnect, rt.autoConnect());
         syncSwitch(swPopup, rt.popup());
@@ -354,6 +378,7 @@ public final class SettingsPage extends Page {
         syncSwitch(swStemKeys, rt.stemKeys());
         syncSwitch(swClaim, rt.claimOwnership());
         syncSwitch(swAutoReconnect, rt.autoReconnect());
+        syncSwitch(swIsland, rt.island());
         if (lowBatterySlider != null) lowBatterySlider.bind(rt.lowBatteryThreshold());
 
         if (conn != PodRuntime.Connection.CONNECTED) return;
@@ -363,7 +388,7 @@ public final class SettingsPage extends Page {
         byte[] holdRaw = st.control(Controls.CLICK_HOLD_MODE);
         if (rightHoldChoice != null) rightHoldChoice.setSelected(indexOfHold(holdRaw, 0));
         if (leftHoldChoice != null) leftHoldChoice.setSelected(indexOfHold(holdRaw, 1));
-        for (Map.Entry<Integer, Switch> e : connSwitches.entrySet()) {
+        for (Map.Entry<Integer, AppleSwitch> e : connSwitches.entrySet()) {
             Boolean v = st.toggle(e.getKey());
             if (v != null) syncSwitch(e.getValue(), v);
         }

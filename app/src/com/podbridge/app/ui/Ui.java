@@ -1,7 +1,6 @@
 package com.podbridge.app.ui;
 
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.util.TypedValue;
@@ -9,9 +8,8 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.SeekBar;
-import android.widget.Switch;
 import android.widget.TextView;
 
 import com.podbridge.app.R;
@@ -19,13 +17,17 @@ import com.podbridge.app.R;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
-/** View-building helpers shared by the pages (cards, rows, buttons, chips, sliders). */
+/** Apple-style view helpers shared by all pages (cards, rows, buttons, chips, sliders). */
 public final class Ui {
     private Ui() {
     }
 
     public static int dp(Context c, float v) {
         return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    public static Typeface font(int weight) {
+        return Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), weight, false);
     }
 
     public static LinearLayout.LayoutParams weight() {
@@ -58,8 +60,29 @@ public final class Ui {
         tv.setText(s);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         tv.setTextColor(color);
-        if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTypeface(font(bold ? 600 : 400));
         return tv;
+    }
+
+    public static TextView largeTitle(Context c, CharSequence s) {
+        TextView tv = text(c, s, 33, c.getColor(R.color.text), true);
+        tv.setTypeface(font(700));
+        tv.setPadding(dp(c, 4), dp(c, 2), 0, dp(c, 6));
+        return tv;
+    }
+
+    public static TextView sectionHeader(Context c, String s) {
+        TextView tv = text(c, s, 13, c.getColor(R.color.sub), false);
+        tv.setPadding(dp(c, 20), dp(c, 14), dp(c, 20), dp(c, 6));
+        return tv;
+    }
+
+    public static ImageView icon(Context c, int resId, int sizeDp, int tint) {
+        ImageView iv = new ImageView(c);
+        iv.setImageResource(resId);
+        iv.setColorFilter(tint);
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp)));
+        return iv;
     }
 
     /** Adds a click listener that gives haptic feedback and runs [action]. */
@@ -73,47 +96,37 @@ public final class Ui {
     }
 
     public static TextView button(Context c, String label, boolean primary) {
-        TextView tv = text(c, label, 13, c.getColor(primary ? R.color.onAccent : R.color.accent), true);
+        TextView tv = text(c, label, 15, c.getColor(primary ? R.color.onAccent : R.color.accent), true);
         tv.setBackgroundResource(primary ? R.drawable.ripple_btn_primary : R.drawable.ripple_btn_soft);
-        tv.setPadding(dp(c, 14), dp(c, 8), dp(c, 14), dp(c, 8));
+        tv.setPadding(dp(c, 16), dp(c, 8), dp(c, 16), dp(c, 8));
         tv.setGravity(Gravity.CENTER);
-        tv.setMinHeight(dp(c, 36));
+        tv.setMinHeight(dp(c, 38));
+        tv.setSingleLine(true);
         return tv;
     }
 
     /** Re-styles a button created by [button] (used when binding changes its label/role). */
     public static void styleButton(Context c, TextView btn, String label, boolean primary) {
+        if (btn == null) return;
         btn.setText(label);
         btn.setBackgroundResource(primary ? R.drawable.ripple_btn_primary : R.drawable.ripple_btn_soft);
         btn.setTextColor(c.getColor(primary ? R.color.onAccent : R.color.accent));
     }
 
     public static TextView chip(Context c, String label, boolean selected) {
-        TextView tv = text(c, label, 12, c.getColor(selected ? R.color.onAccent : R.color.text), selected);
+        TextView tv = text(c, label, 13, c.getColor(selected ? R.color.onAccent : R.color.text), selected);
         tv.setBackgroundResource(selected ? R.drawable.ripple_chip_on : R.drawable.ripple_chip);
-        tv.setPadding(dp(c, 12), dp(c, 6), dp(c, 12), dp(c, 6));
+        tv.setPadding(dp(c, 14), dp(c, 7), dp(c, 14), dp(c, 7));
         tv.setGravity(Gravity.CENTER);
+        tv.setMinHeight(dp(c, 34));
         return tv;
     }
 
     public static View divider(Context c) {
         View v = new View(c);
         v.setBackgroundColor(c.getColor(R.color.line));
-        v.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 1)));
+        v.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(c, 0.5f))));
         return v;
-    }
-
-    public static View card(Context c, String title, View content) {
-        LinearLayout card = column(c);
-        card.setBackgroundResource(R.drawable.shape_card);
-        card.setPadding(dp(c, 16), dp(c, 8), dp(c, 16), dp(c, 12));
-        if (title != null && !title.isEmpty()) {
-            TextView t = text(c, title, 12, c.getColor(R.color.accent), true);
-            t.setPadding(0, dp(c, 2), 0, dp(c, 4));
-            card.addView(t);
-        }
-        card.addView(content, matchWrap());
-        return card;
     }
 
     // ---- bind-able rows ----------------------------------------------------
@@ -135,16 +148,17 @@ public final class Ui {
 
     public static Row itemRow(Context c, String title, String sub, String btnLabel, boolean primary, Runnable onClick) {
         LinearLayout r = row(c);
-        r.setPadding(0, dp(c, 8), 0, dp(c, 8));
+        r.setPadding(0, dp(c, 10), 0, dp(c, 10));
+        r.setMinimumHeight(dp(c, 44));
         LinearLayout left = column(c);
         TextView t = null;
         TextView s = null;
         if (title != null && !title.isEmpty()) {
-            t = text(c, title, 15, c.getColor(R.color.text), false);
+            t = text(c, title, 16, c.getColor(R.color.text), false);
             left.addView(t);
         }
         if (sub != null && !sub.isEmpty()) {
-            s = text(c, sub, 12, c.getColor(R.color.sub), false);
+            s = text(c, sub, 13, c.getColor(R.color.sub), false);
             s.setLineSpacing(0f, 1.15f);
             left.addView(s);
         }
@@ -171,9 +185,10 @@ public final class Ui {
 
     public static LinearLayout kv(Context c, String label, String value) {
         LinearLayout r = row(c);
-        r.setPadding(0, dp(c, 8), 0, dp(c, 8));
-        r.addView(text(c, label, 13, c.getColor(R.color.sub), false), weight());
-        TextView v = text(c, value, 13, c.getColor(R.color.text), false);
+        r.setPadding(0, dp(c, 10), 0, dp(c, 10));
+        r.setMinimumHeight(dp(c, 44));
+        r.addView(text(c, label, 15, c.getColor(R.color.sub), false), weight());
+        TextView v = text(c, value, 15, c.getColor(R.color.text), false);
         v.setGravity(Gravity.END);
         r.addView(v, wrap());
         return r;
@@ -181,25 +196,23 @@ public final class Ui {
 
     public static LinearLayout switchItem(Context c, String title, String sub, boolean checked, Consumer<Boolean> onChange) {
         LinearLayout r = row(c);
-        r.setPadding(0, dp(c, 6), 0, dp(c, 6));
+        r.setPadding(0, dp(c, 8), 0, dp(c, 8));
+        r.setMinimumHeight(dp(c, 48));
         LinearLayout left = column(c);
-        left.addView(text(c, title, 15, c.getColor(R.color.text), false));
+        left.addView(text(c, title, 16, c.getColor(R.color.text), false));
         if (sub != null && !sub.isEmpty()) {
-            TextView s = text(c, sub, 12, c.getColor(R.color.sub), false);
+            TextView s = text(c, sub, 13, c.getColor(R.color.sub), false);
             s.setLineSpacing(0f, 1.15f);
             left.addView(s);
         }
         r.addView(left, weight());
-        Switch sw = new Switch(c);
-        sw.setText("");
+        AppleSwitch sw = new AppleSwitch(c);
+        sw.setContentDescription(title);
         sw.setChecked(checked);
-        sw.setThumbTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}},
-                new int[]{c.getColor(R.color.accent), c.getColor(R.color.sub)}));
-        sw.setTrackTintList(new ColorStateList(new int[][]{{android.R.attr.state_checked}, {}},
-                new int[]{c.getColor(R.color.accentSoft), c.getColor(R.color.line)}));
         sw.setOnCheckedChangeListener((buttonView, isChecked) -> onChange.accept(isChecked));
-        LinearLayout.LayoutParams lp = wrap();
-        lp.setMarginStart(dp(c, 10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMarginStart(dp(c, 12));
         r.addView(sw, lp);
         return r;
     }
@@ -208,61 +221,47 @@ public final class Ui {
 
     public static final class Slider {
         public final LinearLayout view;
-        public final SeekBar bar;
+        public final AppleSlider bar;
         public final TextView value;
-        public boolean dragging;
 
-        Slider(LinearLayout view, SeekBar bar, TextView value) {
+        Slider(LinearLayout view, AppleSlider bar, TextView value) {
             this.view = view;
             this.bar = bar;
             this.value = value;
         }
 
+        /** True while the user is dragging the thumb. */
+        public boolean isDragging() {
+            return bar.isDragging();
+        }
+
         /** Syncs the slider from state unless the user is currently dragging it. */
         public void bind(int v) {
-            if (dragging) return;
-            int clamped = Math.max(bar.getMin(), Math.min(bar.getMax(), v));
-            if (bar.getProgress() != clamped) bar.setProgress(clamped);
-            String text = String.valueOf(bar.getProgress());
-            if (!text.equals(value.getText().toString())) value.setText(text);
+            bar.bind(v);
+            String text = String.valueOf(bar.getValue());
+            if (!text.contentEquals(value.getText())) value.setText(text);
         }
     }
 
     public static Slider slider(Context c, String title, int min, int max, int value, IntConsumer onDone) {
         LinearLayout col = column(c);
-        col.setPadding(0, dp(c, 6), 0, dp(c, 6));
+        col.setPadding(0, dp(c, 8), 0, dp(c, 4));
         LinearLayout top = row(c);
-        top.addView(text(c, title, 15, c.getColor(R.color.text), false), weight());
+        top.addView(text(c, title, 16, c.getColor(R.color.text), false), weight());
         final int clamped = Math.max(min, Math.min(max, value));
-        TextView valueView = text(c, String.valueOf(clamped), 13, c.getColor(R.color.accent), true);
+        TextView valueView = text(c, String.valueOf(clamped), 15, c.getColor(R.color.accent), true);
         top.addView(valueView);
         col.addView(top);
-        SeekBar bar = new SeekBar(c);
-        bar.setMin(min);
-        bar.setMax(max);
-        bar.setProgress(clamped);
-        bar.setProgressTintList(ColorStateList.valueOf(c.getColor(R.color.accent)));
-        bar.setThumbTintList(ColorStateList.valueOf(c.getColor(R.color.accent)));
-        Slider holder = new Slider(col, bar, valueView);
-        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                valueView.setText(String.valueOf(progress));
-            }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-                holder.dragging = true;
-            }
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-                holder.dragging = false;
-                onDone.accept(seekBar.getProgress());
-            }
+        AppleSlider bar = new AppleSlider(c, min, max, clamped);
+        bar.setOnProgress(v -> {
+            String text = String.valueOf(v);
+            if (!text.contentEquals(valueView.getText())) valueView.setText(text);
+        });
+        bar.setOnDone(v -> {
+            if (onDone != null) onDone.accept(v);
         });
         col.addView(bar, matchWrap());
-        return holder;
+        return new Slider(col, bar, valueView);
     }
 
     public static LinearLayout sliderItem(Context c, String title, int min, int max, int value, IntConsumer onDone) {
@@ -285,30 +284,30 @@ public final class Ui {
                 boolean selected = i == index;
                 chips[i].setBackgroundResource(selected ? R.drawable.ripple_chip_on : R.drawable.ripple_chip);
                 chips[i].setTextColor(chips[i].getContext().getColor(selected ? R.color.onAccent : R.color.text));
-                chips[i].setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                chips[i].setTypeface(font(selected ? 600 : 400));
             }
         }
     }
 
     public static Choices choices(Context c, String title, String[] labels, int selected, IntConsumer onPick) {
         LinearLayout col = column(c);
-        col.setPadding(0, dp(c, 4), 0, dp(c, 6));
+        col.setPadding(0, dp(c, 6), 0, dp(c, 6));
         if (title != null && !title.isEmpty()) {
-            col.addView(text(c, title, 15, c.getColor(R.color.text), false));
+            col.addView(text(c, title, 16, c.getColor(R.color.text), false));
         }
         TextView[] chips = new TextView[labels.length];
         LinearLayout current = null;
         for (int i = 0; i < labels.length; i++) {
             if (i % 3 == 0) {
                 current = row(c);
-                current.setPadding(0, dp(c, 4), 0, 0);
+                current.setPadding(0, dp(c, 5), 0, 0);
                 col.addView(current);
             }
             final int index = i;
             TextView chip = chip(c, labels[i], i == selected);
             clickable(chip, () -> onPick.accept(index));
             LinearLayout.LayoutParams lp = wrap();
-            lp.setMarginEnd(dp(c, 6));
+            lp.setMarginEnd(dp(c, 7));
             current.addView(chip, lp);
             chips[i] = chip;
         }
@@ -335,9 +334,10 @@ public final class Ui {
         Context c = tv.getContext();
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(bgColor);
-        bg.setCornerRadius(dp(c, 12));
+        bg.setCornerRadius(dp(c, 16));
         tv.setBackground(bg);
         tv.setTextColor(textColor);
-        tv.setPadding(dp(c, 10), dp(c, 3), dp(c, 10), dp(c, 3));
+        tv.setPadding(dp(c, 11), dp(c, 5), dp(c, 11), dp(c, 5));
+        tv.setTypeface(font(600));
     }
 }
