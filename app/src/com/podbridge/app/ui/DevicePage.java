@@ -2,6 +2,7 @@ package com.podbridge.app.ui;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -12,6 +13,7 @@ import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
 import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.Controls;
+import com.podbridge.app.core.HeartRate;
 import com.podbridge.app.core.Messages;
 import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Session;
@@ -20,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /** Tab 1: connection status, battery, listening mode, toggles, info, history, find. */
@@ -35,13 +38,20 @@ public final class DevicePage extends Page {
             {"助听增强", null, Controls.HEARING_ASSIST_CONFIG},
             {"高增益滑动", "在耳机柄上滑动调节增益", Controls.HPS_GAIN_SWIPE},
             {"听力保护", "防止突发大音量（AirPods Pro 3）", Controls.PPE_TOGGLE_CONFIG},
-            {"心率监测", "耳机内置心率传感器（AirPods Pro 3）", Controls.HRM_STATE},
             {"Siri 多音调", "Siri 提示音使用多音调", Controls.SIRI_MULTITONE_CONFIG},
             {"动态结束充电", null, Controls.DYNAMIC_END_OF_CHARGE},
             {"语音唤醒", null, Controls.VOICE_TRIGGER},
     };
 
     private static final String[] INFO_LABELS = {"名称", "型号", "制造商", "序列号", "固件版本", "待更新固件", "硬件版本", "更新器", "左耳序列号", "右耳序列号", "版本"};
+
+    private static final String[] HR_ZONE_LABELS = {
+            "低于目标 <50%", "恢复 50–59%", "耐力 60–69%", "节奏 70–79%", "阈值 80–89%", "峰值 ≥90%",
+    };
+    private static final String[] HR_ZONE_SHORT = {"低于目标", "恢复", "耐力", "节奏", "阈值", "峰值"};
+    private static final int[] HR_ZONE_COLORS = {
+            0xFF8E8E93, 0xFF34C759, 0xFF32ADE6, 0xFFFFCC00, 0xFFFF9500, 0xFFFF3B30,
+    };
 
     // retained widgets (reassigned on rebuild)
     private TextView statusMsg, statusSub, statusBtn;
@@ -63,6 +73,16 @@ public final class DevicePage extends Page {
     private TextView findLabel;
     private SignalBarsView signalBars;
     private AppleSwitch earAutoSwitch;
+    private AppleSwitch hrSwitch;
+    private TextView hrUnsupported, hrStatusView, hrRetryBtn, hrBpmView, hrZoneView, hrGraphSub, hrDurationView;
+    private LinearLayout hrLiveBox;
+    private SparkView hrSpark;
+    private float[] hrSparkValues;
+    private Ui.Slider hrMaxSlider;
+    private final TextView[] hrStatVal = new TextView[3];
+    private final TextView[] hrZoneCount = new TextView[6];
+    private final View[] hrZoneFill = new View[6];
+    private final View[] hrZoneRest = new View[6];
 
     public DevicePage(Host host) {
         super(host);
@@ -147,6 +167,22 @@ public final class DevicePage extends Page {
         findLabel = null;
         signalBars = null;
         earAutoSwitch = null;
+        hrSwitch = null;
+        hrUnsupported = null;
+        hrStatusView = null;
+        hrRetryBtn = null;
+        hrBpmView = null;
+        hrZoneView = null;
+        hrGraphSub = null;
+        hrDurationView = null;
+        hrLiveBox = null;
+        hrSpark = null;
+        hrSparkValues = null;
+        hrMaxSlider = null;
+        Arrays.fill(hrStatVal, null);
+        Arrays.fill(hrZoneCount, null);
+        Arrays.fill(hrZoneFill, null);
+        Arrays.fill(hrZoneRest, null);
 
         addLargeTitle("设备");
 
@@ -218,6 +254,8 @@ public final class DevicePage extends Page {
             dev.addView(er);
         }
         addCard(null, dev);
+
+        buildHeartRateCard();
 
         if (hasListeningMode(st)) {
             LinearLayout mc = Ui.column(ctx);
@@ -357,6 +395,237 @@ public final class DevicePage extends Page {
         addCard("本应用行为", ab);
     }
 
+    private void buildHeartRateCard() {
+        LinearLayout col = Ui.column(ctx);
+        View row = Ui.switchItem(ctx, "启用实时心率", "AirPods Pro 3 光学心率 · 本地显示不上传", rt.heartRateEnabled(), on -> {
+            if (!binding) rt.setHeartRateEnabled(on);
+        });
+        hrSwitch = lastSwitch(row);
+        col.addView(row);
+
+        hrUnsupported = Ui.text(ctx, "当前耳机型号不支持心率监测，需要 AirPods Pro 3。", 13, ctx.getColor(R.color.warn), false);
+        hrUnsupported.setVisibility(View.GONE);
+        LinearLayout.LayoutParams ulp = Ui.matchWrap();
+        ulp.topMargin = Ui.dp(ctx, 6);
+        col.addView(hrUnsupported, ulp);
+
+        TextView hint = Ui.text(ctx, "需保持至少一只耳机佩戴，开始后需数秒校准；心率数据仅供运动参考，不能用于医疗诊断。", 12, ctx.getColor(R.color.text3), false);
+        hint.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams hlp = Ui.matchWrap();
+        hlp.topMargin = Ui.dp(ctx, 6);
+        col.addView(hint, hlp);
+
+        hrLiveBox = Ui.column(ctx);
+
+        LinearLayout statusRow = Ui.row(ctx);
+        statusRow.setPadding(0, Ui.dp(ctx, 12), 0, 0);
+        hrStatusView = Ui.text(ctx, "", 14, ctx.getColor(R.color.sub), false);
+        statusRow.addView(hrStatusView, Ui.weight());
+        hrRetryBtn = Ui.button(ctx, "重试", false);
+        Ui.clickable(hrRetryBtn, () -> rt.retryHeartRate());
+        hrRetryBtn.setVisibility(View.GONE);
+        statusRow.addView(hrRetryBtn);
+        hrLiveBox.addView(statusRow);
+
+        LinearLayout bpmRow = Ui.row(ctx);
+        bpmRow.setGravity(Gravity.BOTTOM);
+        hrBpmView = Ui.text(ctx, "--", 64, ctx.getColor(R.color.text), true);
+        hrBpmView.setTypeface(Ui.font(700));
+        hrBpmView.setIncludeFontPadding(false);
+        bpmRow.addView(hrBpmView);
+        LinearLayout bpmUnitCol = Ui.column(ctx);
+        bpmUnitCol.setPadding(Ui.dp(ctx, 8), 0, 0, Ui.dp(ctx, 10));
+        bpmUnitCol.addView(Ui.text(ctx, "BPM", 14, ctx.getColor(R.color.sub), true));
+        hrZoneView = Ui.text(ctx, "", 13, Ui.accentColor(ctx), true);
+        bpmUnitCol.addView(hrZoneView);
+        bpmRow.addView(bpmUnitCol);
+        hrLiveBox.addView(bpmRow);
+
+        hrSpark = new SparkView(ctx);
+        LinearLayout.LayoutParams splp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 92));
+        splp.topMargin = Ui.dp(ctx, 2);
+        hrLiveBox.addView(hrSpark, splp);
+        hrGraphSub = Ui.text(ctx, "暂无心率数据", 12, ctx.getColor(R.color.text3), false);
+        LinearLayout.LayoutParams gslp = Ui.matchWrap();
+        gslp.topMargin = Ui.dp(ctx, 2);
+        hrLiveBox.addView(hrGraphSub, gslp);
+
+        LinearLayout statsRow = Ui.row(ctx);
+        statsRow.setPadding(0, Ui.dp(ctx, 14), 0, Ui.dp(ctx, 2));
+        String[] statLabels = {"最低", "平均", "最高"};
+        for (int i = 0; i < 3; i++) {
+            LinearLayout c = Ui.column(ctx);
+            c.setGravity(Gravity.CENTER_HORIZONTAL);
+            c.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            hrStatVal[i] = Ui.text(ctx, "--", 22, ctx.getColor(R.color.text), true);
+            hrStatVal[i].setTypeface(Ui.font(600));
+            c.addView(hrStatVal[i]);
+            c.addView(Ui.text(ctx, statLabels[i] + " BPM", 11, ctx.getColor(R.color.sub), false));
+            statsRow.addView(c);
+        }
+        hrLiveBox.addView(statsRow);
+
+        hrDurationView = Ui.text(ctx, "", 12, ctx.getColor(R.color.sub), false);
+        LinearLayout.LayoutParams dlp = Ui.matchWrap();
+        dlp.topMargin = Ui.dp(ctx, 8);
+        hrLiveBox.addView(hrDurationView, dlp);
+
+        hrLiveBox.addView(Ui.divider(ctx));
+
+        hrMaxSlider = Ui.slider(ctx, "最大心率（心率区间基准）", HeartRate.MIN_CONFIGURED_MAX_HR,
+                HeartRate.MAX_CONFIGURED_MAX_HR, rt.heartRateMax(), v -> rt.setHeartRateMax(v));
+        hrLiveBox.addView(hrMaxSlider.view);
+
+        TextView zoneTitle = Ui.text(ctx, "心率区间", 14, ctx.getColor(R.color.text), true);
+        LinearLayout.LayoutParams ztlp = Ui.matchWrap();
+        ztlp.topMargin = Ui.dp(ctx, 10);
+        hrLiveBox.addView(zoneTitle, ztlp);
+
+        for (int i = 0; i < 6; i++) {
+            LinearLayout zr = Ui.row(ctx);
+            zr.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams zrlp = Ui.matchWrap();
+            zrlp.topMargin = Ui.dp(ctx, 7);
+            TextView label = Ui.text(ctx, HR_ZONE_LABELS[i], 12, ctx.getColor(R.color.sub), false);
+            label.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(ctx, 104), ViewGroup.LayoutParams.WRAP_CONTENT));
+            zr.addView(label);
+            LinearLayout track = new LinearLayout(ctx);
+            track.setOrientation(LinearLayout.HORIZONTAL);
+            track.setBackground(rounded(ctx.getColor(R.color.fill), 3));
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, Ui.dp(ctx, 6), 1f);
+            tlp.setMarginEnd(Ui.dp(ctx, 8));
+            zr.addView(track, tlp);
+            hrZoneFill[i] = new View(ctx);
+            hrZoneFill[i].setBackground(rounded(HR_ZONE_COLORS[i], 3));
+            track.addView(hrZoneFill[i], new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0f));
+            hrZoneRest[i] = new View(ctx);
+            track.addView(hrZoneRest[i], new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            hrZoneCount[i] = Ui.text(ctx, "0 次", 12, ctx.getColor(R.color.sub), false);
+            hrZoneCount[i].setGravity(Gravity.END);
+            hrZoneCount[i].setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(ctx, 84), ViewGroup.LayoutParams.WRAP_CONTENT));
+            zr.addView(hrZoneCount[i]);
+            hrLiveBox.addView(zr, zrlp);
+        }
+        View spacer = new View(ctx);
+        hrLiveBox.addView(spacer, new LinearLayout.LayoutParams(1, Ui.dp(ctx, 4)));
+
+        col.addView(hrLiveBox);
+        addCard("心率监测", col);
+    }
+
+    private GradientDrawable rounded(int color, float radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(Ui.dp(ctx, radiusDp));
+        return d;
+    }
+
+    private void bindHeartRate(Session.State st) {
+        if (hrSwitch == null) return;
+        boolean enabled = rt.heartRateEnabled();
+        syncSwitch(hrSwitch, enabled);
+        boolean supported = rt.connection() != PodRuntime.Connection.CONNECTED || PodRuntime.heartRateSupported(st);
+        if (hrUnsupported != null) hrUnsupported.setVisibility(supported ? View.GONE : View.VISIBLE);
+        if (hrLiveBox != null) hrLiveBox.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        if (!enabled) return;
+
+        PodRuntime.HrState hr = rt.heartRate();
+        syncText(hrStatusView, hrStatusLabel(hr));
+        if (hrRetryBtn != null) hrRetryBtn.setVisibility(hr.status == PodRuntime.HrStatus.ERROR ? View.VISIBLE : View.GONE);
+        boolean live = hr.status == PodRuntime.HrStatus.LIVE && hr.bpm > 0;
+        syncText(hrBpmView, live ? String.valueOf(hr.bpm) : "--");
+        int maxHr = rt.heartRateMax();
+        if (live) {
+            int zi = HeartRate.zoneIndex(hr.bpm, maxHr);
+            int pct = Math.round(hr.bpm * 100f / maxHr);
+            syncText(hrZoneView, HR_ZONE_SHORT[zi] + " · " + pct + "%");
+        } else {
+            syncText(hrZoneView, "");
+        }
+
+        List<HeartRate.Sample> samples = hr.samples;
+        int n = samples.size();
+        int win = Math.min(60, n);
+        if (hrSpark != null) {
+            if (win >= 2) {
+                float[] vals = new float[win];
+                for (int i = 0; i < win; i++) vals[i] = samples.get(n - win + i).bpm;
+                if (hrSparkValues == null || !Arrays.equals(hrSparkValues, vals)) {
+                    hrSparkValues = vals;
+                    hrSpark.setValues(vals);
+                }
+            } else if (hrSparkValues != null) {
+                hrSparkValues = null;
+                hrSpark.setValues(null);
+            }
+            if (hrGraphSub != null) {
+                syncText(hrGraphSub, n == 0 ? "暂无心率数据"
+                        : ("曲线显示最近 " + win + " 秒 · 本次共 " + n + " 次采样"));
+            }
+        }
+
+        int min = Integer.MAX_VALUE, max = 0, sum = 0;
+        for (HeartRate.Sample s : samples) {
+            if (s.bpm < min) min = s.bpm;
+            if (s.bpm > max) max = s.bpm;
+            sum += s.bpm;
+        }
+        syncText(hrStatVal[0], n > 0 ? String.valueOf(min) : "--");
+        syncText(hrStatVal[1], n > 0 ? String.valueOf(Math.round(sum / (float) n)) : "--");
+        syncText(hrStatVal[2], n > 0 ? String.valueOf(max) : "--");
+        if (hrDurationView != null) {
+            long end = n > 0 ? samples.get(n - 1).atMillis : 0;
+            long dur = (hr.startedAt > 0 && end >= hr.startedAt) ? (end - hr.startedAt) / 1000 : 0;
+            syncText(hrDurationView, "本次监测 " + formatDuration(dur) + " · " + n + " 次有效采样");
+        }
+
+        int[] counts = HeartRate.zoneDistribution(samples, maxHr);
+        for (int i = 0; i < 6; i++) {
+            int c = counts != null && i < counts.length ? counts[i] : 0;
+            int permille = n > 0 ? Math.round(c * 1000f / n) : 0;
+            int pct = n > 0 ? Math.round(c * 100f / n) : 0;
+            if (hrZoneCount[i] != null) {
+                syncText(hrZoneCount[i], n > 0 ? (c + " 次 · " + pct + "%") : "0 次");
+            }
+            if (hrZoneFill[i] != null && hrZoneRest[i] != null) {
+                ViewGroup.LayoutParams raw = hrZoneFill[i].getLayoutParams();
+                if (raw instanceof LinearLayout.LayoutParams) {
+                    LinearLayout.LayoutParams flp = (LinearLayout.LayoutParams) raw;
+                    float wanted = c > 0 ? Math.max(1, permille) : 0f;
+                    if (flp.weight != wanted) {
+                        flp.weight = wanted;
+                        hrZoneFill[i].setLayoutParams(flp);
+                        LinearLayout.LayoutParams rlp = (LinearLayout.LayoutParams) hrZoneRest[i].getLayoutParams();
+                        rlp.weight = 1000f - wanted;
+                        hrZoneRest[i].setLayoutParams(rlp);
+                    }
+                }
+            }
+        }
+        if (hrMaxSlider != null && !hrMaxSlider.isDragging()) hrMaxSlider.bind(maxHr);
+    }
+
+    private static String hrStatusLabel(PodRuntime.HrState hr) {
+        switch (hr.status) {
+            case WAITING_FOR_DEVICE: return "等待连接耳机";
+            case WAITING_TO_BE_WORN: return "请佩戴任意一只耳机";
+            case STARTING: return "正在启动心率传感器…";
+            case CALIBRATING: return "校准中，请保持佩戴（" + hr.warmupDone + "/" + hr.warmupTotal + "）";
+            case LIVE: return "实时监测中 · 1 次/秒";
+            case RECONNECTING: return "正在重新启动监测…";
+            case ERROR: return hr.error != null && !hr.error.isEmpty() ? hr.error : "启动失败，请重试";
+            case OFF:
+            default: return "未启用";
+        }
+    }
+
+    private static String formatDuration(long seconds) {
+        if (seconds < 3600) {
+            return String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60);
+        }
+        return String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60);
+    }
+
     private LinearLayout batteryCol(int index, String label) {
         LinearLayout col = Ui.column(ctx);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -398,6 +667,7 @@ public final class DevicePage extends Page {
             syncText(statusMsg, msg);
             boolean primary = conn != PodRuntime.Connection.CONNECTING;
             Ui.styleButton(ctx, statusBtn, conn == PodRuntime.Connection.CONNECTING ? "取消连接" : "去连接页", primary);
+            bindHeartRate(st);
             return;
         }
         syncText(nameView, st.name());
@@ -461,6 +731,7 @@ public final class DevicePage extends Page {
             signalBars.setBars(signalBars(rt.scanRssi(), rt.scanRssiAt()));
         }
         if (earAutoSwitch != null) syncSwitch(earAutoSwitch, rt.earAuto());
+        bindHeartRate(st);
     }
 
     private void bindBattery(int index, int level, boolean charging) {

@@ -12,6 +12,7 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.telecom.TelecomManager;
 import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyManager;
@@ -22,7 +23,9 @@ import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.Controls;
 import com.podbridge.app.core.Frames;
 import com.podbridge.app.core.GestureDetector;
+import com.podbridge.app.core.HeartRate;
 import com.podbridge.app.core.Messages;
+import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Proximity;
 import com.podbridge.app.core.Session;
 
@@ -72,8 +75,42 @@ public final class PodRuntime {
     public static final String KEY_BG = "set.bg";
     public static final String KEY_BG_URI = "set.bg.uri";
     public static final String KEY_WIDGET = "widget.snapshot";
+    public static final String KEY_HEART_RATE = "set.heartRate";
+    public static final String KEY_HR_MAX = "set.hr.max";
 
     public enum Connection {DISCONNECTED, CONNECTING, CONNECTED}
+
+    public enum HrStatus {OFF, WAITING_FOR_DEVICE, WAITING_TO_BE_WORN, STARTING, CALIBRATING, LIVE, RECONNECTING, ERROR}
+
+    /** Immutable snapshot of heart-rate monitoring state for the UI layer. */
+    public static final class HrState {
+        public final HrStatus status;
+        public final int bpm;
+        public final long bpmAt;
+        public final int warmupDone;
+        public final int warmupTotal;
+        public final long startedAt;
+        public final int serviceId;
+        public final String error;
+        public final List<HeartRate.Sample> samples;
+
+        HrState(HrStatus status, int bpm, long bpmAt, int warmupDone, int warmupTotal,
+                long startedAt, int serviceId, String error, List<HeartRate.Sample> samples) {
+            this.status = status;
+            this.bpm = bpm;
+            this.bpmAt = bpmAt;
+            this.warmupDone = warmupDone;
+            this.warmupTotal = warmupTotal;
+            this.startedAt = startedAt;
+            this.serviceId = serviceId;
+            this.error = error;
+            this.samples = samples;
+        }
+
+        public HeartRate.Sample latest() {
+            return samples.isEmpty() ? null : samples.get(samples.size() - 1);
+        }
+    }
 
     public interface Listener {
         void onStateChanged();
@@ -203,10 +240,95 @@ public final class PodRuntime {
     private Runnable gestureTimeout;
     private TelephonyCallback telephonyCallback;
 
+    // ---- heart-rate monitoring ---------------------------------------------
+    private static final int HR_SESSION_MAX_SAMPLES = 1800;
+    private static final int HR_WARMUP_SAMPLES = 4;
+    private static final int HR_FIRST_SAMPLE_TIMEOUT_MS = 8000;
+    private static final int HR_STALL_TIMEOUT_MS = 3500;
+
+    private volatile boolean hrEnabled;
+    private final Object hrLock = new Object();
+    private HrStatus hrStatus = HrStatus.OFF;
+    private String hrError;
+    private int hrLiveBpm;
+    private long hrLiveAt;
+    private long hrStartedAt;
+    private int hrWarmupDone;
+    private int hrServiceId = -1;
+    private final List<HeartRate.Sample> hrSamples = new ArrayList<>();
+    private volatile HrState hrCached;
+
+    // Protocol heart-rate state is only touched on the session thread.
+    private HeartRate.Connection hrConn;
+    private long hrAttemptGen;
+    private ScheduledFuture<?> hrTimer;
+    private String hrStage = "idle";
+    private boolean hrStreamActive;
+    private boolean hrNeedsStop;
+    private int hrActiveServiceId = -1;
+    private boolean hrStreamStarted;
+    private int hrWarmupLeft;
+    private int hrRetryCount;
+    private boolean hrAutoRecoveryUsed;
+    private boolean hrLocalRecovering;
+    private Boolean hrEarWorn;
+    private int hrLastSeq = -1;
+    private int hrLastBpm = -1;
+    private long hrLastAcceptedAt;
+
+    // Demo (debug builds only): 1 Hz synthetic samples without hardware.
+    private volatile boolean demoHrRunning;
+    private int demoHrIndex;
+    private int demoHrWarmupLeft;
+    private final Runnable demoHrTick = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                if (!demoMode || !hrEnabled || !demoHrRunning) return;
+                int i = demoHrIndex++;
+                double wave = 11 * Math.sin(i * 0.33) + 5 * Math.sin(i * 0.12);
+                int trend = i > 22 ? Math.min(28, (i - 22) / 2) : 0;
+                int bpm = (int) Math.round(72 + wave + trend);
+                if (bpm < 52) bpm = 52;
+                if (bpm > 168) bpm = 168;
+                long now = System.currentTimeMillis();
+                if (demoHrWarmupLeft > 0) {
+                    demoHrWarmupLeft--;
+                    synchronized (hrLock) {
+                        hrWarmupDone = HR_WARMUP_SAMPLES - demoHrWarmupLeft;
+                        hrStatus = HrStatus.CALIBRATING;
+                        hrCached = buildHrSnapshotLocked();
+                    }
+                } else {
+                    HeartRate.Sample sample = new HeartRate.Sample(bpm, i, now);
+                    synchronized (hrLock) {
+                        if (hrStartedAt == 0) hrStartedAt = now;
+                        hrSamples.add(sample);
+                        while (hrSamples.size() > HR_SESSION_MAX_SAMPLES) hrSamples.remove(0);
+                        hrLiveBpm = bpm;
+                        hrLiveAt = now;
+                        hrWarmupDone = HR_WARMUP_SAMPLES;
+                        hrStatus = HrStatus.LIVE;
+                        hrCached = buildHrSnapshotLocked();
+                    }
+                }
+                notifyChanged();
+                if (demoHrRunning && demoMode && hrEnabled) main.postDelayed(this, 1000);
+            } catch (Throwable t) {
+                Log.e(TAG, "demoHrTick failed", t);
+            }
+        }
+    };
+
     private PodRuntime(Context app) {
         this.app = app;
         this.prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         this.islandOverlay = new IslandOverlay(app, this);
+        hrEnabled = prefBool(KEY_HEART_RATE, false);
+        hrStatus = hrEnabled ? HrStatus.WAITING_FOR_DEVICE : HrStatus.OFF;
+        synchronized (hrLock) {
+            hrCached = buildHrSnapshotLocked();
+        }
         registerCallListener();
     }
 
@@ -301,6 +423,552 @@ public final class PodRuntime {
 
     public int callState() {
         return callState;
+    }
+
+    // ---- heart-rate monitoring (public API) --------------------------------
+    public boolean heartRateEnabled() {
+        return hrEnabled;
+    }
+
+    public HrState heartRate() {
+        HrState s = hrCached;
+        return s != null ? s : new HrState(HrStatus.OFF, 0, 0, 0, HR_WARMUP_SAMPLES, 0, -1, null, Collections.emptyList());
+    }
+
+    public int heartRateMax() {
+        return Math.max(HeartRate.MIN_CONFIGURED_MAX_HR,
+                Math.min(HeartRate.MAX_CONFIGURED_MAX_HR, prefInt(KEY_HR_MAX, HeartRate.DEFAULT_MAX_HR)));
+    }
+
+    public void setHeartRateMax(int v) {
+        int clamped = Math.max(HeartRate.MIN_CONFIGURED_MAX_HR, Math.min(HeartRate.MAX_CONFIGURED_MAX_HR, v));
+        prefs.edit().putInt(KEY_HR_MAX, clamped).apply();
+        hrRefreshSnapshot();
+        notifyChanged();
+    }
+
+    /** False only for a known model without the heart-rate sensor (e.g. AirPods Pro 2). */
+    public static boolean heartRateSupported(Session.State st) {
+        if (st == null) return false;
+        Models.Model m = st.model();
+        return m == null || m.has(Models.CAP_HEART_RATE);
+    }
+
+    public void setHeartRateEnabled(boolean on) {
+        if (on == hrEnabled) return;
+        if (on) {
+            hrEnabled = true;
+            if (!demoMode) prefs.edit().putBoolean(KEY_HEART_RATE, true).apply();
+            synchronized (hrLock) {
+                hrClearDataLocked();
+                if (demoMode) {
+                    hrStatus = HrStatus.STARTING;
+                } else if (connection != Connection.CONNECTED) {
+                    hrStatus = HrStatus.WAITING_FOR_DEVICE;
+                } else if (!heartRateSupported(state)) {
+                    hrStatus = HrStatus.ERROR;
+                    hrError = "当前耳机不支持心率监测（需 AirPods Pro 3）";
+                } else {
+                    hrStatus = HrStatus.STARTING;
+                }
+                hrCached = buildHrSnapshotLocked();
+            }
+            if (demoMode) {
+                startDemoHr();
+            } else {
+                postSession(this::hrOnEnabled);
+            }
+            notifyChanged();
+        } else {
+            hrEnabled = false;
+            if (!demoMode) prefs.edit().putBoolean(KEY_HEART_RATE, false).apply();
+            stopDemoHr();
+            synchronized (hrLock) {
+                hrClearDataLocked();
+                hrStatus = HrStatus.OFF;
+                hrCached = buildHrSnapshotLocked();
+            }
+            if (!demoMode) postSession(() -> hrStopStream(true));
+            notifyChanged();
+        }
+    }
+
+    public void retryHeartRate() {
+        if (!hrEnabled) {
+            setHeartRateEnabled(true);
+            return;
+        }
+        if (demoMode) {
+            synchronized (hrLock) {
+                hrClearDataLocked();
+                hrStatus = HrStatus.STARTING;
+                hrCached = buildHrSnapshotLocked();
+            }
+            startDemoHr();
+            notifyChanged();
+            return;
+        }
+        postSession(() -> {
+            if (!hrEnabled) return;
+            hrStopStream(true);
+            hrRetryCount = 0;
+            hrAutoRecoveryUsed = false;
+            hrLocalRecovering = false;
+            hrBeginAttempt();
+        });
+    }
+
+    // ---- heart-rate monitoring (protocol, session thread) ------------------
+    private HrState buildHrSnapshotLocked() {
+        return new HrState(hrStatus, hrLiveBpm, hrLiveAt, hrWarmupDone, HR_WARMUP_SAMPLES,
+                hrStartedAt, hrServiceId, hrError,
+                Collections.unmodifiableList(new ArrayList<>(hrSamples)));
+    }
+
+    private void hrClearDataLocked() {
+        hrSamples.clear();
+        hrLiveBpm = 0;
+        hrLiveAt = 0;
+        hrStartedAt = 0;
+        hrWarmupDone = 0;
+        hrServiceId = -1;
+        hrError = null;
+    }
+
+    private void hrRefreshSnapshot() {
+        synchronized (hrLock) {
+            hrCached = buildHrSnapshotLocked();
+        }
+    }
+
+    private void hrUpdateStatus(HrStatus status, String error) {
+        synchronized (hrLock) {
+            hrStatus = status;
+            hrError = error;
+            hrCached = buildHrSnapshotLocked();
+        }
+        notifyChanged();
+    }
+
+    private void hrCancelTimer() {
+        ScheduledFuture<?> f = hrTimer;
+        hrTimer = null;
+        if (f != null) f.cancel(false);
+    }
+
+    private void hrSchedule(long delayMs, final long gen, final Runnable task) {
+        hrCancelTimer();
+        try {
+            hrTimer = scheduler.schedule(() -> postSession(() -> {
+                try {
+                    if (gen != hrAttemptGen) return;
+                    task.run();
+                } catch (Throwable t) {
+                    Log.e(TAG, "heart-rate task failed", t);
+                }
+            }), delayMs, TimeUnit.MILLISECONDS);
+        } catch (Throwable t) {
+            Log.w(TAG, "heart-rate schedule failed: " + t);
+        }
+    }
+
+    private void startDemoHr() {
+        stopDemoHr();
+        demoHrIndex = 0;
+        demoHrWarmupLeft = HR_WARMUP_SAMPLES;
+        demoHrRunning = true;
+        main.removeCallbacks(demoHrTick);
+        main.postDelayed(demoHrTick, 650);
+    }
+
+    private void stopDemoHr() {
+        demoHrRunning = false;
+        main.removeCallbacks(demoHrTick);
+    }
+
+    private void hrOnEnabled() {
+        if (!hrEnabled || demoMode) return;
+        hrCancelTimer();
+        hrAttemptGen++;
+        hrRetryCount = 0;
+        hrAutoRecoveryUsed = false;
+        hrLocalRecovering = false;
+        hrResetStreamFlags();
+        hrBeginAttempt();
+    }
+
+    private void hrResetStreamFlags() {
+        hrStreamActive = false;
+        hrNeedsStop = false;
+        hrActiveServiceId = -1;
+        hrStreamStarted = false;
+        hrWarmupLeft = 0;
+        hrLastSeq = -1;
+        hrLastBpm = -1;
+        hrLastAcceptedAt = 0;
+        hrStage = "idle";
+    }
+
+    private void hrStopStream(boolean sendStop) {
+        hrCancelTimer();
+        hrAttemptGen++;
+        if (sendStop && hrConn != null && hrActiveServiceId > 0 && (hrStreamActive || hrNeedsStop)
+                && connection == Connection.CONNECTED && session != null) {
+            try {
+                byte[] stop = hrConn.stopFrame(hrActiveServiceId);
+                if (stop != null) sendFrame(stop);
+            } catch (Throwable t) {
+                Log.w(TAG, "hr stop frame failed: " + t);
+            }
+        }
+        hrResetStreamFlags();
+    }
+
+    private void hrOnTransportLost(boolean keepAutoRecovery) {
+        hrCancelTimer();
+        hrAttemptGen++;
+        hrResetStreamFlags();
+        hrConn = null;
+        hrRetryCount = 0;
+        hrEarWorn = null;
+        if (!keepAutoRecovery) hrAutoRecoveryUsed = false;
+        if (hrEnabled && !demoMode) {
+            HrStatus current;
+            synchronized (hrLock) {
+                current = hrStatus;
+            }
+            if (!(keepAutoRecovery && current == HrStatus.RECONNECTING)) {
+                hrUpdateStatus(HrStatus.WAITING_FOR_DEVICE, null);
+            }
+        }
+    }
+
+    private boolean hrCanContinue(long gen) {
+        return gen == hrAttemptGen && hrEnabled && !demoMode
+                && connection == Connection.CONNECTED && session != null;
+    }
+
+    private void hrBeginAttempt() {
+        if (!hrEnabled || demoMode) return;
+        if (connection != Connection.CONNECTED || session == null) {
+            hrUpdateStatus(HrStatus.WAITING_FOR_DEVICE, null);
+            return;
+        }
+        if (!heartRateSupported(state)) {
+            hrUpdateStatus(HrStatus.ERROR, "当前耳机不支持心率监测（需 AirPods Pro 3）");
+            return;
+        }
+        if (hrConn == null) hrConn = new HeartRate.Connection();
+        if (Boolean.FALSE.equals(hrEarWorn)) {
+            hrUpdateStatus(HrStatus.WAITING_TO_BE_WORN, null);
+            return;
+        }
+        hrCancelTimer();
+        final long gen = ++hrAttemptGen;
+        hrResetStreamFlags();
+        synchronized (hrLock) {
+            hrWarmupDone = 0;
+        }
+        hrUpdateStatus(HrStatus.STARTING, null);
+        if (gestureActive) {
+            gestureActive = false;
+            gestureStatus = "";
+            removeGestureTimeout();
+            doRequest(Session.REQ_HEAD_TRACKING_STOP);
+            hrSchedule(220, gen, () -> hrSendInitFrames(gen, 0));
+        } else {
+            hrSendInitFrames(gen, 0);
+        }
+    }
+
+    private void hrSendInitFrames(final long gen, final int step) {
+        if (!hrCanContinue(gen)) return;
+        switch (step) {
+            case 0:
+                sendFrame(HeartRate.connectServiceFrame(0));
+                hrStage = "connect0";
+                hrSchedule(180, gen, () -> hrSendInitFrames(gen, 1));
+                break;
+            case 1:
+                sendFrame(HeartRate.capabilitiesServiceFrame(0));
+                hrStage = "caps0";
+                hrSchedule(220, gen, () -> hrSendInitFrames(gen, 2));
+                break;
+            case 2:
+                sendFrame(HeartRate.connectServiceFrame(4));
+                hrStage = "connect4";
+                hrSchedule(180, gen, () -> hrSendInitFrames(gen, 3));
+                break;
+            case 3:
+                sendFrame(HeartRate.capabilitiesServiceFrame(4));
+                hrStage = "caps4";
+                hrSchedule(220, gen, () -> hrAwaitService(gen, SystemClock.elapsedRealtime() + 1500));
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void hrAwaitService(final long gen, final long deadline) {
+        if (!hrCanContinue(gen)) return;
+        HeartRate.Connection hc = hrConn;
+        if (hc == null) {
+            hrFailAttempt(gen);
+            return;
+        }
+        if (hc.discoveredFromMetadata()) {
+            hrSendHrmState(gen);
+            return;
+        }
+        if (SystemClock.elapsedRealtime() >= deadline) {
+            if (hc.serviceId() < 0) {
+                hrFailAttempt(gen);
+                return;
+            }
+            hrSendHrmState(gen);
+            return;
+        }
+        hrSchedule(80, gen, () -> hrAwaitService(gen, deadline));
+    }
+
+    private void hrSendHrmState(final long gen) {
+        if (!hrCanContinue(gen)) return;
+        HeartRate.Connection hc = hrConn;
+        Session s = session;
+        if (hc == null || s == null) return;
+        int svc = hc.serviceId();
+        if (svc < 0) {
+            hrFailAttempt(gen);
+            return;
+        }
+        hrActiveServiceId = svc;
+        hrStage = "enable";
+        try {
+            byte[] ctrlFrame = s.send(Messages.control(new Controls.Command(Controls.HRM_STATE, 1)));
+            s.state.controls.put(Controls.HRM_STATE, new byte[]{1, 0, 0, 0});
+            state = s.state.copy();
+            sendFrame(ctrlFrame);
+            hrNeedsStop = true;
+            synchronized (hrLock) {
+                hrServiceId = svc;
+                hrCached = buildHrSnapshotLocked();
+            }
+            notifyChanged();
+        } catch (Throwable t) {
+            Log.w(TAG, "hr enable frame failed: " + t);
+            hrFailAttempt(gen);
+            return;
+        }
+        hrSchedule(120, gen, () -> hrSendStart(gen));
+    }
+
+    private void hrSendStart(final long gen) {
+        if (!hrCanContinue(gen)) return;
+        HeartRate.Connection hc = hrConn;
+        if (hc == null || hrActiveServiceId < 0) {
+            hrFailAttempt(gen);
+            return;
+        }
+        try {
+            byte[] start = hc.startFrame(hrActiveServiceId);
+            if (start == null) {
+                hrFailAttempt(gen);
+                return;
+            }
+            sendFrame(start);
+        } catch (Throwable t) {
+            Log.w(TAG, "hr start frame failed: " + t);
+            hrFailAttempt(gen);
+            return;
+        }
+        hrStreamActive = true;
+        hrNeedsStop = true;
+        hrStreamStarted = false;
+        hrWarmupLeft = HR_WARMUP_SAMPLES;
+        hrLastSeq = -1;
+        hrLastBpm = -1;
+        hrLastAcceptedAt = 0;
+        hrStage = "streaming";
+        synchronized (hrLock) {
+            hrWarmupDone = 0;
+            hrCached = buildHrSnapshotLocked();
+        }
+        notifyChanged();
+        hrSchedule(HR_FIRST_SAMPLE_TIMEOUT_MS, gen, () -> hrOnWatchdog(gen));
+    }
+
+    private void hrOnWatchdog(final long gen) {
+        if (!hrCanContinue(gen) || !hrStreamActive) return;
+        hrFailAttempt(gen);
+    }
+
+    private void hrFailAttempt(final long gen) {
+        if (gen != hrAttemptGen) return;
+        hrCancelTimer();
+        if (hrConn != null && hrActiveServiceId > 0 && (hrStreamActive || hrNeedsStop)
+                && connection == Connection.CONNECTED && session != null) {
+            try {
+                byte[] stop = hrConn.stopFrame(hrActiveServiceId);
+                if (stop != null) sendFrame(stop);
+            } catch (Throwable t) {
+                Log.w(TAG, "hr failure stop failed: " + t);
+            }
+        }
+        hrResetStreamFlags();
+        final long nextGen = ++hrAttemptGen;
+        if (!hrEnabled || connection != Connection.CONNECTED || session == null || demoMode) {
+            if (hrEnabled) hrUpdateStatus(HrStatus.WAITING_FOR_DEVICE, null);
+            return;
+        }
+        if (Boolean.FALSE.equals(hrEarWorn)) {
+            hrUpdateStatus(HrStatus.WAITING_TO_BE_WORN, null);
+            return;
+        }
+        hrUpdateStatus(HrStatus.RECONNECTING, null);
+        if (hrRetryCount < 1) {
+            hrRetryCount++;
+            hrSchedule(300, nextGen, this::hrBeginAttempt);
+            return;
+        }
+        if (!hrAutoRecoveryUsed) {
+            hrReconnectTransport();
+            return;
+        }
+        hrUpdateStatus(HrStatus.ERROR, "未能启动心率监测，请确认佩戴 AirPods Pro 3 后重试");
+    }
+
+    private void hrReconnectTransport() {
+        final String target = address;
+        if (target == null || target.isEmpty()) {
+            hrUpdateStatus(HrStatus.ERROR, "未能启动心率监测，请重新连接耳机后重试");
+            return;
+        }
+        hrLocalRecovering = true;
+        hrAutoRecoveryUsed = true;
+        hrUpdateStatus(HrStatus.RECONNECTING, null);
+        try {
+            scheduler.schedule(() -> postSession(() -> {
+                try {
+                    if (!hrEnabled || demoMode) {
+                        hrLocalRecovering = false;
+                        return;
+                    }
+                    if (connection == Connection.CONNECTING) return;
+                    connect(target);
+                    if (connection == Connection.DISCONNECTED) {
+                        // connect() rejected the request before opening a session (permissions/adapter).
+                        hrLocalRecovering = false;
+                        hrOnTransportLost(false);
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "hr transport reconnect failed", t);
+                    hrLocalRecovering = false;
+                    hrUpdateStatus(HrStatus.ERROR, "未能启动心率监测，请重试");
+                }
+            }), 150, TimeUnit.MILLISECONDS);
+        } catch (Throwable t) {
+            hrLocalRecovering = false;
+            hrUpdateStatus(HrStatus.ERROR, "未能启动心率监测，请重试");
+        }
+    }
+
+    private void hrHandleRtBuddyFrame(byte[] frame) {
+        if (hrConn == null) {
+            if (connection != Connection.CONNECTED) return;
+            hrConn = new HeartRate.Connection();
+        }
+        HeartRate.DecodeResult result;
+        try {
+            result = hrConn.process(frame);
+        } catch (Throwable t) {
+            Log.w(TAG, "hr frame failed: " + t);
+            return;
+        }
+        int svc = hrConn.serviceId();
+        boolean changed;
+        synchronized (hrLock) {
+            changed = svc != hrServiceId;
+            if (changed) {
+                hrServiceId = svc;
+                hrCached = buildHrSnapshotLocked();
+            }
+        }
+        if (changed) notifyChanged();
+        if (result != null && result.samples != null) {
+            for (HeartRate.Sample sample : result.samples) {
+                hrAcceptSample(sample);
+            }
+        }
+    }
+
+    private void hrAcceptSample(HeartRate.Sample sample) {
+        if (sample == null || !hrEnabled || demoMode || !hrStreamActive
+                || !hrCanContinue(hrAttemptGen)) return;
+        if (sample.bpm < HeartRate.MIN_BPM || sample.bpm > HeartRate.MAX_BPM) return;
+        long elapsed = SystemClock.elapsedRealtime();
+        if (sample.sequence == hrLastSeq && sample.bpm == hrLastBpm
+                && elapsed - hrLastAcceptedAt < 450) {
+            return;
+        }
+        long wall = sample.atMillis > 0 ? sample.atMillis : System.currentTimeMillis();
+        hrLastSeq = sample.sequence;
+        hrLastBpm = sample.bpm;
+        hrLastAcceptedAt = elapsed;
+        final long gen = hrAttemptGen;
+        if (!hrStreamStarted) {
+            hrStreamStarted = true;
+            hrRetryCount = 0;
+        }
+        if (hrWarmupLeft > 0) {
+            hrWarmupLeft--;
+            int done = HR_WARMUP_SAMPLES - hrWarmupLeft;
+            synchronized (hrLock) {
+                hrWarmupDone = done;
+                hrStatus = HrStatus.CALIBRATING;
+                hrError = null;
+                hrCached = buildHrSnapshotLocked();
+            }
+            notifyChanged();
+            hrSchedule(HR_STALL_TIMEOUT_MS, gen, () -> hrOnWatchdog(gen));
+            return;
+        }
+        synchronized (hrLock) {
+            if (hrStartedAt == 0) hrStartedAt = wall;
+            hrSamples.add(sample);
+            while (hrSamples.size() > HR_SESSION_MAX_SAMPLES) hrSamples.remove(0);
+            hrLiveBpm = sample.bpm;
+            hrLiveAt = wall;
+            hrWarmupDone = HR_WARMUP_SAMPLES;
+            hrStatus = HrStatus.LIVE;
+            hrError = null;
+            hrCached = buildHrSnapshotLocked();
+        }
+        notifyChanged();
+        hrSchedule(HR_STALL_TIMEOUT_MS, gen, () -> hrOnWatchdog(gen));
+    }
+
+    private void hrOnEarSummary(String summary) {
+        if (summary == null || "unknown".equals(summary)) return;
+        boolean worn = !"noneIn".equals(summary);
+        Boolean prev = hrEarWorn;
+        hrEarWorn = worn;
+        if (demoMode || !hrEnabled) return;
+        if (!worn) {
+            if (prev == null || prev) {
+                if (connection == Connection.CONNECTED) {
+                    hrStopStream(true);
+                    hrUpdateStatus(HrStatus.WAITING_TO_BE_WORN, null);
+                }
+            }
+            return;
+        }
+        if (prev != null && !prev && connection == Connection.CONNECTED && session != null) {
+            // Wearing a bud again resumes monitoring and allows a fresh recovery attempt.
+            hrAutoRecoveryUsed = false;
+            hrStopStream(false);
+            hrRetryCount = 0;
+            hrBeginAttempt();
+        }
     }
 
     // ---- settings ----------------------------------------------------------
@@ -415,7 +1083,7 @@ public final class PodRuntime {
             removeGestureTimeout();
             notifyChanged();
         } else {
-            if (callState == 1 && connection == Connection.CONNECTED) startGestureSession();
+            if (callState == 1 && connection == Connection.CONNECTED && !hrEnabled) startGestureSession();
             notifyChanged();
         }
     }
@@ -619,6 +1287,19 @@ public final class PodRuntime {
         error = null;
         reconnectAttempt = 0;
         state = s.state.copy();
+        hrConn = new HeartRate.Connection();
+        hrRetryCount = 0;
+        hrEarWorn = null;
+        hrLocalRecovering = false;
+        hrResetStreamFlags();
+        if (hrEnabled && !demoMode) {
+            synchronized (hrLock) {
+                hrWarmupDone = 0;
+                hrStatus = HrStatus.STARTING;
+                hrError = null;
+                hrCached = buildHrSnapshotLocked();
+            }
+        }
         scheduleStartup(s);
         updateScan();
         publishState();
@@ -640,6 +1321,13 @@ public final class PodRuntime {
                 if (session == s) doRequest(req);
             }), settle, TimeUnit.MILLISECONDS);
         }
+        if (hrEnabled && !demoMode) {
+            scheduler.schedule(() -> postSession(() -> {
+                if (session == s && hrEnabled && connection == Connection.CONNECTED) {
+                    hrBeginAttempt();
+                }
+            }), settle + 350, TimeUnit.MILLISECONDS);
+        }
         pollFuture = scheduler.scheduleWithFixedDelay(() -> postSession(() -> {
             if (session == s && connection == Connection.CONNECTED) {
                 doRequest(Session.REQ_BATTERY);
@@ -656,6 +1344,9 @@ public final class PodRuntime {
 
     private void teardownSession() {
         cancelPoll();
+        boolean hrLocal = hrLocalRecovering;
+        hrLocalRecovering = false;
+        hrOnTransportLost(hrLocal);
         client.close();
         streamDecoder.reset();
         MediaKeys.restore(app);
@@ -681,6 +1372,14 @@ public final class PodRuntime {
         }
         if (frames.isEmpty()) return;
         for (byte[] frame : frames) {
+            if (HeartRate.isRtBuddyFrame(frame)) {
+                try {
+                    hrHandleRtBuddyFrame(frame);
+                } catch (Throwable t) {
+                    Log.w(TAG, "hr frame handling failed: " + t);
+                }
+                continue;
+            }
             List<Session.Event> events;
             try {
                 events = s.ingest(frame);
@@ -707,10 +1406,16 @@ public final class PodRuntime {
 
     private void handleEvent(Session.Event e) {
         if (e instanceof Session.EarEvent) {
-            String action = ((Session.EarEvent) e).action;
+            Session.EarEvent ear = (Session.EarEvent) e;
+            String action = ear.action;
             if (action != null && earAuto()) {
                 if ("play".equals(action)) MediaKeys.play(app);
                 else MediaKeys.pause(app);
+            }
+            try {
+                hrOnEarSummary(ear.summary);
+            } catch (Throwable t) {
+                Log.w(TAG, "hr ear update: " + t);
             }
         } else if (e instanceof Session.StemPressEvent) {
             Session.StemPressEvent sp = (Session.StemPressEvent) e;
@@ -790,6 +1495,7 @@ public final class PodRuntime {
         connection = Connection.DISCONNECTED;
         error = reason;
         state = new Session.State();
+        hrOnTransportLost(false);
         gestureActive = false;
         gestureStatus = "";
         removeGestureTimeout();
@@ -1332,7 +2038,10 @@ public final class PodRuntime {
             if (fresh) {
                 if (session == null) session = new Session();
                 streamDecoder.reset();
+                hrConn = new HeartRate.Connection();
+                hrResetStreamFlags();
             }
+            if (hrConn == null) hrConn = new HeartRate.Connection();
             connection = Connection.CONNECTED;
             error = null;
             handlePacket(frame);
@@ -1346,6 +2055,13 @@ public final class PodRuntime {
      */
     public void enableDemoState() {
         demoMode = true;
+        stopDemoHr();
+        hrEnabled = false;
+        synchronized (hrLock) {
+            hrClearDataLocked();
+            hrStatus = HrStatus.OFF;
+            hrCached = buildHrSnapshotLocked();
+        }
         userDisconnected = false;
         finding = false;
         scanRssi = 0;
@@ -1361,6 +2077,13 @@ public final class PodRuntime {
 
     private void clearDemo() {
         demoMode = false;
+        stopDemoHr();
+        hrEnabled = prefBool(KEY_HEART_RATE, false);
+        synchronized (hrLock) {
+            hrClearDataLocked();
+            hrStatus = hrEnabled ? HrStatus.WAITING_FOR_DEVICE : HrStatus.OFF;
+            hrCached = buildHrSnapshotLocked();
+        }
         demoHistory = null;
         finding = false;
         scanRssi = 0;
@@ -1515,7 +2238,8 @@ public final class PodRuntime {
     private void handleCallState(int st) {
         callState = st;
         if (st == 1) {
-            if (headGestures() && connection == Connection.CONNECTED) startGestureSession();
+            // Head gestures and heart-rate streaming share the RTBuddy sensor path; heart rate wins.
+            if (headGestures() && connection == Connection.CONNECTED && !hrEnabled) startGestureSession();
         } else if (gestureActive) {
             gestureActive = false;
             gestureStatus = "";

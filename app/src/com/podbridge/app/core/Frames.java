@@ -206,6 +206,15 @@ public final class Frames {
             }
             int pos = 0;
             while (buf.length - pos >= 4) {
+                int rtLen = rtBuddyLengthAt(buf, pos);
+                if (rtLen == -2) break; // incomplete RTBuddy header/body; wait for more bytes
+                if (rtLen > 0) {
+                    byte[] frame = new byte[rtLen];
+                    System.arraycopy(buf, pos, frame, 0, rtLen);
+                    out.add(frame);
+                    pos += rtLen;
+                    continue;
+                }
                 int kind = (buf[pos] & 0xFF) | ((buf[pos + 1] & 0xFF) << 8);
                 int total;
                 if (kind == KIND_CONNECT) {
@@ -275,6 +284,24 @@ public final class Frames {
             return out;
         }
 
+        /**
+         * Length of an RTBuddy 0x17 frame at {@code pos}: >0 complete frame, -2 valid
+         * prefix but more bytes needed, -1 not an RTBuddy frame.
+         */
+        private static int rtBuddyLengthAt(byte[] buf, int pos) {
+            if (buf.length - pos < 6) return -1;
+            int match = HeartRate.rtBuddyPrefixMatch(buf, pos, buf.length);
+            if (match == 10) {
+                if (buf.length - pos < 12) return -2;
+                int payload = HeartRate.rtBuddyPayloadLength(buf, pos);
+                if (payload < 0) return -1;
+                int total = HeartRate.RTBUDDY_HEADER_LENGTH + payload;
+                return buf.length - pos < total ? -2 : total;
+            }
+            if (match >= 6 && match == buf.length - pos && match < 10) return -2;
+            return -1;
+        }
+
         /** Index of the next complete valid frame starting at or after {@code from}, or -1. */
         private static int findNextFrameStart(byte[] buf, int from) {
             for (int k = from; k <= buf.length - 4; k++) {
@@ -282,6 +309,15 @@ public final class Frames {
                 if (kind < KIND_CONNECT || kind > KIND_MESSAGE) continue;
                 int service = (buf[k + 2] & 0xFF) | ((buf[k + 3] & 0xFF) << 8);
                 if (service != SERVICE) continue;
+                int rtMatch = HeartRate.rtBuddyPrefixMatch(buf, k, buf.length);
+                if (rtMatch == 10) {
+                    if (buf.length - k < 12) continue;
+                    int payload = HeartRate.rtBuddyPayloadLength(buf, k);
+                    if (payload < 0) continue;
+                    int total = HeartRate.RTBUDDY_HEADER_LENGTH + payload;
+                    if (total > 0 && total <= MAX_PARTIAL && buf.length - k >= total) return k;
+                    continue;
+                }
                 int total;
                 if (kind == KIND_CONNECT) {
                     total = 16;

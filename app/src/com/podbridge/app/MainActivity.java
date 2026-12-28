@@ -117,6 +117,11 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             throw new IllegalStateException("PodBridge debug startup crash test");
         }
         if (demoRequested && debuggable) rt.enableDemoState();
+        if (debuggable && intent != null && "hr".equals(intent.getStringExtra("preview"))) {
+            if (rt.connection() != PodRuntime.Connection.CONNECTED) rt.enableDemoState();
+            rt.setHeartRateEnabled(true);
+            tab = 0;
+        }
         if (debuggable && intent != null && intent.hasExtra("debugFrame")) injectDebugFrame(intent);
         if (debuggable && intent != null && "widgets".equals(intent.getStringExtra("preview"))) {
             setContentView(buildWidgetPreview());
@@ -153,6 +158,11 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             if (intent.getBooleanExtra("demo", false) && debuggable) {
                 rt.enableDemoState();
                 refreshCurrent();
+            }
+            if (debuggable && "hr".equals(intent.getStringExtra("preview"))) {
+                if (rt.connection() != PodRuntime.Connection.CONNECTED) rt.enableDemoState();
+                rt.setHeartRateEnabled(true);
+                showTab(0, true);
             }
             if (debuggable && intent.hasExtra("debugFrame")) injectDebugFrame(intent);
             if (intent.hasExtra("tab")) {
