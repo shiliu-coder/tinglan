@@ -8,6 +8,12 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.9.8 听力自测应答防重入修复
+
+- **修复双击重复应答**：在`HearingTestDialog`中，用户点「听到了/没听到」后到下一次测试音开始前（250–600 ms 调度间隔）按钮原先仍可点击，快速双击会把同一档测试音提交两次，导致听阈/进度错位。现在提交应答的同一时刻立即锁定「重播/听到了/没听到」并标记播放中，待下一次测试音播放完成后再恢复；同时移除未使用的辅助方法。
+- 测试：Java 62 项 + Rust 86+1 通过；模拟器验证听力自测对话框中快速双击「听到了」只推进一次（40→30 dB HL，第 2 次），未跳档；无崩溃。真机回归仍待硬件连接。
+- 版本 0.9.8（versionCode 26）。
+
 ## 0.9.7 Android 14+ 直接写入 Health Connect（平台 API，无 AndroidX）
 
 - **实现方式**：声明 `android.permission.health.WRITE_HEART_RATE` 与 `ViewPermissionUsageActivity`（`ACTION_VIEW_PERMISSION_USAGE` + `CATEGORY_HEALTH_PERMISSIONS` 隐私说明别名）；通过 `Context.getSystemService(HealthConnectManager.class)` 直接调用 Android 14+ 系统内置 Health Connect，不引入 AndroidX 客户端库。
@@ -448,15 +454,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.9.7.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.9.8.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.9.7.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.7-debug.apk）
+                  # 产物：dist/PodBridge-v0.9.8.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.8-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -587,6 +593,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.9.8** — 修复听力自测对话框在两次测试音间隔内可重复点击导致同一档提交两次的竞态（提交即锁定按钮/重播），移除死代码；Java 62 项 + Rust 86+1；模拟器双击验证只推进一档，真机回归待硬件。
 - **0.9.7** — Android 14+ 直接写入平台 Health Connect（`HealthConnectManager`，无 AndroidX）：manifest 权限+隐私别名、运行时授权、最多 500 条/记录的 `HeartRateRecord` 分批 insertRecords、错误提示与 Toast/日志；API 35 模拟器实测授权→写入成功（records=1）；Java 62 项 + Rust 86+1；真机回归待硬件。
 - **0.9.6** — 应用内听力自测（5 频 × 左右耳简化升降法 + AudioTrack 单耳纯音 + 8 段插值听力图），结果一键填入 ATT 0x2A 听力图草稿并随助听器微调写回；明确非苹果官方/非医疗诊断；Java 62 项 + Rust 86+1；模拟器验证，真机回归待硬件。
 - **0.9.5** — 小米降噪等级补齐 4 档（降噪 均衡/轻度/深度/抗风噪 0/1/2/4；通透 标准/增强人声/增强环境音/增强人声+ 0/1/2/3）+ 修复直接切换降噪↔通透时等级控件不刷新（key 纳入实际 noiseMode）；Java 61 项 + Rust 86+1；模拟器验证，真机回归待硬件。
