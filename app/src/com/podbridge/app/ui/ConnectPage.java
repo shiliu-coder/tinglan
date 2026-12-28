@@ -701,9 +701,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.0.0" : v;
+            return v == null ? "2.0.1" : v;
         } catch (Throwable e) {
-            return "2.0.0";
+            return "2.0.1";
         }
     }
 

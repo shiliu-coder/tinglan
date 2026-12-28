@@ -259,6 +259,12 @@ public final class Ui {
             row.button.setEnabled(false);
             row.button.setAlpha(0.4f);
         }
+        if (enabled && onClick != null) {
+            // To-C touch target: the whole row is tappable, not just the small capsule.
+            clickable(row.view, onClick);
+        } else {
+            row.view.setEnabled(false);
+        }
         return row.view;
     }
 

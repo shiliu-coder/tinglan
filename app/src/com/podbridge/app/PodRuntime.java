@@ -5246,6 +5246,15 @@ public final class PodRuntime {
         });
     }
 
+    /** Current mobile media title/artist (requires notification access); null when idle. */
+    public String mediaNowPlaying() {
+        try {
+            return MediaKeys.nowPlaying(app);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /** Media transport helpers for the third-party page (via system MediaController). */
     public void mediaPlayPause() {
         try {
@@ -5648,7 +5657,7 @@ public final class PodRuntime {
         if (!can) {
             scanner.stop();
             lidOpen = false;
-            if (finding) scanError = "缺少蓝牙扫描权限，请先在连接页授权";
+            if (finding) scanError = "缺少蓝牙扫描权限，请先在设备页授权";
             return;
         }
         scanError = null;

@@ -5,7 +5,7 @@
 >
 > 「听澜」取“聆听声澜、见微知著”之意：在 Android 上把 AirPods 的原生体验、小米 RCSP 的深度配置，
 > 以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 能力，收进一个统一、克制、可审计的原生应用。
-> 仓库：`shiliu-coder/tinglan` · 版本 **2.0.0**（versionCode 200）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
+> 仓库：`shiliu-coder/tinglan` · 版本 **2.0.1**（versionCode 201）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
 
 免 root、免 Xposed。AirPods 通过经典 L2CAP（PSM `0x1001`）使用 AACP 协议，把 iPhone 上
 AirPods 的原生体验搬到安卓；Xiaomi / Redmi / POCO 通过 RCSP（RFCOMM / BLE GATT 回退）深度管理；
@@ -23,6 +23,25 @@ Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信�
 商标与非关联声明见 `TRADEMARKS.md`，隐私见 `PRIVACY.md`，安全见 `SECURITY.md`，
 AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
 爬虫、代理或云端通道读取本仓库或衍生内容。**
+
+## 2.0.1 交互细节与状态刷新维护（仅 Android）
+
+2.0.0 整体重构后的第一轮维护，集中在可点区域、状态一致性与细节体验：
+
+- **整行可点**：`Ui.item` 行在启用状态下整行可点击（按钮仍独立响应；禁用态整行不可点），改善设置子页、关于与帮助、首页权限清单、设备中心的触控命中面积。
+- **首页 → 查找耳机**：在首页点“查找耳机”启动 BLE 信号探测并跳到控制页后，会自动平滑滚动到“查找耳机”信号强度卡片，不再停在顶部。
+- **设置中心摘要实时刷新**：设置页结构 key 纳入通知使用权/通知权限/电池优化与更新状态，授权返回或更新检查完成后，中心页“权限与保活 / 软件更新”摘要立即更新，不再停留在旧文案。
+- **媒体控制增强**：开启通知使用权后，首页媒体控制行显示当前播放的标题/歌手（系统 MediaSession）；三枚纯图标按钮补充无障碍 contentDescription。
+- **快捷设置磁贴**：第三方耳机连接时不再错误显示/切换 AACP 降噪状态，改为“第三方耳机 · 打开听澜”；AirPods/小米保持点击切换模式，磁贴标题统一为“听澜 · 耳机降噪”。
+- **文案修正**：使用指南与扫描错误提示中的“连接页/设备页”统一为新的“设备页/控制页”。
+
+### 验证
+
+- `./test.sh` Java 核心 67 项 + Rust 86+1 全部通过；`./build.sh` 生成 release APK（versionCode 201 / versionName 2.0.1，签名证书不变，可覆盖升级 2.0.0）。
+- 模拟器（nwsim35 API 35）验证：首页查找耳机自动滚到信号卡片；设置中心 → 关于与帮助 → 整行点击“使用指南”弹出指南；2.0.1 release 冷启动无崩溃、logcat 无异常。
+- 真机回归仍受无硬件限制，未在实体设备上验证。
+
+- 版本 **2.0.1**（versionCode 201），release APK 已发布：[`v2.0.1`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.0.1)，`TingLan-v2.0.1.apk` 376,867 B，SHA-256 `78d8bfc1f710db1dff01be545c5e0a9b61158f767771ebb653d0c2752068374b`。
 
 ## 2.0.0 听澜 App 整体重构：首页控制台、设置中心、首启引导与灵动主题（仅 Android）
 

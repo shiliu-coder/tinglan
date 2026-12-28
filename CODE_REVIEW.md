@@ -1,3 +1,12 @@
+## 2.0.1 维护记录（2026-12-29）
+
+- `Ui.item` 启用态整行可点（禁用态 row disabled），避免大标题/说明不可点；按钮点击仍走自身 listener，不会重复触发（Android 子视图消费点击）。
+- `Page.addCard` 返回卡片 view 供 `DevicePage` 捕获 `findCardView`；`setDeviceTab(0)` 在 `rt.isFinding()` 时 post 平滑滚动到查找卡片，普通进入仍回到顶部。
+- `SettingsPage.key` 增加通知/电池权限与 `AppUpdater.State`（hasUpdate/readyToInstall/downloading/latestVersion），修复中心页摘要不随授权/更新状态刷新的问题；仅 hub 摘要需要结构重建，未引入额外页面重建开销。
+- `MediaKeys.nowPlaying` 读取活动 MediaController 的标题/歌手，异常与无权限返回 null；首页仅在有通知使用权时展示，并在 bind 刷新。
+- `PodTileService`：第三方耳机不再调用 `cycleListeningMode()`（第三方模式 no-op 但旧 UI 读取 AACP 状态会误导），改为打开听澜；仅 AirPods/小米显示可切换 Active 态。
+- 使用指南/扫描错误文案随 2.0 导航命名更新。测试与模拟器验证见 README 2.0.1 节；release 2.0.1 已发布。
+
 # 2.0.0 App 整体重构审查记录（2026-12-29）
 
 范围：原生 Android 全部 UI 层 + `PodRuntime` 新增能力（后续仅维护 Android；Flutter 多端实验已停止并清理）。

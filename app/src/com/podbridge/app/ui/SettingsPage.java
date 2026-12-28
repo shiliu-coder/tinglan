@@ -102,6 +102,12 @@ public final class SettingsPage extends Page {
         k.append(conn.ordinal()).append('|').append(settingsSubpage == null ? "hub" : settingsSubpage);
         k.append('|').append(rt.developerMode() ? 'D' : '-');
         k.append('|').append(rt.appearance()).append(':').append(rt.accent()).append(':').append(rt.backgroundStyle());
+        k.append('|').append(hasNotificationAccess() ? 'n' : '-')
+                .append(notificationsEnabled() ? 'N' : '-')
+                .append(batteryIgnored() ? 'b' : '-');
+        AppUpdater.State us = updater.state();
+        k.append('|').append(us.hasUpdate ? 'U' : '-').append(us.readyToInstall ? 'R' : '-')
+                .append(us.downloading ? 'D' : '-').append(us.latestVersion);
         if (!"headphones".equals(settingsSubpage)) return k.toString();
         if (conn != PodRuntime.Connection.CONNECTED || rt.xiaomiMode() || rt.thirdPartyMode()) {
             return k.append("|no").toString();
@@ -1253,9 +1259,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.0.0" : v;
+            return v == null ? "2.0.1" : v;
         } catch (Throwable e) {
-            return "2.0.0";
+            return "2.0.1";
         }
     }
 
@@ -1457,11 +1463,11 @@ public final class SettingsPage extends Page {
     private void showGuideDialog() {
         showInfoDialog("使用指南",
                 "连接耳机\n"
-                + "• 首次使用：打开“连接”页 → 扫描附近耳机（或选择已配对耳机）→ 在系统弹窗点“配对”。\n"
+                + "• 首次使用：打开“设备”页 → 扫描附近耳机（或选择已配对耳机）→ 在系统弹窗点“配对”。\n"
                 + "• 权限：Android 需要“附近的设备”和定位权限；HyperOS / ColorOS 等系统建议在“权限”页开启自启动与后台弹出。\n"
                 + "• AirPods / Beats、小米 / Redmi 支持完整控制；OPPO / 华为 / vivo 等使用系统音频 + 标准 BLE（电量、设备信息、媒体控制、重命名）。\n\n"
                 + "日常使用\n"
-                + "• 降噪、音效、触控与更多设置按品牌分栏放在“设备”页；未连接时可直接重新连接上次耳机。\n"
+                + "• 降噪、音效、触控与更多设置按品牌分栏放在“控制”页；未连接时可直接重新连接上次耳机。\n"
                 + "• 媒体控制需要开启通知使用权；耳机自带触控仍由系统处理。\n"
                 + "• 低电量提醒、开盖弹窗、灵动岛与桌面小组件可在“设置 → 使用偏好”中调整。\n\n"
                 + "固件与数据\n"
