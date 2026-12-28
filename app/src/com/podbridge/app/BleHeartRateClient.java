@@ -49,6 +49,7 @@ final class BleHeartRateClient {
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final java.util.Set<String> rejected = new java.util.HashSet<>();
     private BluetoothLeScanner scanner;
     private ScanCallback scanCallback;
     private BluetoothGatt gatt;
@@ -64,6 +65,7 @@ final class BleHeartRateClient {
         running = false;
         main.post(() -> {
             stopInternal(true);
+            rejected.clear();
             BleHeartRateClient.this.listener = l;
             running = true;
             final long id = ++sessionId;
@@ -124,6 +126,13 @@ final class BleHeartRateClient {
                     }
                     String lower = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
                     if (!lower.contains("powerbeats") && !lower.contains("beats")) return;
+                    String addr;
+                    try {
+                        addr = d.getAddress();
+                    } catch (Throwable t) {
+                        return;
+                    }
+                    if (addr == null || rejected.contains(addr)) return;
                     stopScanOnly();
                     connectGatt(d, id);
                 }
@@ -171,7 +180,22 @@ final class BleHeartRateClient {
                     BluetoothGattService svc = g.getService(HR_SERVICE);
                     BluetoothGattCharacteristic ch = svc == null ? null : svc.getCharacteristic(HR_MEASUREMENT);
                     if (ch == null) {
-                        failAndClose(id, "未找到标准心率特征 0x2A37");
+                        // Audio-mode Beats BLE interface has no heart-rate service; ignore it and keep scanning for "Powerbeats HR".
+                        String addr = null;
+                        try {
+                            addr = g.getDevice() == null ? null : g.getDevice().getAddress();
+                        } catch (Throwable ignored) {
+                        }
+                        final String rejectedAddr = addr;
+                        try {
+                            gatt = null;
+                            closeGattQuietly(g);
+                        } catch (Throwable ignored) {
+                        }
+                        main.post(() -> {
+                            if (rejectedAddr != null) rejected.add(rejectedAddr);
+                            if (running && id == sessionId) startScan(id);
+                        });
                         return;
                     }
                     try {
