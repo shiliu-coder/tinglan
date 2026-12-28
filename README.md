@@ -45,7 +45,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 
 - Java 核心测试 **67 项**（新增 DeviceProfiles 分类/预留/传输类型 20+ 断言）+ Rust 86+1 通过。
 - 模拟器（nwsim35 API35）验证第三方演示页显示 Software Revision / System ID / PnP ID、周期轮询回调无崩溃；耳机页面与 1.0.1 布局保持一致。
-- 版本 **1.0.2**（versionCode 102），release APK 构建并发布到 GitHub Releases。
+- 版本 **1.0.2**（versionCode 102），release APK 已发布：[`v1.0.2`](https://github.com/shiliu-coder/tinglan/releases/tag/v1.0.2)，`TingLan-v1.0.2.apk` 335,084 B，SHA-256 `f5387b7c1a309eeacd8f586373d17707f5b79080917fdce69c2eb39f17180a82`。
 
 ## 1.0.1 页面布局重构与交互打磨（仅 Android）
 
