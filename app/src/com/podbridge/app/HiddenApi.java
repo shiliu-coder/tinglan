@@ -31,6 +31,7 @@ final class HiddenApi {
             ok = HiddenApiBypass.addHiddenApiExemptions(
                     "Landroid/bluetooth/BluetoothSocket;",
                     "Landroid/bluetooth/BluetoothDevice;",
+                    "Landroid/bluetooth/BluetoothAdapter;",
                     "Landroid/bluetooth/BluetoothA2dp;",
                     "Landroid/bluetooth/BluetoothHeadset;");
             Log.i(TAG, "hidden api exemptions=" + ok);
@@ -54,6 +55,14 @@ final class HiddenApi {
                     (android.bluetooth.BluetoothManager) ctx.getSystemService(Context.BLUETOOTH_SERVICE);
             final BluetoothAdapter adapter = bm == null ? null : bm.getAdapter();
             if (adapter == null) return;
+            // Preferred: one hidden call that brings up every enabled audio profile.
+            try {
+                HiddenApiBypass.invoke(BluetoothAdapter.class, adapter, "connectAllEnabledProfiles", device);
+                Log.i(TAG, "connectAllEnabledProfiles requested");
+            } catch (Throwable t) {
+                Log.w(TAG, "connectAllEnabledProfiles unavailable: " + t);
+            }
+            // Fallbacks for ROMs that lack the aggregate method (or reject it).
             connectProfile(ctx, adapter, device, BluetoothProfile.A2DP);
             connectProfile(ctx, adapter, device, BluetoothProfile.HEADSET);
         } catch (Throwable t) {

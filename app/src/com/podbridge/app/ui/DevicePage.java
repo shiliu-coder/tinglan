@@ -727,8 +727,14 @@ public final class DevicePage extends Page {
             syncText(historySub, "最低 " + (int) min + "% · 最高 " + (int) max + "% · 采样 " + values.length + " 次");
         }
         if (findActive && findLabel != null && signalBars != null) {
-            syncText(findLabel, signalLabel(rt.scanRssi(), rt.scanRssiAt()));
-            signalBars.setBars(signalBars(rt.scanRssi(), rt.scanRssiAt()));
+            String scanErr = rt.scanError();
+            if (scanErr != null && !scanErr.isEmpty()) {
+                syncText(findLabel, scanErr);
+                signalBars.setBars(0);
+            } else {
+                syncText(findLabel, signalLabel(rt.scanRssi(), rt.scanRssiAt()));
+                signalBars.setBars(signalBars(rt.scanRssi(), rt.scanRssiAt()));
+            }
         }
         if (earAutoSwitch != null) syncSwitch(earAutoSwitch, rt.earAuto());
         bindHeartRate(st);

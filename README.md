@@ -8,6 +8,21 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.6.1 自查修复轮（P0/P1）
+
+- **入耳自动暂停对齐 Apple**：取下任一耳即暂停媒体，放回恢复；双耳都取下后不再自动续播；AirPods Max（头戴检测）放回/戴上恢复。`Session.mediaAction` 改为按入耳数量变化判定，并补齐单耳/头戴测试。
+- **修正 AirPods Pro 3 配对指引**：Pro 3 无盒背配对按钮，改为与 AirPods 4/5 相同的“开盖双击盒正面指示灯下方”；连接页与 README 同步。
+- **开盖弹窗监听条件修复**：不再要求 AACP 已连接；只要开启开盖弹窗且存在已保存的 16 字节 IRK（当前设备或任一档案），断开/重连期间也启动 BLE 扫描；学到新 IRK 后立即刷新扫描。（断开后若系统回收进程，BLE 弹窗仍会停止，需应用进程存活。）
+- **EQ 卡片按设备门控**：仅当设备上报 `0x63` EQ 状态（`State.hasEq`）时显示并允许发送；普通 AirPods 不再出现看似可用实际无效的均衡器；demo 状态同步改为不上报 EQ。
+- **Live Updates 改为诚实 best-effort**：移除“HyperOS 4 免审核直接渲染胶囊”的过度注释；`applyLiveUpdate` 返回是否真正安装 ProgressStyle，失败时走普通常驻通知 fallback，不再无条件附加 promoted extra。
+- **低电量提醒支持单耳/头戴设备**：`batterySingle`（如 AirPods Max）纳入阈值检查与恢复判定。
+- **应用内配对增强**：优先尝试隐藏 `BluetoothAdapter.connectAllEnabledProfiles`，失败再回退 A2DP/Headset proxy；配对后的 AACP 连接由固定 1 次 700ms 改为最多 3 次重试（间隔约 2.6s），手动断开或切换设备会取消重试。
+- **权限引导补全**：设置页新增“电话状态与通话权限”实时状态行（头部手势来电接听/挂断），修正悬浮窗/通知使用权说明（不再误写开盖弹窗需要悬浮窗、通知使用权用于自动调音量）。
+- **查找耳机错误反馈**：BLE 扫描失败、缺少扫描权限、蓝牙未开启时在信号卡片显示明确原因，不再永远停在“搜索中…”。
+- **心率长时监测**：单次会话样本上限由 30 分钟提升到 6 小时（1Hz，内存），避免长时监测后统计/采样数不一致。
+- **文案与文档清理**：修正与代码矛盾的 Android 17/L2CAP 段落（真实实现是 hidden classic L2CAP）、连接页/错误提示中的版本与 L2CAP 断言、Pro 3 配对指引、Live Updates 未真机验证标注与已知限制。
+- 测试：Java 49 项 + Rust 86+1 全部通过；模拟器验证见下。版本 0.6.1（versionCode 12）。
+
 ## 0.6.0 AirPods Pro 3 心率监测（AACP / RTBuddy 闭环）
 
 - **协议调研结论**：AirPods Pro 3 的心率数据**不走标准 BLE GATT 心率服务（0x180D）**，而是复用
@@ -43,8 +58,8 @@
 ## 0.5.0 应用内扫描配对（免先去系统蓝牙设置）
 
 - **连接页新增「添加新耳机（应用内配对）」**：无需先手动进系统蓝牙设置——
-  1. 按页面指引让耳机进入配对模式（含 AirPods 1/2/3/Pro 长按盒背按钮、AirPods 4/4 ANC 双击盒正面
-     指示灯下方、AirPods Max 长按噪声控制按钮、Beats 长按电源/配对按钮）；
+  1. 按页面指引让耳机进入配对模式（含 AirPods 1/2/3、AirPods Pro 1/2 长按盒背按钮；AirPods 4/4 ANC、AirPods Pro 3、AirPods 5 双击盒正面
+     指示灯下方；AirPods Max 长按噪声控制按钮；Beats 长按电源/配对按钮）；
   2. 应用内点「扫描附近耳机」启动经典蓝牙发现（`BluetoothAdapter.startDiscovery` + `ACTION_FOUND`
      接收器，AirPods/Beats 优先、按信号排序）；
   3. 点「配对」调用 `BluetoothDevice.createBond()` —— Android 会弹一次系统配对确认框（安全要求，
@@ -297,40 +312,47 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 | 电量（左/右/充电盒/单耳头戴、充电状态） | 设备页主卡、灵动岛、桌面组件、通知、开盖弹窗 |
 | 降噪模式切换（关闭/降噪/通透/自适应）+ 按 bitmask 禁选项 | 设备页分段控制器、灵动岛、磁贴、通知操作、长按循环、桌面组件 |
 | 自适应强度 / 提示音音量 / 入盒提示音音量滑条 | 设备页 / 设置页（自绘滑条） |
-| 入耳检测：双耳入耳播放、全取出暂停（可关） | 事件 → `MediaKeys` |
+| 入耳检测：取下任一耳暂停，放回恢复；双耳都取下后不自动续播（可关，需通知使用权） | 事件 → `MediaKeys` |
 | 对话感知：说话压低媒体音量，结束恢复 | 同上 |
 | 耳机柄按键：单击播放/暂停、双击下一首、三击上一首、长按切模式（经通知使用权 + MediaController） | 同上 |
 | 重命名（UTF-8，128 字节截断） | 设备页圆角对话框 |
 | 机型/固件/序列号 + 完整 Information 字段 | 设备页“设备信息” |
-| 开盖弹窗 + 精确电量（AES 解密 + IRK 校验地址后才显示；后台启动被拒时提醒通知兜底） | `Proximity` + BLE 扫描 + `PopupActivity` |
-| 控制项：单击/双击/长按功能、麦克风、入耳检测、对话感知、个性化音量、单耳降噪、睡眠检测、入盒提示音、助听增强、动态结束充电、语音唤醒、助听器录入/开启、心率、听力保护+等级、自动接听、软件静音、自动连接、允许自动回连、Siri 多音调、高增益滑动、数码旋钮方向 | 设备页“功能开关”、设置页 |
-| 三频 EQ（低/中/高 0–100）、音调增强（通话/媒体） | 设置页（草稿 + 应用） |
+| 开盖弹窗 + 精确电量（AES 解密 + IRK 校验地址后才显示；已存 IRK + 开启弹窗即监听，不要求 AACP 已连接；后台启动被拒时通知兜底） | `Proximity` + BLE 扫描 + `PopupActivity` |
+| 控制项：单击/双击/长按功能、麦克风、入耳检测、对话感知、个性化音量、单耳降噪、睡眠检测、入盒提示音、助听增强、动态结束充电、语音唤醒、助听器录入/开启、听力保护+等级、自动接听、软件静音、自动连接、允许自动回连、Siri 多音调、高增益滑动、数码旋钮方向 | 设备页“功能开关”、设置页 |
+| 心率监测：AirPods Pro 3 AACP/RTBuddy 实时 BPM、60 秒曲线、最低/平均/最高、6 档区间、最大心率基准（本地内存，不上传） | 设备页“心率监测” |
+| 三频 EQ（低/中/高 0–100，仅设备上报 0x63 EQ 状态时显示）、音调增强（通话/媒体） | 设置页（草稿 + 应用） |
 | 数据包日志 | 设置页圆角对话框 |
-| HyperOS 4 权限引导（自启动 1624 / 后台弹出界面 1625 / 蓝牙自主重新配对 2297）+ 悬浮窗/通知使用权（媒体控制）/通知权限/电池白名单实时状态 | 设置页 |
+| HyperOS 4 权限引导（自启动 1624 / 后台弹出界面 1625 / 蓝牙自主重新配对 2297 仅入口）+ 悬浮窗/通知使用权（媒体控制）/通知权限/电池白名单/电话与通话权限实时状态 | 设置页 |
 | 头部手势：来电时点头两下接听 / 摇头两下挂断 | `GestureDetector` + 通话状态监听 |
 | 多副耳机档案：按蓝牙地址记住名称与 IRK/ENC_KEY | prefs `devices` |
 | 电量历史（7 天，设备页近 6 小时平滑曲线） | prefs + `SparkView` |
 | 低电量提醒（阈值可调，独立通知） | 设置页 + `PodNotify.alert` |
-| 查找耳机：BLE 信号强度探测（5 格信号条 + 远近文字） | 设备页 + BLE RSSI |
+| 查找耳机：BLE 信号强度探测（5 格信号条 + 远近文字 + 失败原因提示） | 设备页 + BLE RSSI |
 | 灵动岛悬浮胶囊（紧凑/展开/模式切换/自动收起） | `IslandOverlay` |
-| Android Live Updates / promoted ongoing 通知 | `PodNotify`（API 36+ 反射） |
+| Android Live Updates / promoted ongoing 通知（尽力而为，API 36+ 反射；未真机验证，失败退回普通常驻通知） | `PodNotify` |
 | 桌面小组件 2×2 电量 / 4×2 设备卡 / 4×1 状态条 | `PodWidgets` + providers |
 | 前台服务保活 + 通知“切换模式/断开”操作 + 开机自启重连 | `PodService` / `PodNotify` / `BootReceiver` |
 | 断线自动重连（最多 5 次，退避 2–15 秒） | `PodRuntime` |
 | 控制中心磁贴：切换降噪模式 | `PodTileService` |
 
-## 澎湃OS 4 / Android 17 适配
+## HyperOS 4 / Android 17 适配现状（含限制）
 
-- L2CAP：`BluetoothDevice.createInsecureL2capChannel(0x1001)`，Android 16 QPR3 / Android 17 起对第三方开放，免 root；
-  低版本系统拒绝，界面显示原因。连接超时 8 秒看门狗，失败即提示而不卡“连接中”。
+- **经典蓝牙安全 L2CAP（真实实现）**：Android 公共 API `BluetoothDevice.createL2capChannel /
+  createInsecureL2capChannel` 只创建 LE CoC（`TYPE_L2CAP_LE`），不能用于 AirPods AACP。本应用通过
+  HiddenApiBypass 6.2 豁免 `BluetoothSocket/BluetoothDevice` 的 hidden API 限制，枚举运行时构造器并用
+  `TYPE_L2CAP=3`、`auth=true`、`encrypt=true`、PSM `0x1001`、Apple 服务 UUID 建立**经典 BR/EDR 安全通道**；
+  失败时回退隐藏 `createL2capSocket(0x1001)`。0.2.5 已在用户真机（HyperOS 4 / Android 17 + AirPods Pro 3）
+  验证可连通；若未来 ROM 收紧 hidden API，连接页会显示具体失败原因。连接超时 8 秒看门狗，失败即提示而不卡“连接中”。
 - `minSdk 31`、`targetSdk 34`、编译基于本机已有 android-35 jar（不下载新 SDK；API 36+ 能力用反射 + SDK_INT 判断）。
-- 通知：Android 16+ promoted ongoing（`Notification.ProgressStyle` + `android.requestPromotedOngoing`，
-  HyperOS 4 需 `colorized=false`）；`POST_PROMOTED_NOTIFICATIONS` 权限已声明。
+- **通知**：Android 16+ promoted ongoing（自研反射 `Notification.ProgressStyle` + `android.requestPromotedOngoing`，
+  `POST_PROMOTED_NOTIFICATIONS` 已声明）**属于尽力而为、尚未在 API 36 / HyperOS 4 真机验证**；反射失败或系统不支持时
+  自动退回普通常驻通知（含“切换模式 / 断开”操作），不保证系统胶囊一定出现。
 - 配置变化（uiMode 等）不重建 Activity，走 `onConfigurationChanged` 整套换色重建（保留滚动位置）。
-- 权限引导按 MIUI 安全中心 `pId` 跳转，失败逐级回退（通用权限页 → 应用详情页）；
-  自启动 / 后台弹出界面 / 蓝牙自主重新配对无法通过公开 API 查询状态，仅提供入口。
+- 权限引导按 MIUI 安全中心 `pId` 跳转（1624 自启动 / 1625 后台弹出界面 / 2297 蓝牙自主重新配对），失败逐级回退
+  （通用权限页 → 应用详情页）；这三项无法通过公开 API 查询状态，仅提供入口，pId 在 HyperOS 4 真机上的对应关系未验证。
 - 前台服务类型 `connectedDevice` + `FOREGROUND_SERVICE_CONNECTED_DEVICE`；
-  应用在后台时保持连接、弹窗与自动重连；按返回键在连接期间只退到后台不销毁会话。
+  连接期间应用在后台保持连接、弹窗 BLE 监听与自动重连；按返回键在连接期间只退到后台不销毁会话。断开后若系统回收进程，
+  开盖 BLE 弹窗随之停止（需要应用进程存活）。
 - 深色/浅色跟随系统（`values-night` + 系统栏图标适配），字体用系统字体（HyperOS 为 MiSans）。
 
 ## 已在模拟器验证（Android 15 / API 35，本机 nwsim35 AVD）
@@ -344,21 +366,23 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
   2×2 / 4×2 / 4×1 布局深浅色预览
 - 开盖弹窗：顶部深色玻璃卡、三电量 + 充电图标（debug 预览）
 - 切换深色模式时保留滚动位置、Tab 背景即时换色；release 构建忽略 `--ez demo true`（待复验）
-- 核心测试：Java 38 项 + Rust 86+1 项全部通过
+- 核心测试：Java 49 项 + Rust 86+1 项全部通过
 - 0.2.1 修复轮回归：Tab 滚动保留、断线状态查找耳机卡片、通知使用权实时状态、无崩溃
+- 0.6.1 回归（模拟器）：设置页「电话状态与通话权限」状态行与授权按钮；demo（未上报 EQ）设置页不再显示均衡器卡片；连接页 Pro 3 配对指引为双击盒正面；心率演示开启/校准/实时正常；release 包忽略 `--ez demo true --es preview hr`；无崩溃
 - 尚未在真机（HyperOS 4 + AirPods）上验证真实蓝牙连接、MediaController 媒体控制、HyperOS 桌面组件与超级岛/Live Updates
 
-## 已知限制（0.2.0）
+## 已知限制
 
 - 官方小米超级岛需要企业主体 + 上架小米商店 + 审核，个人项目不可用；已用自研悬浮岛 + Live Updates 替代。
 - Android 16+ Live Updates 反射路径在 API 35 模拟器上无法显示系统胶囊（低版本自动退回普通通知），需 HyperOS 4 真机验证。
 - 连接与 BLE 扫描由前台服务保活；从“最近任务”里划掉应用后进程结束，连接断开（重开自动重连 / 开机自启）。
-- 开盖弹窗依赖先连接过一次以取得 IRK / ENC_KEY；未验证地址的广播不弹窗；后台 Activity 启动被系统拦截时降级为高优先级通知。
-- 媒体控制需要“通知使用权”；未授权时仍会尝试旧的媒体键注入（在较新 Android 上通常被系统忽略）。
-- 自启动 / 后台弹出界面权限无法程序检测，只能引导用户去设置。
+- 开盖弹窗依赖先连接过一次以取得 IRK / ENC_KEY；已保存 IRK 且开启弹窗后，即使 AACP 断开也会在应用进程存活期间监听 BLE 靠近广播；进程被系统回收后弹窗停止；后台 Activity 启动被系统拦截时降级为高优先级通知。
+- 应用内配对的音频 profile 拉起（`connectAllEnabledProfiles` / A2DP/Headset hidden connect）依赖隐藏 API，零售 ROM 可能因权限拒绝；失败时仍会重试 3 次建立 AACP，但音频连接可能仍需在系统蓝牙里手动点一次。
+- 媒体控制/入耳自动播放暂停需要“通知使用权”；未授权时旧媒体键注入在较新 Android 上通常被系统忽略。
+- 自启动 / 后台弹出界面 / 蓝牙自主重新配对的 MIUI/HyperOS 页面 id 无法通过公开 API 查询状态，仅提供入口，真机页面映射未验证。
+- 头部手势的头部追踪帧格式/检测阈值、开盖广播在 AirPods Pro 3 上的布局、各控制项语义与精准电量尚未逐项真机验证；心率协议来自公开逆向资料，真机实际 BPM/校准时长仍需验证。
 - 未实现（需要 BLE GATT / ATT 通道）：响度保护、通透模式自定义、助听器精细调节 / 听力测试；
   未接入 CompanionDeviceManager 与 MediaSession。
-- 真机（HyperOS 4 + AirPods）尚未实测，需要真机安装验证。
 - 心率监测当前仅面向 AirPods Pro 3 的 AACP/RTBuddy 通道（其他 AirPods 无硬件传感器）；真机上实际 BPM 上报、校准时长与多固件兼容仍需真机验证；暂未实现 BLE 心率外设广播（GATT Heart Rate Service）、Health Connect 导出与运动历史持久化，数据仅供运动参考，不能用于医疗诊断。
 
 ## 实现来源与原创性（避免版权 / 开源协议风险）
@@ -368,10 +392,11 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 - 代码为独立设计编写（Java 协议核心、原生 UI 与自绘控件、Rust 参考核心），没有复制粘贴任何参考项目源码。
 - 图标全部为原创矢量路径，不复制 SF Symbols；手势检测为自研简化状态机。
 - 未引入任何 GPL-3.0 项目（LibrePods / CAPod）的源码或资源；本项目不继承 GPL，许可由作者决定。
-- 第三方库：`org.lsposed.hiddenapibypass:hiddenapibypass:6.2`（Apache-2.0，仅用于解除 `BluetoothSocket`/`BluetoothDevice` 两个类的 hidden API 限制，见 `THIRD_PARTY_NOTICES.md`）。
+- 第三方库：`org.lsposed.hiddenapibypass:hiddenapibypass:6.2`（Apache-2.0，仅用于解除 `BluetoothSocket`/`BluetoothDevice`/`BluetoothAdapter`/`BluetoothA2dp`/`BluetoothHeadset` 的 hidden API 限制，见 `THIRD_PARTY_NOTICES.md`）。
 
 ## 版本
 
+- **0.6.1** — 自查修复：入耳暂停策略对齐 Apple、Pro 3 配对指引、开盖弹窗扫描条件、EQ 按设备门控、Live Updates 诚实回退、低电量支持单耳/头戴、配对 3 次重试、权限/查找耳机错误反馈、心率长时会话。
 - **0.6.0** — AirPods Pro 3 心率监测：AACP 1.3 服务初始化 + RTBuddy 流控制/心跳上报解析与校验、自动暂停/重试/传输恢复、设备页实时 BPM 曲线/统计/心率区间/最大心率设置、完整核心测试与模拟器验证。
 - **0.5.0** — 应用内扫描/配对耳机（经典蓝牙发现 + createBond + 自动拉起音频与 AACP 连接）。
 - **0.4.0** — 一期增强：背景切换（渐变/相册图片）、主题管理（深浅+6 主题色）、灵动岛媒体控制与低电量提示、全系列高级控制兼容、修复可选控制缺失 NPE。

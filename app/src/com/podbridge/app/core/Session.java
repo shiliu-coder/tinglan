@@ -474,7 +474,10 @@ public final class Session {
             state.earPrimary = m.primary;
             state.earSecondary = m.secondary;
             String summary = state.earSummary();
-            events.add(new EarEvent(m.primary, m.secondary, previous, summary, mediaAction(previous, summary)));
+            Models.Model model = state.model();
+            boolean overEar = model != null && ("airpodsmax".equals(model.kind) || "airpodsmaxusbc".equals(model.kind));
+            events.add(new EarEvent(m.primary, m.secondary, previous, summary,
+                    mediaAction(previous, summary, overEar)));
         } else if (msg instanceof Messages.ControlMsg) {
             Controls.Command cmd = ((Messages.ControlMsg) msg).command;
             state.controls.put(cmd.id, cmd.raw.clone());
@@ -687,14 +690,34 @@ public final class Session {
         return "noneIn";
     }
 
-    /** "play"/"pause" for an ear transition, or null when nothing should happen. */
+    /**
+     * "play"/"pause" for an ear transition, or null when nothing should happen.
+     * Matches Apple's automatic ear detection: removing either earbud pauses,
+     * putting the removed bud back resumes, but removing both stops playback
+     * until the user starts it again (AirPods Max resumes when put back on).
+     */
     public static String mediaAction(String previous, String now) {
-        if (previous == null || "unknown".equals(previous) || "unknown".equals(now)) return null;
-        boolean prevIn = !"noneIn".equals(previous);
-        boolean nowIn = !"noneIn".equals(now);
-        if (!prevIn && nowIn) return "play";
-        if (prevIn && !nowIn) return "pause";
+        return mediaAction(previous, now, false);
+    }
+
+    public static String mediaAction(String previous, String now, boolean overEar) {
+        int prev = inEarCount(previous);
+        int curr = inEarCount(now);
+        if (prev < 0 || curr < 0) return null;
+        if (prev > curr) return "pause";
+        if (curr > prev) {
+            // 1 -> 2: the removed bud is back. 0 -> 2 on AirPods Max: back on the head.
+            if (prev == 1) return "play";
+            if (overEar && prev == 0) return "play";
+        }
         return null;
+    }
+
+    private static int inEarCount(String summary) {
+        if ("bothIn".equals(summary)) return 2;
+        if ("oneIn".equals(summary)) return 1;
+        if ("noneIn".equals(summary)) return 0;
+        return -1;
     }
 
     private static byte[] trimValue(byte[] raw) {

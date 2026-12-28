@@ -385,7 +385,7 @@ public final class ConnectPage extends Page {
                 refresh();
             }));
         }
-        TextView connHint = Ui.text(ctx, "提示：已配对的耳机请先在系统“蓝牙”里连接（开盖或佩戴）；未配对可直接用下方“添加新耳机”在应用内扫描配对。AirPods Pro 3 需系统为 Android 17 / HyperOS 4 并授予“附近的设备”权限。", 12, ctx.getColor(R.color.sub), false);
+        TextView connHint = Ui.text(ctx, "提示：已配对的耳机请先在系统“蓝牙”里连接（开盖或佩戴）；未配对可直接用下方“添加新耳机”在应用内扫描配对。需授予“附近的设备”权限；经典 L2CAP 通道在 Android 17 / HyperOS 4 已验证，较低版本取决于系统 ROM。", 12, ctx.getColor(R.color.sub), false);
         connHint.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams chlp = Ui.matchWrap();
         chlp.topMargin = Ui.dp(ctx, 6);
@@ -395,8 +395,8 @@ public final class ConnectPage extends Page {
         // in-app pairing: discover headphones in pairing mode and bond from here
         LinearLayout pc2 = Ui.column(ctx);
         TextView guide = Ui.text(ctx, "无需先去系统蓝牙设置：让耳机进入配对模式后在此扫描并配对。\n"
-                + "• AirPods 1/2/3/Pro：开盖，长按盒背配对按钮直到白灯闪烁\n"
-                + "• AirPods 4 / 4 ANC：开盖，双击盒正面指示灯下方直到白灯闪烁\n"
+                + "• AirPods 1/2/3、AirPods Pro 1/2：开盖，长按盒背配对按钮直到白灯闪烁\n"
+                + "• AirPods 4 / 4 ANC / Pro 3 / AirPods 5：开盖，双击盒正面指示灯下方直到白灯闪烁（Pro 3 无盒背按钮）\n"
                 + "• AirPods Max：取下耳罩，长按噪声控制按钮约 5 秒直到白灯闪烁\n"
                 + "• Beats：长按耳机/充电盒上的电源或配对按钮直到指示灯闪烁", 12, ctx.getColor(R.color.sub), false);
         guide.setLineSpacing(0f, 1.25f);
@@ -478,8 +478,8 @@ public final class ConnectPage extends Page {
         addSeparated(ic, Ui.kv(ctx, "控制通道", "L2CAP PSM 0x1001"));
         addSeparated(ic, Ui.kv(ctx, "系统", "Android " + Build.VERSION.RELEASE + "（API " + Build.VERSION.SDK_INT + "）"));
         String note = Build.VERSION.SDK_INT >= 37
-                ? "✓ 系统版本满足免 root 直连要求（Android 17 / HyperOS 4）"
-                : "⚠ 低于 Android 17：L2CAP 0x1001 需要 Android 16 QPR3 或特定厂商 ROM，否则连接会被系统拒绝。";
+                ? "✓ 当前为 Android 17+：AACP 使用经典蓝牙安全 L2CAP（PSM 0x1001）"
+                : "ℹ 已验证环境为 Android 17 / HyperOS 4；较低版本是否允许经典 L2CAP / hidden API 取决于厂商 ROM，连接失败会显示具体原因。";
         if (rt.isDemo()) note = note + "\n当前为演示数据模式（仅 debug 构建可用）";
         ic.addView(Ui.text(ctx, note, 12, ctx.getColor(R.color.sub), false));
         View refreshBtn = Ui.button(ctx, "刷新状态", false);
@@ -496,9 +496,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.6.0" : v;
+            return v == null ? "0.6.1" : v;
         } catch (Throwable e) {
-            return "0.6.0";
+            return "0.6.1";
         }
     }
 

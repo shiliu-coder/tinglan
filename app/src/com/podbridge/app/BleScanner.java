@@ -15,6 +15,8 @@ import java.util.Collections;
 final class BleScanner {
     interface Listener {
         void onAdvert(byte[] data, String address, int rssi);
+
+        void onScanFailed(int errorCode);
     }
 
     private static final String TAG = "PodBridge";
@@ -66,6 +68,10 @@ final class BleScanner {
             @Override
             public void onScanFailed(int errorCode) {
                 Log.w(TAG, "ble scan failed: " + errorCode);
+                try {
+                    listener.onScanFailed(errorCode);
+                } catch (Throwable ignored) {
+                }
             }
         };
         callback = cb;
@@ -74,6 +80,10 @@ final class BleScanner {
         } catch (Throwable e) {
             Log.w(TAG, "startScan: " + e);
             callback = null;
+            try {
+                listener.onScanFailed(-1);
+            } catch (Throwable ignored) {
+            }
         }
     }
 

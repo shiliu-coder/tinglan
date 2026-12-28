@@ -562,14 +562,20 @@ public final class CoreTests {
             Session.EarEvent e2 = (Session.EarEvent) s.ingest(hex("0400040006000100")).get(0);
             eq(e2.summary, "oneIn", "one in");
             eq(e2.previous, "bothIn", "previous both");
-            eq(e2.action, null, "one bud out keeps playing");
+            eq(e2.action, "pause", "removing either bud pauses");
             Session.EarEvent e3 = (Session.EarEvent) s.ingest(hex("0400040006000101")).get(0);
             eq(e3.summary, "noneIn", "none in");
-            eq(e3.action, "pause", "pause when all out");
+            eq(e3.action, "pause", "removing the second bud also pauses");
             Session.EarEvent e4 = (Session.EarEvent) s.ingest(hex("0400040006000200")).get(0);
             eq(e4.summary, "oneIn", "one back");
-            eq(e4.action, "play", "play when back");
-            eq(Session.mediaAction("oneIn", "bothIn"), null, "one→both no action");
+            eq(e4.action, null, "after both out do not auto-resume with one bud");
+            Session.EarEvent e5 = (Session.EarEvent) s.ingest(hex("0400040006000000")).get(0);
+            eq(e5.summary, "bothIn", "both back");
+            eq(e5.action, "play", "second bud back resumes");
+            eq(Session.mediaAction("bothIn", "noneIn"), "pause", "both out pauses");
+            eq(Session.mediaAction("noneIn", "bothIn", false), null, "earbuds both back after both out stays paused");
+            eq(Session.mediaAction("noneIn", "bothIn", true), "play", "AirPods Max back on head resumes");
+            eq(Session.mediaAction("oneIn", "bothIn", false), "play", "removed bud returns resumes");
         });
         check("control events update state", () -> {
             Session s = new Session();

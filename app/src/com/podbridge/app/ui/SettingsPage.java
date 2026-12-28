@@ -1,5 +1,7 @@
 package com.podbridge.app.ui;
 
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -28,7 +30,7 @@ public final class SettingsPage extends Page {
             {"软件静音", "通话中的软件静音", Controls.SOFTWARE_MUTE_CONFIG},
     };
 
-    private Ui.Row permOverlay, permNotification, permNotify, permBattery;
+    private Ui.Row permOverlay, permNotification, permNotify, permBattery, permPhone;
     private AppleSwitch swAutoConnect, swPopup, swEarAuto, swStemKeys, swClaim, swAutoReconnect, swIsland;
     private Ui.Slider lowBatterySlider;
     private SegmentedControl appearanceSeg;
@@ -70,6 +72,7 @@ public final class SettingsPage extends Page {
         k.append('|').append(st.byteValue(Controls.IN_CASE_TONE_VOLUME) != null ? 'i' : '-');
         k.append('|').append(st.control(Controls.HEARING_AID) != null ? 'h' : '-');
         k.append('|').append(st.hasPme ? 't' : '-');
+        k.append('|').append(st.hasEq ? 'e' : '-');
         k.append('|').append(unknownControlSignature(st));
         return k.toString();
     }
@@ -77,7 +80,7 @@ public final class SettingsPage extends Page {
     // ---- rebuild -----------------------------------------------------------
     @Override
     protected void rebuild(Session.State st, PodRuntime.Connection conn) {
-        permOverlay = permNotification = permNotify = permBattery = null;
+        permOverlay = permNotification = permNotify = permBattery = permPhone = null;
         swAutoConnect = swPopup = swEarAuto = swStemKeys = swClaim = swAutoReconnect = swIsland = null;
         lowBatterySlider = null;
         appearanceSeg = null;
@@ -104,10 +107,13 @@ public final class SettingsPage extends Page {
         addPermissionRow(pc, "自启动", "允许开机后自动重连", "autostart", 1624);
         addPermissionRow(pc, "后台弹出界面", "开盖弹窗需要（HyperOS 默认拒绝）", "hyperos", 1625);
         addPermissionRow(pc, "蓝牙自主重新配对", "Android 17 / HyperOS 4 新增", "hyperos", 2297);
-        permOverlay = addPermissionRow(pc, "显示在其他应用上层", "灵动岛悬浮胶囊与开盖弹窗", "overlay", 0);
-        permNotification = addPermissionRow(pc, "通知使用权", "耳机柄媒体控制 / 自动调音量（推荐开启）", "notification", 0);
+        permOverlay = addPermissionRow(pc, "显示在其他应用上层", "灵动岛悬浮胶囊（开盖弹窗另需后台弹出界面权限）", "overlay", 0);
+        permNotification = addPermissionRow(pc, "通知使用权", "耳机柄媒体控制 / 入耳自动播放暂停（推荐开启）", "notification", 0);
         permNotify = addPermissionRow(pc, "通知权限", "常驻状态通知与低电量提醒", "appnotify", 0);
         permBattery = addPermissionRow(pc, "电池优化白名单", "避免后台被清理", "battery", 0);
+        permPhone = Ui.itemRow(ctx, "电话状态与通话权限", "头部手势：来电时点头接听 / 摇头挂断", "授权", false, null);
+        Ui.clickable(permPhone.button, host::requestCorePermissions);
+        addSeparated(pc, permPhone.view);
         TextView hint = Ui.text(ctx, PodRuntime.isHyperOs()
                 ? "检测到小米 / HyperOS 系统：以上权限未开启时，弹窗和后台保活会被系统拦截。"
                 : "非 HyperOS 设备：以上入口在部分机型上会回退到应用详情页。", 12, ctx.getColor(R.color.sub), false);
@@ -153,7 +159,7 @@ public final class SettingsPage extends Page {
         View r2 = Ui.switchItem(ctx, "开盖弹窗", "检测到充电盒靠近并开盖时弹出电量卡片", rt.popup(), on -> { if (!binding) rt.setPopup(on); });
         swPopup = lastSwitch(r2);
         addSeparated(ab, r2);
-        View r3 = Ui.switchItem(ctx, "入耳自动播放", "所有耳机入耳恢复播放，全部取出暂停", rt.earAuto(), on -> { if (!binding) rt.setEarAuto(on); });
+        View r3 = Ui.switchItem(ctx, "入耳自动播放", "取下任一耳自动暂停，放回恢复；双耳都取下后不自动续播", rt.earAuto(), on -> { if (!binding) rt.setEarAuto(on); });
         swEarAuto = lastSwitch(r3);
         addSeparated(ab, r3);
         View r4 = Ui.switchItem(ctx, "耳机柄按键控制媒体", "单击播放/暂停、双击下一首、三击上一首、长按切换模式", rt.stemKeys(), on -> { if (!binding) rt.setStemKeys(on); });
@@ -328,51 +334,55 @@ public final class SettingsPage extends Page {
             addCard("助听与听力", hc);
         }
 
-        // equalizer: edits are a local draft until "应用" sends them
-        LinearLayout eqc = Ui.column(ctx);
-        eqOn[0] = st.hasEq && st.eqState == 2;
-        eqVals[0] = st.hasEq ? st.eqLow : 50;
-        eqVals[1] = st.hasEq ? st.eqMid : 50;
-        eqVals[2] = st.hasEq ? st.eqHigh : 50;
-        View eqRow = Ui.switchItem(ctx, "自定义均衡器", null, eqOn[0], on -> { if (!binding) eqOn[0] = on; });
-        eqEnableSwitch = lastSwitch(eqRow);
-        eqc.addView(eqRow);
-        eqPresetChoice = Ui.selectableChoices(ctx, "预设", new String[]{"平直", "低音", "人声", "高音"}, eqPresetIndex(eqVals), i -> {
-            int[] preset = EQ_PRESETS[i];
-            eqVals[0] = preset[0];
-            eqVals[1] = preset[1];
-            eqVals[2] = preset[2];
-            eqOn[0] = true;
-            syncSwitch(eqEnableSwitch, true);
-            if (eqLowSlider != null) eqLowSlider.bind(eqVals[0]);
-            if (eqMidSlider != null) eqMidSlider.bind(eqVals[1]);
-            if (eqHighSlider != null) eqHighSlider.bind(eqVals[2]);
-            if (eqPresetChoice != null) eqPresetChoice.setSelected(eqPresetIndex(eqVals));
-            if (eqPresetChoice != null) eqPresetChoice.setSelected(i);
-        });
-        eqc.addView(eqPresetChoice.view);
-        eqc.addView(Ui.divider(ctx));
-        eqLowSlider = Ui.slider(ctx, "低频", 0, 100, eqVals[0], v -> {
-            eqVals[0] = v;
-            if (eqPresetChoice != null) eqPresetChoice.setSelected(eqPresetIndex(eqVals));
-        });
-        eqc.addView(eqLowSlider.view);
-        eqMidSlider = Ui.slider(ctx, "中频", 0, 100, eqVals[1], v -> {
-            eqVals[1] = v;
-            if (eqPresetChoice != null) eqPresetChoice.setSelected(eqPresetIndex(eqVals));
-        });
-        eqc.addView(eqMidSlider.view);
-        eqHighSlider = Ui.slider(ctx, "高频", 0, 100, eqVals[2], v -> {
-            eqVals[2] = v;
-            if (eqPresetChoice != null) eqPresetChoice.setSelected(eqPresetIndex(eqVals));
-        });
-        eqc.addView(eqHighSlider.view);
-        LinearLayout applyRow = Ui.row(ctx);
-        applyRow.setGravity(android.view.Gravity.END);
-        applyRow.setPadding(0, Ui.dp(ctx, 6), 0, Ui.dp(ctx, 2));
-        applyRow.addView(Ui.item(ctx, null, null, "应用", true, true, () -> rt.setEq(eqOn[0], eqVals[0], eqVals[1], eqVals[2])));
-        eqc.addView(applyRow);
-        addCard("均衡器", eqc);
+        // Custom EQ is only exposed when the accessory reports 0x63 EQ state;
+        // most AirPods firmwares never advertise it, so we must not show a dead control.
+        if (st.hasEq) {
+            // equalizer: edits are a local draft until "应用" sends them
+            LinearLayout eqc = Ui.column(ctx);
+            eqOn[0] = st.hasEq && st.eqState == 2;
+            eqVals[0] = st.hasEq ? st.eqLow : 50;
+            eqVals[1] = st.hasEq ? st.eqMid : 50;
+            eqVals[2] = st.hasEq ? st.eqHigh : 50;
+            View eqRow = Ui.switchItem(ctx, "自定义均衡器", null, eqOn[0], on -> { if (!binding) eqOn[0] = on; });
+            eqEnableSwitch = lastSwitch(eqRow);
+            eqc.addView(eqRow);
+            eqPresetChoice = Ui.selectableChoices(ctx, "预设", new String[]{"平直", "低音", "人声", "高音"}, eqPresetIndex(eqVals), i -> {
+                int[] preset = EQ_PRESETS[i];
+                eqVals[0] = preset[0];
+                eqVals[1] = preset[1];
+                eqVals[2] = preset[2];
+                eqOn[0] = true;
+                syncSwitch(eqEnableSwitch, true);
+                if (eqLowSlider != null) eqLowSlider.bind(eqVals[0]);
+                if (eqMidSlider != null) eqMidSlider.bind(eqVals[1]);
+                if (eqHighSlider != null) eqHighSlider.bind(eqVals[2]);
+                if (eqPresetChoice != null) eqPresetChoice.setSelected(eqPresetIndex(eqVals));
+                if (eqPresetChoice != null) eqPresetChoice.setSelected(i);
+            });
+            eqc.addView(eqPresetChoice.view);
+            eqc.addView(Ui.divider(ctx));
+            eqLowSlider = Ui.slider(ctx, "低频", 0, 100, eqVals[0], v -> {
+                eqVals[0] = v;
+                if (eqPresetChoice != null) eqPresetChoice.setSelected(eqPresetIndex(eqVals));
+            });
+            eqc.addView(eqLowSlider.view);
+            eqMidSlider = Ui.slider(ctx, "中频", 0, 100, eqVals[1], v -> {
+                eqVals[1] = v;
+                if (eqPresetChoice != null) eqPresetChoice.setSelected(eqPresetIndex(eqVals));
+            });
+            eqc.addView(eqMidSlider.view);
+            eqHighSlider = Ui.slider(ctx, "高频", 0, 100, eqVals[2], v -> {
+                eqVals[2] = v;
+                if (eqPresetChoice != null) eqPresetChoice.setSelected(eqPresetIndex(eqVals));
+            });
+            eqc.addView(eqHighSlider.view);
+            LinearLayout applyRow = Ui.row(ctx);
+            applyRow.setGravity(android.view.Gravity.END);
+            applyRow.setPadding(0, Ui.dp(ctx, 6), 0, Ui.dp(ctx, 2));
+            applyRow.addView(Ui.item(ctx, null, null, "应用", true, true, () -> rt.setEq(eqOn[0], eqVals[0], eqVals[1], eqVals[2])));
+            eqc.addView(applyRow);
+            addCard("均衡器", eqc);
+        }
 
         if (st.hasPme) {
             LinearLayout tc = Ui.column(ctx);
@@ -509,18 +519,22 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.6.0" : v;
+            return v == null ? "0.6.1" : v;
         } catch (Throwable e) {
-            return "0.6.0";
+            return "0.6.1";
         }
     }
 
     private void bindPermRow(Ui.Row row, boolean ok, String okText, String offText) {
+        bindPermRow(row, ok, okText, offText, "去设置");
+    }
+
+    private void bindPermRow(Ui.Row row, boolean ok, String okText, String offText, String offAction) {
         if (row == null || row.sub == null) return;
         syncText(row.sub, ok ? okText : offText);
         row.sub.setTextColor(ctx.getColor(ok ? R.color.green : R.color.sub));
         if (row.button != null) {
-            Ui.styleButton(ctx, row.button, ok ? "已开启" : "去设置", false);
+            Ui.styleButton(ctx, row.button, ok ? "已开启" : offAction, false);
             row.button.setEnabled(!ok);
             row.button.setAlpha(ok ? 0.55f : 1f);
         }
@@ -534,6 +548,9 @@ public final class SettingsPage extends Page {
         bindPermRow(permNotification, hasNotificationAccess(), "已开启", "未开启");
         bindPermRow(permNotify, notificationsEnabled(), "已开启", "未开启");
         bindPermRow(permBattery, batteryIgnored(), "已放行", "未设置");
+        boolean phoneOk = ctx.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+                && ctx.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED;
+        bindPermRow(permPhone, phoneOk, "已开启", "未授权（头部手势不可用）", "授权");
 
         syncSwitch(swAutoConnect, rt.autoConnect());
         syncSwitch(swPopup, rt.popup());
