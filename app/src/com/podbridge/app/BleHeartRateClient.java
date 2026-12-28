@@ -13,6 +13,7 @@ import android.bluetooth.BluetoothProfile;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanFilter;
+import android.bluetooth.le.ScanRecord;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.content.Context;
@@ -23,7 +24,11 @@ import android.util.Log;
 
 import com.podbridge.app.core.BleHeartRate;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -56,13 +61,51 @@ final class BleHeartRateClient {
     private Listener listener;
     private volatile boolean running;
     private volatile long sessionId;
+    private volatile String preferredAddress;
+    private volatile boolean allowGeneric;
+    private volatile String notFoundMessage;
+
+    static final class Candidate {
+        final String name;
+        final String address;
+        final int rssi;
+
+        Candidate(String name, String address, int rssi) {
+            this.name = name;
+            this.address = address;
+            this.rssi = rssi;
+        }
+
+        public String displayName() { return name; }
+        public String address() { return address; }
+        public int rssi() { return rssi; }
+    }
+
+    interface ScanListener {
+        void onFinished(List<Candidate> candidates);
+        void onError(String message);
+    }
 
     BleHeartRateClient(Context ctx) {
         this.app = ctx.getApplicationContext();
     }
 
     void start(final Listener l) {
+        start(l, null, false, null);
+    }
+
+    /**
+     * @param preferredAddress optional explicit device address; when set only that
+     *                         peripheral is accepted (generic BLE HR sensor selection)
+     * @param allowGeneric     accept any peripheral advertising standard Heart Rate
+     *                         Service 0x180D in addition to Beats/Powerbeats names
+     * @param notFoundMessage  custom timeout message, or null for the Powerbeats hint
+     */
+    void start(final Listener l, String preferredAddress, boolean allowGeneric, String notFoundMessage) {
         running = false;
+        this.preferredAddress = preferredAddress == null || preferredAddress.isEmpty() ? null : preferredAddress;
+        this.allowGeneric = allowGeneric;
+        this.notFoundMessage = notFoundMessage;
         main.post(() -> {
             stopInternal(true);
             rejected.clear();
@@ -75,7 +118,11 @@ final class BleHeartRateClient {
                     stopInternal(false);
                     if (cur != null) {
                         try {
-                            cur.onClosed("未发现 Powerbeats HR 广播：请佩戴双耳并在 Beats / 耳机上开启心率共享（双击并长按 b 键直到提示音）");
+                            String msg = notFoundMessage;
+                            if (msg == null || msg.isEmpty()) {
+                                msg = "未发现 Powerbeats HR 广播：请佩戴双耳并在 Beats / 耳机上开启心率共享（双击并长按 b 键直到提示音）";
+                            }
+                            cur.onClosed(msg);
                         } catch (Throwable ignored) {
                         }
                     }
@@ -124,8 +171,6 @@ final class BleHeartRateClient {
                         if (name == null) name = d.getName();
                     } catch (Throwable ignored) {
                     }
-                    String lower = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
-                    if (!lower.contains("powerbeats") && !lower.contains("beats")) return;
                     String addr;
                     try {
                         addr = d.getAddress();
@@ -133,6 +178,16 @@ final class BleHeartRateClient {
                         return;
                     }
                     if (addr == null || rejected.contains(addr)) return;
+                    boolean match;
+                    String want = preferredAddress;
+                    if (want != null) {
+                        match = want.equalsIgnoreCase(addr);
+                    } else {
+                        String lower = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+                        match = lower.contains("powerbeats") || lower.contains("beats")
+                                || (allowGeneric && advertisesHrService(result));
+                    }
+                    if (!match) return;
                     stopScanOnly();
                     connectGatt(d, id);
                 }
@@ -325,6 +380,113 @@ final class BleHeartRateClient {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    private static boolean advertisesHrService(ScanResult result) {
+        try {
+            ScanRecord rec = result == null ? null : result.getScanRecord();
+            List<ParcelUuid> uuids = rec == null ? null : rec.getServiceUuids();
+            if (uuids == null) return false;
+            for (ParcelUuid u : uuids) {
+                if (u != null && HR_SERVICE.equals(u.getUuid())) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * One-shot candidate scan for the device picker: collects peripherals that
+     * advertise standard Heart Rate Service 0x180D or have Beats/Powerbeats names.
+     */
+    @SuppressLint("MissingPermission")
+    static void scanCandidates(final Context ctx, final long durationMs, final ScanListener listener) {
+        final Handler main = new Handler(Looper.getMainLooper());
+        final Context appCtx = ctx.getApplicationContext();
+        main.post(() -> {
+            BluetoothLeScanner sc = null;
+            try {
+                BluetoothManager bm = (BluetoothManager) appCtx.getSystemService(Context.BLUETOOTH_SERVICE);
+                BluetoothAdapter adapter = bm == null ? null : bm.getAdapter();
+                if (adapter == null || !adapter.isEnabled()) {
+                    listener.onError("蓝牙未开启");
+                    return;
+                }
+                sc = adapter.getBluetoothLeScanner();
+            } catch (Throwable t) {
+                listener.onError("BLE 扫描启动失败：" + t.getMessage());
+                return;
+            }
+            if (sc == null) {
+                listener.onError("BLE 扫描器不可用");
+                return;
+            }
+            final BluetoothLeScanner fsc = sc;
+            final Map<String, Candidate> found = new LinkedHashMap<>();
+            final boolean[] finished = {false};
+            final ScanCallback cb = new ScanCallback() {
+                @Override
+                public void onScanResult(int callbackType, ScanResult result) {
+                    if (finished[0] || result == null || result.getDevice() == null) return;
+                    BluetoothDevice d = result.getDevice();
+                    String addr, name = null;
+                    try {
+                        addr = d.getAddress();
+                        if (result.getScanRecord() != null) name = result.getScanRecord().getDeviceName();
+                        if (name == null) name = d.getName();
+                    } catch (Throwable t) {
+                        return;
+                    }
+                    if (addr == null || addr.isEmpty() || found.containsKey(addr)) return;
+                    String lower = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+                    boolean beats = lower.contains("powerbeats") || lower.contains("beats");
+                    if (!beats && !advertisesHrService(result)) return;
+                    found.put(addr, new Candidate(name == null || name.isEmpty() ? addr : name, addr, result.getRssi()));
+                }
+
+                @Override
+                public void onScanFailed(int errorCode) {
+                    if (finished[0]) return;
+                    finished[0] = true;
+                    try {
+                        fsc.stopScan(this);
+                    } catch (Throwable ignored) {
+                    }
+                    listener.onError("BLE 扫描失败（错误 " + errorCode + "）");
+                }
+            };
+            try {
+                ScanSettings settings = new ScanSettings.Builder()
+                        .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                        .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+                        .setReportDelay(0)
+                        .build();
+                fsc.startScan(null, settings, cb);
+            } catch (Throwable t) {
+                if (!finished[0]) {
+                    finished[0] = true;
+                    listener.onError("BLE 扫描启动失败：" + t.getMessage());
+                }
+                return;
+            }
+            main.postDelayed(() -> {
+                if (finished[0]) return;
+                finished[0] = true;
+                try {
+                    fsc.stopScan(cb);
+                } catch (Throwable ignored) {
+                }
+                List<Candidate> list = new ArrayList<>(found.values());
+                Collections.sort(list, (a, b) -> {
+                    boolean ab = a.name.toLowerCase(java.util.Locale.ROOT).contains("beats");
+                    boolean bb = b.name.toLowerCase(java.util.Locale.ROOT).contains("beats");
+                    if (ab != bb) return ab ? -1 : 1;
+                    if (a.rssi != b.rssi) return b.rssi - a.rssi;
+                    return a.name.compareToIgnoreCase(b.name);
+                });
+                listener.onFinished(list);
+            }, Math.max(1000, durationMs));
+        });
     }
 
     private static void closeGattQuietly(BluetoothGatt g) {

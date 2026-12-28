@@ -93,6 +93,8 @@ public final class PodRuntime {
     public static final String KEY_HR_MAX = "set.hr.max";
     private static final String KEY_HR_LAST = "hr.last";
     private static final String KEY_HR_LAST_AT = "hr.lastAt";
+    private static final String KEY_HR_BLE_ADDR = "hr.ble.addr";
+    private static final String KEY_HR_BLE_NAME = "hr.ble.name";
     public static final String KEY_BRAND = "device.brand";
     public static final String KEY_FW_APPLE = "firmware.apple";
     public static final String KEY_FW_XIAOMI = "firmware.xiaomi";
@@ -555,6 +557,11 @@ public final class PodRuntime {
             xiaomiSnap = buildXiaomiLocked();
         }
         registerCallListener();
+        // With an explicitly selected generic BLE heart-rate sensor, monitoring can
+        // resume on app start without waiting for an AACP earphone session.
+        if (hrEnabled && hasGenericBleHeartRate()) {
+            postSession(this::hrOnEnabled);
+        }
     }
 
     /** Runs a task on the session thread; a failure never kills the process. */
@@ -791,6 +798,53 @@ public final class PodRuntime {
         return m == null;
     }
 
+    // ---- generic BLE heart-rate device selection ---------------------------
+
+    public boolean hasGenericBleHeartRate() {
+        String addr = prefStr(KEY_HR_BLE_ADDR, null);
+        return addr != null && !addr.isEmpty();
+    }
+
+    public String genericBleHeartRateAddress() {
+        return prefStr(KEY_HR_BLE_ADDR, null);
+    }
+
+    public String genericBleHeartRateName() {
+        return prefStr(KEY_HR_BLE_NAME, null);
+    }
+
+    /** True while HR uses a standard BLE heart-rate source (selected device or connected Beats). */
+    public boolean heartRateBleActive() {
+        return hrBleMode || hasGenericBleHeartRate();
+    }
+
+    public void setGenericBleHeartRateDevice(String address, String name) {
+        if (address == null || address.trim().isEmpty()) return;
+        String addr = address.trim();
+        String nm = name == null ? "" : name.trim();
+        prefs.edit().putString(KEY_HR_BLE_ADDR, addr).putString(KEY_HR_BLE_NAME, nm).apply();
+        restartHrAfterBleSelectionChange();
+        notifyChanged();
+    }
+
+    public void clearGenericBleHeartRateDevice() {
+        prefs.edit().remove(KEY_HR_BLE_ADDR).remove(KEY_HR_BLE_NAME).apply();
+        restartHrAfterBleSelectionChange();
+        notifyChanged();
+    }
+
+    private void restartHrAfterBleSelectionChange() {
+        if (demoMode || !hrEnabled) return;
+        postSession(() -> {
+            if (!hrEnabled || demoMode) return;
+            hrStopStream(true);
+            hrRetryCount = 0;
+            hrAutoRecoveryUsed = false;
+            hrLocalRecovering = false;
+            hrBeginAttempt();
+        });
+    }
+
     public void setHeartRateEnabled(boolean on) {
         if (on == hrEnabled) return;
         if (on) {
@@ -800,11 +854,11 @@ public final class PodRuntime {
                 hrClearDataLocked();
                 if (demoMode) {
                     hrStatus = HrStatus.STARTING;
-                } else if (connection != Connection.CONNECTED) {
+                } else if (connection != Connection.CONNECTED && !hasGenericBleHeartRate()) {
                     hrStatus = HrStatus.WAITING_FOR_DEVICE;
-                } else if (!heartRateSupported(state)) {
+                } else if (!hasGenericBleHeartRate() && !heartRateSupported(state)) {
                     hrStatus = HrStatus.ERROR;
-                    hrError = "当前耳机不支持心率监测（需 AirPods Pro 3 或 Powerbeats Pro 2）";
+                    hrError = "当前耳机不支持心率监测（需 AirPods Pro 3、Powerbeats Pro 2 或选择 BLE 心率设备）";
                 } else {
                     hrStatus = HrStatus.STARTING;
                 }
@@ -968,6 +1022,12 @@ public final class PodRuntime {
     }
 
     private void hrOnTransportLost(boolean keepAutoRecovery) {
+        if (hasGenericBleHeartRate() && hrEnabled && !demoMode) {
+            // A generic BLE heart-rate sensor does not depend on the AACP transport.
+            hrConn = null;
+            hrEarWorn = null;
+            return;
+        }
         hrCancelTimer();
         hrAttemptGen++;
         bleHrClient.stop();
@@ -995,16 +1055,17 @@ public final class PodRuntime {
 
     private void hrBeginAttempt() {
         if (!hrEnabled || demoMode) return;
-        if (connection != Connection.CONNECTED || session == null) {
+        final boolean genericBle = hasGenericBleHeartRate();
+        if (!genericBle && (connection != Connection.CONNECTED || session == null)) {
             hrUpdateStatus(HrStatus.WAITING_FOR_DEVICE, null);
             return;
         }
-        if (!heartRateSupported(state)) {
-            hrUpdateStatus(HrStatus.ERROR, "当前耳机不支持心率监测（需 AirPods Pro 3 或 Powerbeats Pro 2）");
+        if (!genericBle && !heartRateSupported(state)) {
+            hrUpdateStatus(HrStatus.ERROR, "当前耳机不支持心率监测（需 AirPods Pro 3、Powerbeats Pro 2 或选择 BLE 心率设备）");
             return;
         }
         if (hrConn == null) hrConn = new HeartRate.Connection();
-        if (Boolean.FALSE.equals(hrEarWorn)) {
+        if (!genericBle && Boolean.FALSE.equals(hrEarWorn)) {
             hrUpdateStatus(HrStatus.WAITING_TO_BE_WORN, null);
             return;
         }
@@ -1015,7 +1076,7 @@ public final class PodRuntime {
             hrWarmupDone = 0;
         }
         hrUpdateStatus(HrStatus.STARTING, null);
-        if (heartRateBleDevice(state)) {
+        if (heartRateBleDevice(state) || genericBle) {
             hrSendBleStart(gen);
             return;
         }
@@ -1054,6 +1115,11 @@ public final class PodRuntime {
         hrBleMode = true;
         hrUpdateStatus(HrStatus.STARTING, null);
         hrSchedule(20000, gen, () -> hrOnBleTimeout(gen));
+        final boolean generic = hasGenericBleHeartRate();
+        final String addr = generic ? genericBleHeartRateAddress() : null;
+        String nm = genericBleHeartRateName();
+        final String hint = generic ? "未发现所选 BLE 心率设备（" + (nm == null || nm.isEmpty() ? addr : nm)
+                + "）：请确认设备已开机并处于心率广播状态" : null;
         try {
             bleHrClient.start(new BleHeartRateClient.Listener() {
                 @Override public void onConnected() {
@@ -1067,14 +1133,14 @@ public final class PodRuntime {
                 @Override public void onClosed(final String reason) {
                     postSession(() -> hrBleFailed(gen, reason));
                 }
-            });
+            }, addr, generic, hint);
         } catch (Throwable t) {
             hrBleFailed(gen, "BLE 心率启动失败：" + t.getMessage());
         }
     }
 
     private void hrAcceptBleSample(long gen, BleHeartRate.Sample sample) {
-        if (gen != hrAttemptGen || !hrEnabled || demoMode || connection != Connection.CONNECTED || session == null) return;
+        if (gen != hrAttemptGen || !hrEnabled || demoMode || !hrBleMode) return;
         if (sample == null || sample.bpm < 30 || sample.bpm > 220) return;
         if (!hrStreamStarted) {
             hrStreamStarted = true;
@@ -1098,18 +1164,27 @@ public final class PodRuntime {
     }
 
     private void hrOnBleTimeout(long gen) {
-        if (gen != hrAttemptGen || !hrEnabled || connection != Connection.CONNECTED) return;
-        if (hrBleMode) hrBleFailed(gen, hrStreamStarted ? "Powerbeats 心率广播中断" : "等待 Powerbeats HR 心率数据超时");
+        if (gen != hrAttemptGen || !hrEnabled) return;
+        if (!hrBleMode) return;
+        boolean generic = hasGenericBleHeartRate();
+        String msg;
+        if (generic) {
+            msg = hrStreamStarted ? "BLE 心率广播中断" : "等待 BLE 心率数据超时";
+        } else {
+            msg = hrStreamStarted ? "Powerbeats 心率广播中断" : "等待 Powerbeats HR 心率数据超时";
+        }
+        hrBleFailed(gen, msg);
     }
 
     private void hrBleFailed(long gen, String reason) {
         if (gen != hrAttemptGen) return;
+        final boolean generic = hasGenericBleHeartRate();
         hrCancelTimer();
         bleHrClient.stop();
         hrBleMode = false;
         hrResetStreamFlags();
         final long nextGen = ++hrAttemptGen;
-        if (!hrEnabled || connection != Connection.CONNECTED || session == null) {
+        if (!hrEnabled || (!generic && (connection != Connection.CONNECTED || session == null))) {
             if (hrEnabled) hrUpdateStatus(HrStatus.WAITING_FOR_DEVICE, null);
             return;
         }
@@ -1119,8 +1194,10 @@ public final class PodRuntime {
             hrSchedule(1200, nextGen, this::hrBeginAttempt);
             return;
         }
-        hrUpdateStatus(HrStatus.ERROR, reason != null && !reason.isEmpty() ? reason
-                : "未能连接 Powerbeats HR 心率广播，请确认已在 Beats / 耳机上开启心率共享后重试");
+        String fallback = generic
+                ? "未能连接 BLE 心率设备，请确认设备已开机并处于心率广播状态后重试"
+                : "未能连接 Powerbeats HR 心率广播，请确认已在 Beats / 耳机上开启心率共享后重试";
+        hrUpdateStatus(HrStatus.ERROR, reason != null && !reason.isEmpty() ? reason : fallback);
     }
 
     private void hrSendInitFrames(final long gen, final int step) {
@@ -3360,7 +3437,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "PodBridge/0.9.9 (Android)");
+            conn.setRequestProperty("User-Agent", "PodBridge/0.9.10 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);

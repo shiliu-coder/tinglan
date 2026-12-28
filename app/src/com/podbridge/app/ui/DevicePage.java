@@ -78,6 +78,7 @@ public final class DevicePage extends Page {
     private AppleSwitch hrSwitch;
     private TextView hrUnsupported, hrStatusView, hrRetryBtn, hrBpmView, hrZoneView, hrGraphSub, hrDurationView;
     private TextView hrHistoryView, hrExportBtn, hrHealthBtn;
+    private TextView hrBleDeviceView, hrBlePickBtn, hrBleClearBtn;
     private LinearLayout hrLiveBox;
     private SparkView hrSpark;
     private float[] hrSparkValues;
@@ -160,6 +161,7 @@ public final class DevicePage extends Page {
         }
         StringBuilder k = new StringBuilder();
         k.append(conn.ordinal());
+        k.append('|').append(rt.hasGenericBleHeartRate() ? 'b' : '-');
         if (conn != PodRuntime.Connection.CONNECTED) {
             k.append('|').append(rt.isFinding() ? 'f' : '-');
             k.append('|').append(recentHistoryValues().size() >= 2 ? 'h' : '-');
@@ -241,6 +243,9 @@ public final class DevicePage extends Page {
         hrHistoryView = null;
         hrExportBtn = null;
         hrHealthBtn = null;
+        hrBleDeviceView = null;
+        hrBlePickBtn = null;
+        hrBleClearBtn = null;
         hrBpmView = null;
         hrZoneView = null;
         hrGraphSub = null;
@@ -496,9 +501,11 @@ public final class DevicePage extends Page {
 
     private void buildHeartRateCard(Session.State st) {
         LinearLayout col = Ui.column(ctx);
-        boolean bleHr = PodRuntime.heartRateBleDevice(st);
+        boolean genericBle = rt.hasGenericBleHeartRate();
+        boolean bleHr = PodRuntime.heartRateBleDevice(st) || genericBle;
         View row = Ui.switchItem(ctx, "启用实时心率",
-                bleHr ? "Powerbeats Pro 2 BLE 心率广播 · 本地显示不上传" : "AirPods Pro 3 光学心率 · 本地显示不上传",
+                genericBle ? "BLE 心率设备广播（0x180D）· 本地显示不上传"
+                        : bleHr ? "Powerbeats Pro 2 BLE 心率广播 · 本地显示不上传" : "AirPods Pro 3 光学心率 · 本地显示不上传",
                 rt.heartRateEnabled(), on -> {
             if (!binding) rt.setHeartRateEnabled(on);
         });
@@ -511,13 +518,35 @@ public final class DevicePage extends Page {
         ulp.topMargin = Ui.dp(ctx, 6);
         col.addView(hrUnsupported, ulp);
 
-        TextView hint = Ui.text(ctx, bleHr
+        String nm = rt.genericBleHeartRateName();
+        String ad = rt.genericBleHeartRateAddress();
+        String genericLabel = genericBle ? ((nm == null || nm.isEmpty()) ? ad : nm + " (" + ad + ")") : null;
+        TextView hint = Ui.text(ctx, genericBle
+                ? "当前使用所选 BLE 心率设备：" + genericLabel + "。请保持设备开机并处于心率广播状态（标准 Heart Rate Service 0x180D/0x2A37）；数据仅供运动参考，不能用于医疗诊断。"
+                : bleHr
                 ? "需佩戴双耳并在 Beats / 耳机上开启心率共享（双击并长按 b 键直到提示音），读取标准 BLE 心率服务 0x180D；数据仅供运动参考，不能用于医疗诊断。"
                 : "需保持至少一只耳机佩戴，开始后需数秒校准；心率数据仅供运动参考，不能用于医疗诊断。", 12, ctx.getColor(R.color.text3), false);
         hint.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams hlp = Ui.matchWrap();
         hlp.topMargin = Ui.dp(ctx, 6);
         col.addView(hint, hlp);
+
+        LinearLayout brow = Ui.row(ctx);
+        brow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams brlp = Ui.matchWrap();
+        brlp.topMargin = Ui.dp(ctx, 8);
+        hrBleDeviceView = Ui.text(ctx, "", 12, ctx.getColor(R.color.sub), false);
+        hrBleDeviceView.setLineSpacing(0f, 1.15f);
+        brow.addView(hrBleDeviceView, Ui.weight());
+        hrBleClearBtn = Ui.button(ctx, "清除", false);
+        Ui.clickable(hrBleClearBtn, () -> { if (!binding) rt.clearGenericBleHeartRateDevice(); });
+        LinearLayout.LayoutParams cblp = Ui.wrap();
+        cblp.setMarginEnd(Ui.dp(ctx, 6));
+        brow.addView(hrBleClearBtn, cblp);
+        hrBlePickBtn = Ui.button(ctx, "选择", false);
+        Ui.clickable(hrBlePickBtn, () -> { if (!binding) host.chooseBleHeartRateDevice(); });
+        brow.addView(hrBlePickBtn);
+        col.addView(brow, brlp);
 
         hrHistoryView = Ui.text(ctx, "", 12, ctx.getColor(R.color.text3), false);
         hrHistoryView.setLineSpacing(0f, 1.2f);
@@ -647,7 +676,18 @@ public final class DevicePage extends Page {
         if (hrSwitch == null) return;
         boolean enabled = rt.heartRateEnabled();
         syncSwitch(hrSwitch, enabled);
-        boolean supported = rt.connection() != PodRuntime.Connection.CONNECTED || PodRuntime.heartRateSupported(st);
+        boolean genericBle = rt.hasGenericBleHeartRate();
+        if (hrBleDeviceView != null) {
+            String addr = rt.genericBleHeartRateAddress();
+            String name = rt.genericBleHeartRateName();
+            String label = genericBle
+                    ? "当前 BLE 心率设备：" + ((name == null || name.isEmpty()) ? addr : name + " (" + addr + ")")
+                    : "BLE 心率设备：自动（Powerbeats HR / 标准 0x180D）";
+            syncText(hrBleDeviceView, label);
+            if (hrBlePickBtn != null) Ui.styleButton(ctx, hrBlePickBtn, genericBle ? "更换" : "选择", false);
+            if (hrBleClearBtn != null) hrBleClearBtn.setVisibility(genericBle ? View.VISIBLE : View.GONE);
+        }
+        boolean supported = rt.connection() != PodRuntime.Connection.CONNECTED || PodRuntime.heartRateSupported(st) || genericBle;
         if (hrUnsupported != null) hrUnsupported.setVisibility(supported ? View.GONE : View.VISIBLE);
         PodRuntime.HrState hr = rt.heartRate();
         int activeN = hr.samples.size();
@@ -668,7 +708,7 @@ public final class DevicePage extends Page {
         if (hrLiveBox != null) hrLiveBox.setVisibility(enabled ? View.VISIBLE : View.GONE);
         if (!enabled) return;
 
-        syncText(hrStatusView, hrStatusLabel(hr, PodRuntime.heartRateBleDevice(st)));
+        syncText(hrStatusView, hrStatusLabel(hr, PodRuntime.heartRateBleDevice(st) || genericBle));
         if (hrRetryBtn != null) hrRetryBtn.setVisibility(hr.status == PodRuntime.HrStatus.ERROR ? View.VISIBLE : View.GONE);
         boolean live = hr.status == PodRuntime.HrStatus.LIVE && hr.bpm > 0;
         syncText(hrBpmView, live ? String.valueOf(hr.bpm) : "--");
@@ -747,7 +787,7 @@ public final class DevicePage extends Page {
         switch (hr.status) {
             case WAITING_FOR_DEVICE: return "等待连接耳机";
             case WAITING_TO_BE_WORN: return "请佩戴任意一只耳机";
-            case STARTING: return ble ? "正在查找 Powerbeats HR 心率广播…" : "正在启动心率传感器…";
+            case STARTING: return ble ? "正在查找 BLE 心率广播…" : "正在启动心率传感器…";
             case CALIBRATING: return "校准中，请保持佩戴（" + hr.warmupDone + "/" + hr.warmupTotal + "）";
             case LIVE: return ble ? "实时监测中 · BLE 心率广播" : "实时监测中 · 1 次/秒";
             case RECONNECTING: return "正在重新启动监测…";
