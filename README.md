@@ -265,7 +265,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
   第三方耳机 BLE 服务可用性、真机安装更新仍需在实体设备上回归验证。
 - **发布**：GitHub Release [`v1.0.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v1.0.0) 已上传 `TingLan-v1.0.0.apk`
   （326,892 bytes，SHA-256 `37d1d11cfbe9e3e318d6c8b00e1fa7c62eb52227e3429800683d2fe1e45844fa`），与 GitHub asset digest 一致。
-- **Flutter 多端实验（已停止并清理，2026-12-29）**：本地 Flutter SDK、`~/Desktop/tinglan_flutter`、pub/Dart 缓存共约 4.56 GB 已按确认移除；GitHub 实验仓库 `shiliu-coder/tinglan-flutter` 已转为私有并归档（只读保留历史）。后续只维护 Android 原生版本。
+- **Flutter 多端实验（已停止并清理，2026-12-29）**：本地 Flutter SDK、`~/Desktop/tinglan_flutter`、pub/Dart 缓存共约 4.6 GB 已按确认移除；GitHub 实验仓库 `shiliu-coder/tinglan-flutter` 已转为私有并归档（只读保留历史）。后续只维护 Android 原生版本。
 
 
 ## 0.9.14 小米充电盒提示音音量（配置项 115/116）
