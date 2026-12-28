@@ -659,7 +659,8 @@ public final class DevicePage extends Page {
         if (hrHistoryView != null) {
             String hist = "";
             if (!rt.isDemo() && lastN > 0 && (!enabled || activeN == 0)) {
-                hist = "上次记录：" + lastN + " 次采样 · 保存于 " + formatCheckedAt(lastAt);
+                hist = "上次记录：" + lastN + " 次采样"
+                        + (lastAt > 0 ? " · 保存于 " + formatCheckedAt(lastAt) : "");
             }
             syncText(hrHistoryView, hist);
             hrHistoryView.setVisibility(hist.isEmpty() ? View.GONE : View.VISIBLE);
