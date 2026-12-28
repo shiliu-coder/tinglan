@@ -194,6 +194,7 @@ public final class PodRuntime {
         public final byte[] touchRaw; // config id 2 triples, null if unsupported
         public final boolean ringing;
         public final XiaomiAdvanced adv;
+        public final XiaomiProtocol.CustomEq customEq; // config 55 report, null if unsupported
         public final long updatedAt;
 
         XiaomiState(String name, String version, String serial, String error, int vendor, int product,
@@ -201,7 +202,7 @@ public final class PodRuntime {
                     boolean caseCharging, int noiseMode, int noiseLevel, int eqPreset, int inEarRaw,
                     int autoAnswer, int dualConnection, int lowLatency, int adaptiveVolume,
                     int adaptiveNoise, int virtualSurround, byte[] touchRaw,
-                    boolean ringing, XiaomiAdvanced adv, long updatedAt) {
+                    boolean ringing, XiaomiAdvanced adv, XiaomiProtocol.CustomEq customEq, long updatedAt) {
             this.name = name;
             this.version = version;
             this.serial = serial;
@@ -227,6 +228,7 @@ public final class PodRuntime {
             this.touchRaw = touchRaw;
             this.ringing = ringing;
             this.adv = adv == null ? emptyAdvanced() : adv;
+            this.customEq = customEq;
             this.updatedAt = updatedAt;
         }
 
@@ -418,6 +420,7 @@ public final class PodRuntime {
     private int xFitSupport = -1, xFitLeft = -1, xFitRight = -1;
     private int xCycleLeft = -1, xCycleRight = -1;
     private int xSpatialRaw = -1, xPersonalSpatialReady = -1, xPersonalSpatialOn = -1, xSwimLength = -1;
+    private XiaomiProtocol.CustomEq xCustomEq;
     private volatile boolean xFitRunning;
     private final FitTone fitTone = new FitTone();
     private Runnable fitTimeout;
@@ -1979,6 +1982,121 @@ public final class PodRuntime {
                 v -> XiaomiProtocol.parseSwimLength(v), v -> xSwimLength = v);
     }
 
+    // ---- Xiaomi custom equalizer (config 55) -------------------------------
+
+    public void xiaomiSetCustomEqGains(int[] gains) {
+        XiaomiState snap = xiaomiSnap;
+        final XiaomiProtocol.CustomEq eq = snap == null ? null : snap.customEq;
+        if (eq == null || gains == null || gains.length != eq.bandCount) return;
+        final int[] wanted = new int[eq.bandCount];
+        for (int i = 0; i < wanted.length; i++) wanted[i] = eq.clampGain(gains[i]);
+        final byte[] payload = XiaomiProtocol.customEqWriteValue(eq, wanted);
+        if (payload == null) return;
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                xCustomEq = eq.withGains(wanted);
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiExec.execute(() -> {
+            if (!xiaomiMode || connection != Connection.CONNECTED) return;
+            String err = null;
+            try {
+                XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(XiaomiProtocol.CONFIG_CUSTOM_EQ, payload);
+                if (rsp.status() == XiaomiProtocol.STATUS_OK) {
+                    XiaomiProtocol.CustomEq actual = null;
+                    try {
+                        Map<Integer, byte[]> cfg = xiaomiClient.getConfig(XiaomiProtocol.CONFIG_CUSTOM_EQ);
+                        if (cfg.containsKey(XiaomiProtocol.CONFIG_CUSTOM_EQ)) {
+                            actual = XiaomiProtocol.parseCustomEq(cfg.get(XiaomiProtocol.CONFIG_CUSTOM_EQ));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (actual == null) {
+                        err = "设置自定义均衡失败：设备未返回有效的配置项 55 报告";
+                    } else {
+                        boolean same = actual.bandCount == wanted.length;
+                        if (same) {
+                            for (int i = 0; i < wanted.length; i++) {
+                                if (actual.gains[i] != wanted[i]) {
+                                    same = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!same) err = "自定义均衡未完全生效（已显示设备读回值）";
+                        synchronized (xiaomiLock) {
+                            xCustomEq = actual;
+                            if (err == null) xError = null;
+                            xUpdatedAt = System.currentTimeMillis();
+                            xiaomiSnap = buildXiaomiLocked();
+                        }
+                    }
+                } else {
+                    err = "设置自定义均衡失败：" + XiaomiProtocol.statusName(rsp.status());
+                }
+            } catch (Throwable t) {
+                err = "设置自定义均衡异常：" + friendlyXiaomiError(t);
+            }
+            if (err != null) setXiaomiError(err);
+            xiaomiPublish();
+        });
+    }
+
+    public void xiaomiResetCustomEq() {
+        XiaomiProtocol.CustomEq eq = xiaomiSnap == null ? null : xiaomiSnap.customEq;
+        if (eq == null) return;
+        if (demoMode) {
+            int[] zeros = new int[eq.bandCount];
+            synchronized (xiaomiLock) {
+                xCustomEq = eq.withGains(zeros);
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiExec.execute(() -> {
+            if (!xiaomiMode || connection != Connection.CONNECTED) return;
+            String err = null;
+            try {
+                XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(XiaomiProtocol.CONFIG_CUSTOM_EQ,
+                        XiaomiProtocol.customEqResetValue());
+                if (rsp.status() == XiaomiProtocol.STATUS_OK) {
+                    XiaomiProtocol.CustomEq actual = null;
+                    try {
+                        Map<Integer, byte[]> cfg = xiaomiClient.getConfig(XiaomiProtocol.CONFIG_CUSTOM_EQ);
+                        if (cfg.containsKey(XiaomiProtocol.CONFIG_CUSTOM_EQ)) {
+                            actual = XiaomiProtocol.parseCustomEq(cfg.get(XiaomiProtocol.CONFIG_CUSTOM_EQ));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (actual == null) {
+                        err = "重置自定义均衡失败：设备未返回配置项 55 报告";
+                    } else {
+                        synchronized (xiaomiLock) {
+                            xCustomEq = actual;
+                            if (err == null) xError = null;
+                            xUpdatedAt = System.currentTimeMillis();
+                            xiaomiSnap = buildXiaomiLocked();
+                        }
+                    }
+                } else {
+                    err = "重置自定义均衡失败：" + XiaomiProtocol.statusName(rsp.status());
+                }
+            } catch (Throwable t) {
+                err = "重置自定义均衡异常：" + friendlyXiaomiError(t);
+            }
+            if (err != null) setXiaomiError(err);
+            xiaomiPublish();
+        });
+    }
+
     /** Shared write + readback + rollback-to-device-value helper for Xiaomi config items. */
     private void xiaomiWriteConfigChecked(final int configId, final byte[] payload, final int expected,
                                          final String label,
@@ -2170,13 +2288,14 @@ public final class PodRuntime {
         xFitSupport = xFitLeft = xFitRight = -1;
         xCycleLeft = xCycleRight = -1;
         xSpatialRaw = xPersonalSpatialReady = xPersonalSpatialOn = xSwimLength = -1;
+        xCustomEq = null;
         xFitRunning = false;
     }
 
     // ---- Xiaomi private helpers (xiaomiExec) -------------------------------
     private static XiaomiState emptyXiaomi() {
         return new XiaomiState(null, null, null, null, -1, -1, -1, -1, -1,
-                false, false, false, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, null, false, null, 0);
+                false, false, false, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, null, false, null, null, 0);
     }
 
     private XiaomiState buildXiaomiLocked() {
@@ -2190,7 +2309,7 @@ public final class PodRuntime {
                 xNoise, xNoiseLevel, xEqPreset, xInEar,
                 xAutoAnswer, xDualConnection, xLowLatency, xAdaptiveVolume,
                 xAdaptiveNoise, xVirtualSurround, xTouchRaw == null ? null : xTouchRaw.clone(),
-                xRinging, adv, xUpdatedAt);
+                xRinging, adv, xCustomEq, xUpdatedAt);
     }
 
     private static int parseBoolConfig(byte[] v) {
@@ -2496,6 +2615,10 @@ public final class PodRuntime {
             if (config.containsKey(XiaomiProtocol.CONFIG_SWIM_LENGTH)) {
                 int v = XiaomiProtocol.parseSwimLength(config.get(XiaomiProtocol.CONFIG_SWIM_LENGTH));
                 if (v >= 0) xSwimLength = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_CUSTOM_EQ)) {
+                XiaomiProtocol.CustomEq ceq = XiaomiProtocol.parseCustomEq(config.get(XiaomiProtocol.CONFIG_CUSTOM_EQ));
+                if (ceq != null) xCustomEq = ceq;
             }
         }
         xUpdatedAt = System.currentTimeMillis();
@@ -3115,7 +3238,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "PodBridge/0.9.2 (Android)");
+            conn.setRequestProperty("User-Agent", "PodBridge/0.9.3 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -4518,6 +4641,9 @@ public final class PodRuntime {
             xPersonalSpatialReady = 1;
             xPersonalSpatialOn = 0;
             xSwimLength = 1;
+            xCustomEq = new XiaomiProtocol.CustomEq(10, 10, 0, 1, "自定义",
+                    new byte[]{0x64, 0x00, (byte) 0xF4, 0x01, (byte) 0xE8, 0x03, (byte) 0xA0, 0x0F, 0x40, 0x1F},
+                    new int[]{100, 500, 1000, 4000, 8000}, new int[]{0, 2, 1, 3, 0});
             xError = null;
             xUpdatedAt = System.currentTimeMillis();
             xiaomiSnap = buildXiaomiLocked();

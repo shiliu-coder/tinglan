@@ -83,7 +83,7 @@ public final class XiaomiProtocol {
             CONFIG_TOUCH_CONTROLS, CONFIG_AUTO_ANSWER, CONFIG_DUAL_CONNECTION, CONFIG_EQ_PRESET,
             CONFIG_NOISE_CYCLE, CONFIG_NOISE_STATE, CONFIG_IN_EAR, CONFIG_AUTO_ANSWER_DELAY,
             CONFIG_SPATIAL_AUDIO, CONFIG_VIRTUAL_SURROUND, CONFIG_AUTO_ANC, CONFIG_SERIAL,
-            CONFIG_ADAPTIVE_SOUND, CONFIG_LOW_LATENCY, CONFIG_SCENE_RENDERING, CONFIG_PROMPT_SOUNDS,
+            CONFIG_ADAPTIVE_SOUND, CONFIG_LOW_LATENCY, CONFIG_SCENE_RENDERING, CONFIG_CUSTOM_EQ, CONFIG_PROMPT_SOUNDS,
             CONFIG_PERSONALIZED_NOISE, CONFIG_FIT_RESULT, CONFIG_FIT_SUPPORT, CONFIG_ADAPTIVE_VOLUME,
             CONFIG_SWIM_LENGTH, CONFIG_PERSONAL_SPATIAL_READY, CONFIG_PERSONAL_SPATIAL_ON,
             CONFIG_AUDIBILITY_ADAPTATION, CONFIG_SMART_NOISE, CONFIG_COMMUTING_IMMERSION,
@@ -801,6 +801,112 @@ public final class XiaomiProtocol {
             case 255: return "自定义";
             default: return "未知";
         }
+    }
+
+    // ---- custom equalizer (config 55) --------------------------------------
+
+    /**
+     * Parsed config-55 report: [1, mode, maxDb (0 means 10), min, id, nameLen, name,
+     * bandCount] followed by per band: frequency (2 bytes) + gain (1 byte; 0..127
+     * positive, 128+n = -n). Frequency byte order is detected from plausibility
+     * and the raw bytes are preserved when writing back.
+     */
+    public static final class CustomEq {
+        public final int mode, maxDb, minDb, id;
+        public final String name;
+        public final int bandCount;
+        public final byte[] freqRaw;
+        public final int[] freqHz;
+        public final int[] gains;
+
+        public CustomEq(int mode, int maxDb, int minDb, int id, String name,
+                        byte[] freqRaw, int[] freqHz, int[] gains) {
+            this.mode = mode;
+            this.maxDb = maxDb;
+            this.minDb = minDb;
+            this.id = id;
+            this.name = name == null ? "" : name;
+            this.bandCount = gains == null ? 0 : gains.length;
+            this.freqRaw = freqRaw == null ? new byte[0] : freqRaw.clone();
+            this.freqHz = freqHz == null ? new int[0] : freqHz.clone();
+            this.gains = gains == null ? new int[0] : gains.clone();
+        }
+
+        public CustomEq withGains(int[] newGains) {
+            return new CustomEq(mode, maxDb, minDb, id, name, freqRaw, freqHz, newGains);
+        }
+
+        public int clampGain(int g) {
+            int lim = maxDb > 0 ? maxDb : 10;
+            return Math.max(-lim, Math.min(lim, g));
+        }
+    }
+
+    public static CustomEq parseCustomEq(byte[] data) {
+        if (data == null || data.length < 8) return null;
+        if ((data[0] & 0xFF) != 1) return null;
+        int mode = data[1] & 0xFF;
+        int maxRaw = data[2] & 0xFF;
+        int maxDb = maxRaw == 0 ? 10 : maxRaw;
+        if (maxDb > 60) return null;
+        int minDb = data[3] & 0xFF;
+        int id = data[4] & 0xFF;
+        int nameLen = data[5] & 0xFF;
+        int pos = 6;
+        if (nameLen > 64 || pos + nameLen >= data.length) return null;
+        String name = new String(data, pos, nameLen, StandardCharsets.UTF_8);
+        pos += nameLen;
+        int count = data[pos] & 0xFF;
+        pos++;
+        if (count < 1 || count > 24 || pos + count * 3 > data.length) return null;
+        byte[] freqRaw = new byte[count * 2];
+        int[] freqHz = new int[count];
+        int[] gains = new int[count];
+        for (int i = 0; i < count; i++) {
+            int lo = data[pos] & 0xFF;
+            int hi = data[pos + 1] & 0xFF;
+            int gb = data[pos + 2] & 0xFF;
+            pos += 3;
+            freqRaw[i * 2] = (byte) lo;
+            freqRaw[i * 2 + 1] = (byte) hi;
+            int le = lo | (hi << 8);
+            int be = (lo << 8) | hi;
+            freqHz[i] = (le >= 16 && le <= 24000) ? le : (be >= 16 && be <= 24000 ? be : le);
+            gains[i] = gb < 128 ? gb : -(gb - 128);
+        }
+        return new CustomEq(mode, maxDb, minDb, id, name, freqRaw, freqHz, gains);
+    }
+
+    /** Write payload: [1, 10, 1, 1, 1, 0, count] + (raw frequency 2 bytes + encoded gain) per band. */
+    public static byte[] customEqWriteValue(CustomEq eq, int[] gains) {
+        if (eq == null || gains == null || gains.length != eq.bandCount || eq.freqRaw.length < eq.bandCount * 2) {
+            return null;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(7 + eq.bandCount * 3);
+        out.write(1);   // report kind
+        out.write(10);  // custom mode
+        out.write(1);
+        out.write(1);
+        out.write(1);
+        out.write(0);
+        out.write(eq.bandCount);
+        for (int i = 0; i < eq.bandCount; i++) {
+            out.write(eq.freqRaw[i * 2] & 0xFF);
+            out.write(eq.freqRaw[i * 2 + 1] & 0xFF);
+            int g = eq.clampGain(gains[i]);
+            out.write(g >= 0 ? g : 128 + (-g));
+        }
+        return out.toByteArray();
+    }
+
+    /** Reset payload for config 55. */
+    public static byte[] customEqResetValue() {
+        return new byte[]{4, 1, 1, 1};
+    }
+
+    public static String customEqFreqLabel(int hz) {
+        if (hz >= 1000 && hz % 1000 == 0) return (hz / 1000) + " kHz";
+        return hz + " Hz";
     }
 
     public static boolean isXiaomiName(String name) {

@@ -103,6 +103,9 @@ public final class DevicePage extends Page {
     private final TextView[][] xmCycleChips = new TextView[2][3];
     private AppleSwitch xmSpatialAudioSwitch, xmHeadTrackingSwitch, xmPersonalSpatialSwitch;
     private Ui.Choices xmSpatialPrefChoice, xmSwimChoice;
+    private Ui.Slider[] xmEqBandSliders;
+    private int[] xmEqDraft;
+    private String xmEqStateSig = "";
 
     // Firmware update card (AirPods or Xiaomi, one per page build)
     private boolean fwIsXiaomi;
@@ -150,6 +153,7 @@ public final class DevicePage extends Page {
                 x.append('|').append(adv.spatialAudioRaw >= 0 ? adv.spatialAudioRaw : '-');
                 x.append('|').append(adv.personalSpatialReady).append(':').append(adv.personalSpatialOn);
                 x.append('|').append(adv.swimLength);
+                x.append('|').append(xs.customEq == null ? '-' : xs.customEq.bandCount + "x" + xs.customEq.maxDb);
             }
             return x.toString();
         }
@@ -263,6 +267,9 @@ public final class DevicePage extends Page {
         for (TextView[] row : xmCycleChips) Arrays.fill(row, null);
         xmSpatialAudioSwitch = xmHeadTrackingSwitch = xmPersonalSpatialSwitch = null;
         xmSpatialPrefChoice = xmSwimChoice = null;
+        xmEqBandSliders = null;
+        xmEqDraft = null;
+        xmEqStateSig = "";
         fwStatus = fwDetail = fwMsg = fwButton = null;
 
         addLargeTitle("设备");
@@ -823,6 +830,50 @@ public final class DevicePage extends Page {
             addCard("均衡器", ec);
         }
 
+        if (conn == PodRuntime.Connection.CONNECTED && xs.customEq != null && xs.customEq.bandCount > 0) {
+            XiaomiProtocol.CustomEq ceq = xs.customEq;
+            int lim = ceq.maxDb > 0 ? ceq.maxDb : 10;
+            LinearLayout ce = Ui.column(ctx);
+            TextView info = Ui.text(ctx, "设备报告：" + (ceq.name.isEmpty() ? "自定义" : ceq.name) + " · "
+                    + ceq.bandCount + " 段 · ±" + lim + " dB（配置项 55）", 13, ctx.getColor(R.color.sub), false);
+            info.setLineSpacing(0f, 1.2f);
+            ce.addView(info);
+            xmEqDraft = ceq.gains.clone();
+            xmEqStateSig = gainsSignature(ceq.gains);
+            xmEqBandSliders = new Ui.Slider[ceq.bandCount];
+            for (int i = 0; i < ceq.bandCount; i++) {
+                final int idx = i;
+                Ui.Slider sl = Ui.slider(ctx, XiaomiProtocol.customEqFreqLabel(ceq.freqHz[i]), -lim, lim,
+                        ceq.clampGain(ceq.gains[i]), v -> {
+                            if (binding) return;
+                            if (xmEqDraft != null && idx < xmEqDraft.length) xmEqDraft[idx] = v;
+                        });
+                ce.addView(sl.view);
+                xmEqBandSliders[i] = sl;
+            }
+            LinearLayout row = Ui.row(ctx);
+            row.setPadding(0, Ui.dp(ctx, 8), 0, 0);
+            TextView applyEq = Ui.button(ctx, "应用自定义均衡", true);
+            Ui.clickable(applyEq, () -> {
+                if (binding) return;
+                if (xmEqDraft != null) rt.xiaomiSetCustomEqGains(xmEqDraft.clone());
+            });
+            row.addView(applyEq);
+            TextView resetEq = Ui.button(ctx, "重置", false);
+            Ui.clickable(resetEq, () -> { if (!binding) rt.xiaomiResetCustomEq(); });
+            LinearLayout.LayoutParams rlp = Ui.wrap();
+            rlp.setMarginStart(Ui.dp(ctx, 8));
+            row.addView(resetEq, rlp);
+            ce.addView(row);
+            TextView hint = Ui.text(ctx, "频点与范围来自设备报告；写入时保留原始频点字节，仅按 ±" + lim
+                    + " dB 写入各段增益并读回校验。", 12, ctx.getColor(R.color.text3), false);
+            hint.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams hlp = Ui.matchWrap();
+            hlp.topMargin = Ui.dp(ctx, 6);
+            ce.addView(hint, hlp);
+            addCard("自定义均衡器", ce);
+        }
+
         if (conn == PodRuntime.Connection.CONNECTED) {
             PodRuntime.XiaomiAdvanced adv = xs.adv;
             if (adv.sceneMode >= 0) {
@@ -1118,6 +1169,18 @@ public final class DevicePage extends Page {
         }
     }
 
+    private static String gainsSignature(int[] gains) {
+        StringBuilder sb = new StringBuilder();
+        if (gains != null) for (int g : gains) sb.append(g).append(',');
+        return sb.toString();
+    }
+
+    private boolean eqBandsDragging() {
+        if (xmEqBandSliders == null) return false;
+        for (Ui.Slider s : xmEqBandSliders) if (s != null && s.isDragging()) return true;
+        return false;
+    }
+
     private static int callAnswerIndex(int code) {
         if (code == 5) return 1;
         if (code == 10) return 2;
@@ -1222,6 +1285,16 @@ public final class DevicePage extends Page {
         if (xmSpatialChoice != null) xmSpatialChoice.setSelected(adv.spatialMode);
         if (xmImmersionChoice != null) xmImmersionChoice.setSelected(adv.immersion);
         if (xmCallAnswerChoice != null) xmCallAnswerChoice.setSelected(callAnswerIndex(adv.callAnswer));
+        if (xs.customEq != null && xmEqBandSliders != null && xmEqBandSliders.length == xs.customEq.bandCount) {
+            String sig = gainsSignature(xs.customEq.gains);
+            if (!sig.equals(xmEqStateSig) && !eqBandsDragging()) {
+                xmEqStateSig = sig;
+                xmEqDraft = xs.customEq.gains.clone();
+                for (int i = 0; i < xmEqBandSliders.length; i++) {
+                    xmEqBandSliders[i].bind(xs.customEq.clampGain(xmEqDraft[i]));
+                }
+            }
+        }
         if (adv.spatialAudioRaw >= 0) {
             if (xmSpatialAudioSwitch != null) syncSwitch(xmSpatialAudioSwitch, XiaomiProtocol.spatialAudioEnabled(adv.spatialAudioRaw));
             if (xmHeadTrackingSwitch != null) syncSwitch(xmHeadTrackingSwitch, XiaomiProtocol.spatialHeadTracking(adv.spatialAudioRaw));
