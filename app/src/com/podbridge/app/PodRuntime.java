@@ -443,6 +443,21 @@ public final class PodRuntime {
         return saved != null && !saved.isEmpty();
     }
 
+    /** After in-app bonding: bring up audio profiles (best effort) then connect AACP. */
+    public void connectAfterBond(String addr, android.bluetooth.BluetoothDevice device) {
+        try {
+            HiddenApi.connectProfiles(app, device);
+        } catch (Throwable ignored) {
+        }
+        main.postDelayed(() -> {
+            try {
+                if (connection == Connection.DISCONNECTED) connect(addr);
+            } catch (Throwable t) {
+                Log.w(TAG, "connectAfterBond: " + t);
+            }
+        }, 700);
+    }
+
     /** Persists the state widgets render from (so they work without the process alive). */
     private void persistWidgetSnapshot() {
         try {
