@@ -1,0 +1,23 @@
+# build output / generated artifacts
+/core/target/
+/build/
+/dist/
+/web/core.wasm
+/tools/
+
+# local draft not part of the product (kept on disk, excluded from the repo)
+/android/
+
+node_modules/
+
+# secrets / signing material
+*.jks
+*.keystore
+*.pass
+.env
+.env.*
+
+# OS / editor
+.DS_Store
+.idea/
+*.iml
