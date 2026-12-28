@@ -126,6 +126,15 @@ public final class Ui {
         return tv;
     }
 
+    /** Re-styles an existing chip (multi-select groups, preset selection, …). */
+    public static void styleChip(TextView chip, boolean selected) {
+        if (chip == null) return;
+        Context c = chip.getContext();
+        chip.setBackgroundResource(selected ? R.drawable.ripple_chip_on : R.drawable.ripple_chip);
+        chip.setTextColor(c.getColor(selected ? R.color.onAccent : R.color.text));
+        chip.setTypeface(font(selected ? 600 : 400));
+    }
+
     public static View divider(Context c) {
         View v = new View(c);
         v.setBackgroundColor(c.getColor(R.color.line));
@@ -285,10 +294,7 @@ public final class Ui {
 
         public void setSelected(int index) {
             for (int i = 0; i < chips.length; i++) {
-                boolean selected = i == index;
-                chips[i].setBackgroundResource(selected ? R.drawable.ripple_chip_on : R.drawable.ripple_chip);
-                chips[i].setTextColor(chips[i].getContext().getColor(selected ? R.color.onAccent : R.color.text));
-                chips[i].setTypeface(font(selected ? 600 : 400));
+                styleChip(chips[i], i == index);
             }
         }
     }

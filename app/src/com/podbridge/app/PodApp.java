@@ -24,6 +24,10 @@ public final class PodApp extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        try {
+            PodRuntime.applyStoredAppearance(this);
+        } catch (Throwable ignored) {
+        }
         final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
             try {

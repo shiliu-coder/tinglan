@@ -8,6 +8,23 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.3.0 功能扩展与打磨
+
+- **外观设置**：设置页新增「外观」跟随系统 / 浅色 / 深色（`UiModeManager.setApplicationNightMode`
+  应用级夜间模式，立即生效且保留滚动位置，持久化并在进程启动时恢复）。
+- **长按循环模式自定义**：设置页新增「长按循环模式」多选芯片，写入 `LISTENING_MODE_CONFIGS (0x1A)`
+  bitmask（至少保留一个模式），设备页降噪分段控制器同步禁用未启用模式。
+- **多设备与音频源信息**：启动/刷新时请求 `ConnectedDevices (0x2D/0x2E)` 与 `AudioSource (0x0D/0x0E)`，
+  设备页新增「多设备与音频源」卡片展示已连接设备 MAC、当前音频源 MAC 与状态（空闲/通话中/播放媒体）。
+- **连接页显示系统蓝牙连接状态**：通过 `BluetoothManager.getConnectionState(A2DP/HEADSET/GATT)` 公共 API
+  检测每台已配对设备是否已在系统蓝牙连接（已连接优先排序），副标题提示“系统蓝牙已连接 /
+  未连接，请先连接”，并在键变化时刷新。
+- **EQ 预设**：均衡器新增「平直 / 低音 / 人声 / 高音」预设芯片，一键写入三频草稿并打开 EQ 开关，
+  手动拖动滑条自动切换到匹配预设或取消选中。
+- **日志对话框新增「复制」**：一键复制崩溃日志 + 数据包日志到剪贴板。
+- **灵动岛/组件/协议自查**：延续 0.2.5（安全 BR/EDR L2CAP、未知消息流切分、魔钥容错、PPE 布尔）。
+- 版本 0.3.0（versionCode 8）。
+
 ## 0.2.5 AirPods Pro 3 协议适配与自查修复
 
 - **流式解帧兼容新固件未知消息**：AirPods Pro 3（9A348 等）会发送 0x4F/0x44/0x54 等新消息，
@@ -174,15 +191,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.2.5.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.3.0.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.2.5.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.2.5-debug.apk）
+                  # 产物：dist/PodBridge-v0.3.0.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.3.0-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -286,6 +303,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.3.0** — 功能扩展：外观切换、长按循环模式自定义、多设备/音频源卡片、连接页系统蓝牙状态、EQ 预设、日志复制。
 - **0.2.5** — Pro 3 协议适配与自查修复：未知消息流切分、魔钥响应容错、PPE 布尔语义、连接页错误条/改名设备兜底。
 - **0.2.4** — AirPods Pro 3 连接修复：经典蓝牙安全 L2CAP（auth+encrypt+Apple UUID，隐藏构造器 + HiddenApiBypass）、移除 Pro 3 会断流的 CAPABILITIES_REQUEST、连接页错误条。
 - **0.2.3** — 真机启动闪退根因修复：电量历史不可变列表崩溃、前台服务 startForeground 竞态、L2CAP 流式重组、全链路异常兜底。

@@ -59,6 +59,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
 
     private PodRuntime rt;
     private int tab = 0;
+    private int lastUiMode = -1;
     private FrameLayout rootView;
     private FrameLayout pageHost;
     private Page[] pages;
@@ -181,6 +182,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         super.onConfigurationChanged(newConfig);
         if (pages == null) return;
         try {
+            lastUiMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
             applySystemBars();
             refreshChrome();
             for (Page p : pages) {
@@ -496,6 +498,14 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     private void refreshCurrent() {
         if (pages == null || tab < 0 || tab >= pages.length) return;
         try {
+            int curMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            if (lastUiMode == -1) lastUiMode = curMode;
+            if (curMode != lastUiMode) {
+                lastUiMode = curMode;
+                applySystemBars();
+                refreshChrome();
+                for (Page p : pages) p.themeChanged();
+            }
             refreshChrome();
             pages[tab].refresh();
             updateHeader(pages[tab].scrollView().getScrollY());
@@ -686,7 +696,8 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             for (Session.LogEntry e : entries) {
                 sb.append(e.outgoing ? "→ " : "← ").append(e.hex).append('\n');
             }
-            TextView tv = Ui.text(this, sb.length() == 0 ? "暂无日志" : sb.toString(), 11, getColor(R.color.sub), false);
+            final String logText = sb.toString();
+            TextView tv = Ui.text(this, logText.isEmpty() ? "暂无日志" : logText, 11, getColor(R.color.sub), false);
             tv.setTypeface(Typeface.MONOSPACE);
             tv.setTextIsSelectable(true);
             int pad = Ui.dp(this, 20);
@@ -698,6 +709,14 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                         .setTitle("日志")
                         .setView(sv)
                         .setPositiveButton("关闭", null)
+                        .setNeutralButton("复制", (d, w) -> {
+                            try {
+                                android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("PodBridge log", logText));
+                                toast("已复制");
+                            } catch (Throwable ignored) {
+                            }
+                        })
                         .create();
                 dialog.show();
                 styleDialog(dialog);
