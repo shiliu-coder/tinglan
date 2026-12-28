@@ -1,14 +1,35 @@
 #!/usr/bin/env bash
-# One-command check: Rust unit tests → wasm build → wasm e2e → jsdom UI smoke.
+# One-command check: Java protocol-core tests (desktop) + Rust reference-core tests.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-echo "▶ cargo test"
-(cd "$ROOT/core" && cargo test --offline --quiet)
-echo "▶ wasm build"
-(cd "$ROOT/core" && cargo build --release --target wasm32-unknown-unknown --offline --quiet)
-cp "$ROOT/core/target/wasm32-unknown-unknown/release/podcore.wasm" "$ROOT/web/core.wasm"
-echo "▶ wasm e2e (node)"
-node "$ROOT/test/wasm-test.mjs"
-echo "▶ UI smoke (jsdom)"
-node "$ROOT/test/ui-test.mjs"
+
+default_jdk() {
+  local d
+  for d in \
+    "$HOME/local/toolchain/jdk-17.0.21.1+2/Contents/Home" \
+    "$HOME/local/toolchain/jdk-17.0.21.1+2" \
+    "$HOME/tools/jdk17" \
+    "/usr/lib/jvm/java-17-openjdk-arm64"; do
+    if [ -x "$d/bin/javac" ]; then echo "$d"; return 0; fi
+  done
+  return 0
+}
+JDK="${JDK:-$(default_jdk)}"
+if [ -z "${JDK:-}" ] || [ ! -x "$JDK/bin/javac" ]; then
+  echo "找不到 JDK 17：设置 JDK=<jdk 根目录>" >&2; exit 1
+fi
+
+echo "▶ Java protocol core tests"
+rm -rf "$ROOT/build/core-test"
+mkdir -p "$ROOT/build/core-test"
+"$JDK/bin/javac" -encoding UTF-8 -d "$ROOT/build/core-test" \
+  "$ROOT"/app/src/com/podbridge/app/core/*.java \
+  "$ROOT"/test/java/com/podbridge/app/core/CoreTests.java
+"$JDK/bin/java" -cp "$ROOT/build/core-test" com.podbridge.app.core.CoreTests
+
+if command -v cargo >/dev/null 2>&1; then
+  echo "▶ Rust reference core tests (core/)"
+  (cd "$ROOT/core" && cargo test --offline --quiet)
+fi
+
 echo "all checks passed"

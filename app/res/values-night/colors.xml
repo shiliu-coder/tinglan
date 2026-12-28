@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#111214</color>
+    <color name="card">#1C1D20</color>
+    <color name="text">#F2F2F7</color>
+    <color name="sub">#9A9FA8</color>
+    <color name="line">#1FEBEBF5</color>
+    <color name="accent">#7BD5C9</color>
+    <color name="onAccent">#04201D</color>
+    <color name="accentSoft">#297BD5C9</color>
+    <color name="danger">#F2B8B5</color>
+    <color name="warn">#F0B45A</color>
+    <color name="warnSoft">#29F0B45A</color>
+    <color name="switchThumbOff">#6B6F76</color>
+</resources>
