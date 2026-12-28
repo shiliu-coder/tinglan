@@ -151,6 +151,12 @@ public final class HearingTestDialog {
 
         void answer(boolean heard) {
             if (presenting || test.isDone()) return;
+            // Lock the buttons immediately: the next tone is scheduled shortly after,
+            // and a double tap must not submit two answers for the same presentation.
+            presenting = true;
+            heardBtn.setEnabled(false);
+            notHeardBtn.setEnabled(false);
+            replayBtn.setEnabled(false);
             HearingTest.Step step = test.respond(heard);
             if (step.allDone) {
                 showResult();
@@ -216,11 +222,6 @@ public final class HearingTestDialog {
                 sb.append(v[i]);
             }
             return sb.toString();
-        }
-
-        @SuppressWarnings("unused")
-        View anchor() {
-            return progress;
         }
     }
 }
