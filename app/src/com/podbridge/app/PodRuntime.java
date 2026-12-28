@@ -4,6 +4,7 @@ import android.Manifest;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -66,6 +67,7 @@ public final class PodRuntime {
     public static final String KEY_AUTO_RECONNECT = "set.autoReconnect";
     public static final String KEY_LOW_BATTERY = "set.lowBattery";
     public static final String KEY_ISLAND = "set.island";
+    public static final String KEY_APPEARANCE = "set.appearance";
     public static final String KEY_WIDGET = "widget.snapshot";
 
     public enum Connection {DISCONNECTED, CONNECTING, CONNECTED}
@@ -105,11 +107,14 @@ public final class PodRuntime {
         public final String name;
         public final String address;
         public final boolean airpods;
+        /** true = connected in system Bluetooth, false = not connected, null = unknown. */
+        public final Boolean systemConnected;
 
-        DeviceEntry(String name, String address, boolean airpods) {
+        DeviceEntry(String name, String address, boolean airpods, Boolean systemConnected) {
             this.name = name;
             this.address = address;
             this.airpods = airpods;
+            this.systemConnected = systemConnected;
         }
     }
 
@@ -329,6 +334,29 @@ public final class PodRuntime {
     public boolean autoReconnect() { return prefBool(KEY_AUTO_RECONNECT, true); }
     public int lowBatteryThreshold() { return prefInt(KEY_LOW_BATTERY, 20); }
     public boolean island() { return prefBool(KEY_ISLAND, false); }
+    /** 0 = follow system, 1 = light, 2 = dark. */
+    public int appearance() { return prefInt(KEY_APPEARANCE, 0); }
+
+    public void setAppearance(int mode) {
+        int m = Math.max(0, Math.min(2, mode));
+        prefs.edit().putInt(KEY_APPEARANCE, m).apply();
+        applyStoredAppearance(app);
+        notifyChanged();
+    }
+
+    /** Applies the in-app appearance choice to UiModeManager (per-app night mode). */
+    public static void applyStoredAppearance(Context ctx) {
+        try {
+            int mode = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_APPEARANCE, 0);
+            android.app.UiModeManager um = ctx.getSystemService(android.app.UiModeManager.class);
+            if (um == null) return;
+            int night = mode == 1 ? android.app.UiModeManager.MODE_NIGHT_NO
+                    : mode == 2 ? android.app.UiModeManager.MODE_NIGHT_YES
+                    : android.app.UiModeManager.MODE_NIGHT_AUTO;
+            um.setApplicationNightMode(night);
+        } catch (Throwable ignored) {
+        }
+    }
 
     public void setAutoConnect(boolean v) { prefs.edit().putBoolean(KEY_AUTO_CONNECT, v).apply(); notifyChanged(); }
 
@@ -565,7 +593,7 @@ public final class PodRuntime {
             }), at, TimeUnit.MILLISECONDS);
         }
         final long settle = at + 250;
-        for (final int req : new int[]{Session.REQ_BATTERY, Session.REQ_EAR_DETECTION}) {
+        for (final int req : new int[]{Session.REQ_BATTERY, Session.REQ_EAR_DETECTION, Session.REQ_CONNECTED_DEVICES, Session.REQ_AUDIO_SOURCE}) {
             scheduler.schedule(() -> postSession(() -> {
                 if (session == s) doRequest(req);
             }), settle, TimeUnit.MILLISECONDS);
@@ -887,6 +915,8 @@ public final class PodRuntime {
         postSession(() -> {
             doRequest(Session.REQ_BATTERY);
             doRequest(Session.REQ_EAR_DETECTION);
+            doRequest(Session.REQ_CONNECTED_DEVICES);
+            doRequest(Session.REQ_AUDIO_SOURCE);
             doRequest(Session.REQ_NOTIFICATIONS);
             publishState();
         });
@@ -1063,10 +1093,24 @@ public final class PodRuntime {
         return n.contains("airpods") || n.contains("beats") || n.contains("powerbeats");
     }
 
+    /** Best-effort system Bluetooth connection state using public profile APIs. */
+    private Boolean systemConnected(BluetoothDevice d) {
+        try {
+            BluetoothManager bm = (BluetoothManager) app.getSystemService(Context.BLUETOOTH_SERVICE);
+            if (bm == null) return null;
+            for (int profile : new int[]{BluetoothProfile.A2DP, BluetoothProfile.HEADSET, BluetoothProfile.GATT}) {
+                if (bm.getConnectionState(d, profile) == BluetoothProfile.STATE_CONNECTED) return Boolean.TRUE;
+            }
+            return Boolean.FALSE;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     public List<DeviceEntry> bondedDevices() {
         List<DeviceEntry> out = new ArrayList<>();
         if (demoMode) {
-            out.add(new DeviceEntry("AirPods Pro（演示）", address == null ? "DEMO" : address, true));
+            out.add(new DeviceEntry("AirPods Pro（演示）", address == null ? "DEMO" : address, true, Boolean.TRUE));
             return out;
         }
         BluetoothAdapter a = adapter();
@@ -1074,17 +1118,22 @@ public final class PodRuntime {
         if (app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return out;
         try {
             List<BluetoothDevice> devices = new ArrayList<>(a.getBondedDevices());
+            final java.util.Map<String, Boolean> connStates = new java.util.HashMap<>();
+            for (BluetoothDevice d : devices) connStates.put(d.getAddress(), systemConnected(d));
             devices.sort((x, y) -> {
                 boolean px = isAirpods(x.getName());
                 boolean py = isAirpods(y.getName());
                 if (px != py) return px ? -1 : 1;
+                boolean cx = Boolean.TRUE.equals(connStates.get(x.getAddress()));
+                boolean cy = Boolean.TRUE.equals(connStates.get(y.getAddress()));
+                if (cx != cy) return cx ? -1 : 1;
                 String nx = x.getName() == null ? "" : x.getName();
                 String ny = y.getName() == null ? "" : y.getName();
                 return nx.compareToIgnoreCase(ny);
             });
             for (BluetoothDevice d : devices) {
                 String name = d.getName() == null ? d.getAddress() : d.getName();
-                out.add(new DeviceEntry(name, d.getAddress(), isAirpods(name)));
+                out.add(new DeviceEntry(name, d.getAddress(), isAirpods(name), connStates.get(d.getAddress())));
             }
         } catch (Throwable e) {
             Log.w(TAG, "bondedDevices: " + e);
@@ -1352,6 +1401,9 @@ public final class PodRuntime {
         st.capabilities.add(new Messages.Capability(1, 1));
         st.capabilities.add(new Messages.Capability(2, 1));
         st.capabilities.add(new Messages.Capability(3, Controls.LISTENING_MODE_ALL));
+        st.connectedDevices.add(new Messages.ConnectedDevice(new byte[]{(byte) 0xA4, (byte) 0x83, (byte) 0xE7, 0x11, 0x22, 0x33}, 0, 0));
+        st.audioSourceMac = new byte[]{(byte) 0xA4, (byte) 0x83, (byte) 0xE7, 0x11, 0x22, 0x33};
+        st.audioSourceStatus = 2;
         return st;
     }
 

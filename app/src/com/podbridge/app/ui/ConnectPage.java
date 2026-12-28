@@ -42,7 +42,8 @@ public final class ConnectPage extends Page {
         if (conn != PodRuntime.Connection.DISCONNECTED) k.append('|').append(rt.address() == null ? "" : rt.address());
         k.append('|');
         for (PodRuntime.DeviceEntry d : rt.bondedDevices()) {
-            k.append(d.name).append('\u0001').append(d.address).append(d.airpods ? "1" : "0").append('\u0002');
+            k.append(d.name).append('\u0001').append(d.address).append(d.airpods ? "1" : "0")
+                    .append(d.systemConnected == null ? "?" : d.systemConnected ? "1" : "0").append('\u0002');
         }
         return k.toString();
     }
@@ -94,7 +95,9 @@ public final class ConnectPage extends Page {
             for (PodRuntime.DeviceEntry d : shown) {
                 boolean connectingThis = conn == PodRuntime.Connection.CONNECTING && d.address.equals(rt.address());
                 boolean connectedThis = conn == PodRuntime.Connection.CONNECTED && d.address.equals(rt.address());
-                String sub = d.address + (d.airpods ? "" : " · 非 AirPods，可能连不上");
+                String sys = d.systemConnected == null ? ""
+                        : d.systemConnected ? "系统蓝牙已连接 · " : "系统蓝牙未连接，请先连接 · ";
+                String sub = sys + d.address + (d.airpods ? "" : " · 非 AirPods，可能连不上");
                 String title = d.name;
                 String savedName = rt.profileName(d.address);
                 if (savedName != null && !savedName.isEmpty()) title = savedName;
@@ -150,7 +153,7 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.2.5" : v;
+            return v == null ? "0.3.0" : v;
         } catch (Throwable e) {
             return "0.2.1";
         }

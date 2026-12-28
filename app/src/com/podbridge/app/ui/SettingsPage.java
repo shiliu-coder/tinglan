@@ -25,6 +25,8 @@ public final class SettingsPage extends Page {
     private Ui.Row permOverlay, permNotification, permNotify, permBattery;
     private AppleSwitch swAutoConnect, swPopup, swEarAuto, swStemKeys, swClaim, swAutoReconnect, swIsland;
     private Ui.Slider lowBatterySlider;
+    private SegmentedControl appearanceSeg;
+    private TextView[] cycleChips;
 
     private Ui.Choices singleChoice, doubleChoice, rightHoldChoice, leftHoldChoice;
     private final Map<Integer, AppleSwitch> connSwitches = new LinkedHashMap<>();
@@ -33,6 +35,7 @@ public final class SettingsPage extends Page {
     private Ui.Slider chimeSlider, toneVolSlider;
     private AppleSwitch aidEnrolledSwitch, aidEnabledSwitch;
     private AppleSwitch eqEnableSwitch;
+    private Ui.Choices eqPresetChoice;
     private Ui.Slider eqLowSlider, eqMidSlider, eqHighSlider;
     private final boolean[] eqOn = {false};
     private final int[] eqVals = {50, 50, 50};
@@ -68,6 +71,8 @@ public final class SettingsPage extends Page {
         permOverlay = permNotification = permNotify = permBattery = null;
         swAutoConnect = swPopup = swEarAuto = swStemKeys = swClaim = swAutoReconnect = swIsland = null;
         lowBatterySlider = null;
+        appearanceSeg = null;
+        cycleChips = null;
         singleChoice = doubleChoice = rightHoldChoice = leftHoldChoice = null;
         connSwitches.clear();
         crownChoice = null;
@@ -75,6 +80,7 @@ public final class SettingsPage extends Page {
         chimeSlider = toneVolSlider = null;
         aidEnrolledSwitch = aidEnabledSwitch = null;
         eqEnableSwitch = null;
+        eqPresetChoice = null;
         eqLowSlider = eqMidSlider = eqHighSlider = null;
         lastEqSig = null;
         tonePhoneSwitch = toneMediaSwitch = null;
@@ -98,6 +104,16 @@ public final class SettingsPage extends Page {
         hlp.topMargin = Ui.dp(ctx, 8);
         pc.addView(hint, hlp);
         addCard("HyperOS 4 权限引导", pc);
+
+        // appearance
+        LinearLayout ac = Ui.column(ctx);
+        String[] lookLabels = {"跟随系统", "浅色", "深色"};
+        int look = Math.max(0, Math.min(2, rt.appearance()));
+        appearanceSeg = new SegmentedControl(ctx, lookLabels, look, i -> rt.setAppearance(i));
+        LinearLayout.LayoutParams alp = Ui.matchWrap();
+        alp.topMargin = Ui.dp(ctx, 6);
+        ac.addView(appearanceSeg, alp);
+        addCard("外观", ac);
 
         // app behaviour
         LinearLayout ab = Ui.column(ctx);
@@ -170,6 +186,32 @@ public final class SettingsPage extends Page {
                 i -> rt.apply(Controls.CLICK_HOLD_MODE, currentHold(0, Controls.PressHold.ASSISTANT.value), holds[i].value));
         ec.addView(leftHoldChoice.view);
         addCard("耳机控制", ec);
+
+        // long-press cycle modes (LISTENING_MODE_CONFIGS bitmask)
+        LinearLayout cyc = Ui.column(ctx);
+        Controls.ListeningMode[] lm = Controls.ListeningMode.values();
+        cycleChips = new TextView[lm.length];
+        LinearLayout cr = Ui.row(ctx);
+        cr.setPadding(0, Ui.dp(ctx, 6), 0, Ui.dp(ctx, 4));
+        int maskInit = cycleMask(st);
+        for (int i = 0; i < lm.length; i++) {
+            final int mv = lm[i].value;
+            boolean sel = (maskInit & (1 << (mv - 1))) != 0;
+            TextView chip = Ui.chip(ctx, lm[i].label, sel);
+            Ui.clickable(chip, () -> {
+                int cur = cycleMask(rt.state());
+                int next = cur ^ (1 << (mv - 1));
+                if (next == 0) next = cur; // keep at least one mode in the cycle
+                rt.apply(Controls.LISTENING_MODE_CONFIGS, next);
+            });
+            LinearLayout.LayoutParams clp = Ui.wrap();
+            clp.setMarginEnd(Ui.dp(ctx, 7));
+            cr.addView(chip, clp);
+            cycleChips[i] = chip;
+        }
+        cyc.addView(cr);
+        cyc.addView(Ui.text(ctx, "选择长按耳机柄时可在哪些模式之间循环（至少保留一个）。", 12, ctx.getColor(R.color.sub), false));
+        addCard("长按循环模式", cyc);
 
         // connection & call toggles
         LinearLayout cc = Ui.column(ctx);
@@ -265,11 +307,35 @@ public final class SettingsPage extends Page {
         View eqRow = Ui.switchItem(ctx, "自定义均衡器", null, eqOn[0], on -> { if (!binding) eqOn[0] = on; });
         eqEnableSwitch = lastSwitch(eqRow);
         eqc.addView(eqRow);
-        eqLowSlider = Ui.slider(ctx, "低频", 0, 100, eqVals[0], v -> eqVals[0] = v);
+        eqPresetChoice = Ui.selectableChoices(ctx, "预设", new String[]{"平直", "低音", "人声", "高音"}, eqPresetIndex(eqVals), i -> {
+            int[] preset = EQ_PRESETS[i];
+            eqVals[0] = preset[0];
+            eqVals[1] = preset[1];
+            eqVals[2] = preset[2];
+            eqOn[0] = true;
+            syncSwitch(eqEnableSwitch, true);
+            if (eqLowSlider != null) eqLowSlider.bind(eqVals[0]);
+            if (eqMidSlider != null) eqMidSlider.bind(eqVals[1]);
+            if (eqHighSlider != null) eqHighSlider.bind(eqVals[2]);
+            if (eqPresetChoice != null) eqPresetChoice.setSelected(eqPresetIndex(eqVals));
+            if (eqPresetChoice != null) eqPresetChoice.setSelected(i);
+        });
+        eqc.addView(eqPresetChoice.view);
+        eqc.addView(Ui.divider(ctx));
+        eqLowSlider = Ui.slider(ctx, "低频", 0, 100, eqVals[0], v -> {
+            eqVals[0] = v;
+            if (eqPresetChoice != null) eqPresetChoice.setSelected(eqPresetIndex(eqVals));
+        });
         eqc.addView(eqLowSlider.view);
-        eqMidSlider = Ui.slider(ctx, "中频", 0, 100, eqVals[1], v -> eqVals[1] = v);
+        eqMidSlider = Ui.slider(ctx, "中频", 0, 100, eqVals[1], v -> {
+            eqVals[1] = v;
+            if (eqPresetChoice != null) eqPresetChoice.setSelected(eqPresetIndex(eqVals));
+        });
         eqc.addView(eqMidSlider.view);
-        eqHighSlider = Ui.slider(ctx, "高频", 0, 100, eqVals[2], v -> eqVals[2] = v);
+        eqHighSlider = Ui.slider(ctx, "高频", 0, 100, eqVals[2], v -> {
+            eqVals[2] = v;
+            if (eqPresetChoice != null) eqPresetChoice.setSelected(eqPresetIndex(eqVals));
+        });
         eqc.addView(eqHighSlider.view);
         LinearLayout applyRow = Ui.row(ctx);
         applyRow.setGravity(android.view.Gravity.END);
@@ -346,7 +412,7 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.2.5" : v;
+            return v == null ? "0.3.0" : v;
         } catch (Throwable e) {
             return "0.2.1";
         }
@@ -379,6 +445,7 @@ public final class SettingsPage extends Page {
         syncSwitch(swClaim, rt.claimOwnership());
         syncSwitch(swAutoReconnect, rt.autoReconnect());
         syncSwitch(swIsland, rt.island());
+        if (appearanceSeg != null) appearanceSeg.select(Math.max(0, Math.min(2, rt.appearance())));
         if (lowBatterySlider != null) lowBatterySlider.bind(rt.lowBatteryThreshold());
 
         if (conn != PodRuntime.Connection.CONNECTED) return;
@@ -400,6 +467,12 @@ public final class SettingsPage extends Page {
         if (swipeChoice != null) swipeChoice.setSelected(indexOrMinusOne(st.byteValue(Controls.VOLUME_SWIPE_INTERVAL)));
         if (dblSpeedChoice != null) dblSpeedChoice.setSelected(indexOrMinusOne(st.byteValue(Controls.DOUBLE_CLICK_INTERVAL)));
         if (holdSpeedChoice != null) holdSpeedChoice.setSelected(indexOrMinusOne(st.byteValue(Controls.CLICK_HOLD_INTERVAL)));
+        if (cycleChips != null) {
+            int mask = cycleMask(st);
+            for (int i = 0; i < cycleChips.length; i++) {
+                Ui.styleChip(cycleChips[i], (mask & (1 << i)) != 0);
+            }
+        }
         if (chimeSlider != null) chimeSlider.bind(st.byteValue(Controls.CHIME_VOLUME));
         if (toneVolSlider != null) toneVolSlider.bind(st.byteValue(Controls.IN_CASE_TONE_VOLUME));
 
@@ -430,5 +503,24 @@ public final class SettingsPage extends Page {
 
     private static int indexOrMinusOne(Integer value) {
         return value == null ? -1 : value;
+    }
+
+    private static final int[][] EQ_PRESETS = {
+            {50, 50, 50},
+            {72, 52, 40},
+            {45, 65, 55},
+            {40, 50, 72},
+    };
+
+    private static int eqPresetIndex(int[] vals) {
+        for (int i = 0; i < EQ_PRESETS.length; i++) {
+            if (EQ_PRESETS[i][0] == vals[0] && EQ_PRESETS[i][1] == vals[1] && EQ_PRESETS[i][2] == vals[2]) return i;
+        }
+        return -1;
+    }
+
+    private static int cycleMask(Session.State st) {
+        Integer v = st.byteValue(Controls.LISTENING_MODE_CONFIGS);
+        return v == null ? Controls.LISTENING_MODE_ALL : (v & 0x0F);
     }
 }

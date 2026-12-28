@@ -10,7 +10,9 @@ import android.widget.TextView;
 
 import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
+import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.Controls;
+import com.podbridge.app.core.Messages;
 import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Session;
 
@@ -95,6 +97,9 @@ public final class DevicePage extends Page {
         if (st.infoFields != null && st.infoFields.size() > 2) k.append(String.join("\u0001", st.infoFields));
         k.append('|').append(recentHistoryValues().size() >= 2 ? 'h' : '-');
         k.append('|').append(rt.isFinding() ? 'f' : '-');
+        k.append('|');
+        for (Messages.ConnectedDevice d : st.connectedDevices) k.append(Bytes.hex(d.mac)).append(',');
+        k.append('|').append(st.audioSourceMac != null ? Bytes.hex(st.audioSourceMac) : "-").append(':').append(st.audioSourceStatus);
         return k.toString();
     }
 
@@ -280,6 +285,21 @@ public final class DevicePage extends Page {
             if (any) addCard("设备信息", ic);
         }
 
+        if (conn == PodRuntime.Connection.CONNECTED && (!st.connectedDevices.isEmpty() || st.audioSourceMac != null)) {
+            LinearLayout mc = Ui.column(ctx);
+            boolean any = false;
+            for (Messages.ConnectedDevice d : st.connectedDevices) {
+                addSeparated(mc, Ui.kv(ctx, "已连接设备", Bytes.macToString(d.mac)));
+                any = true;
+            }
+            if (st.audioSourceMac != null) {
+                addSeparated(mc, Ui.kv(ctx, "当前音频源", Bytes.macToString(st.audioSourceMac)));
+                addSeparated(mc, Ui.kv(ctx, "音频状态", audioStatusLabel(st.audioSourceStatus)));
+                any = true;
+            }
+            if (any) addCard("多设备与音频源", mc);
+        }
+
         List<Float> recent = recentHistoryValues();
         if (recent.size() >= 2) {
             LinearLayout hc = Ui.column(ctx);
@@ -443,6 +463,15 @@ public final class DevicePage extends Page {
         if (batteryVal[index] != null) syncText(batteryVal[index], level >= 0 ? level + "%" : "--");
         if (batteryHint[index] != null) syncText(batteryHint[index], charging ? "充电中" : "");
         if (batteryIcons[index] != null) batteryIcons[index].set(level, charging);
+    }
+
+    private static String audioStatusLabel(int status) {
+        switch (status & 0xFF) {
+            case 0: return "空闲";
+            case 1: return "通话中";
+            case 2: return "播放媒体";
+            default: return "状态 " + (status & 0xFF);
+        }
     }
 
     private static int signalBars(int rssi, long at) {
