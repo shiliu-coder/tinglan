@@ -2,6 +2,7 @@ package com.podbridge.app.ui;
 
 import android.content.Context;
 import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -13,6 +14,8 @@ import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
 import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Session;
+
+import java.util.Map;
 
 /**
  * One tab of the UI. A page owns a ScrollView + content column that stay alive
@@ -139,8 +142,8 @@ public abstract class Page {
     // ---- shared helpers ----------------------------------------------------
     protected void addLargeTitle(String title) {
         String kicker = "设备".equals(title) ? "01 / DEVICE"
-                : "设置".equals(title) ? "02 / SETTINGS"
-                : "连接".equals(title) ? "03 / CONNECT" : "";
+                : "连接".equals(title) ? "02 / CONNECT"
+                : "设置".equals(title) ? "03 / SETTINGS" : "";
         if (!kicker.isEmpty()) {
             TextView eye = Ui.text(ctx, kicker, 10, Ui.accentColor(ctx), false);
             eye.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
@@ -173,6 +176,51 @@ public abstract class Page {
         card.addView(content, Ui.matchWrap());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(Ui.dp(ctx, 16), hasTitle ? 0 : Ui.dp(ctx, 10), Ui.dp(ctx, 16), Ui.dp(ctx, 4));
+        container.addView(card, lp);
+    }
+
+    /**
+     * A card whose body can be expanded/collapsed in place. The expansion state
+     * is remembered per page in [states] and survives rebuilds; widgets inside
+     * [content] still exist while collapsed so bind() can update them.
+     */
+    protected void addCollapsibleCard(String title, View content, String stateKey,
+                                      boolean defaultExpanded, Map<String, Boolean> states) {
+        boolean expanded = states.containsKey(stateKey)
+                ? Boolean.TRUE.equals(states.get(stateKey)) : defaultExpanded;
+        LinearLayout header = Ui.row(ctx);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 14), Ui.dp(ctx, 20), Ui.dp(ctx, 6));
+        TextView tv = Ui.text(ctx, title, 13, ctx.getColor(R.color.sub), false);
+        tv.setTypeface(Ui.font(600));
+        header.addView(tv, Ui.weight());
+        TextView toggle = Ui.text(ctx, expanded ? "收起 ▴" : "展开 ▾", 12, Ui.accentColor(ctx), true);
+        header.addView(toggle);
+        LinearLayout card = Ui.column(ctx);
+        if (rt.backgroundStyle() != 0) {
+            GradientDrawable glass = new GradientDrawable();
+            int cardColor = ctx.getColor(R.color.card);
+            glass.setColor((cardColor & 0x00FFFFFF) | 0xD9000000);
+            glass.setCornerRadius(Ui.dp(ctx, 20));
+            glass.setStroke(Math.max(1, Ui.dp(ctx, 0.5f)), ctx.getColor(R.color.glassStroke));
+            card.setBackground(glass);
+        } else {
+            card.setBackgroundResource(R.drawable.shape_card);
+        }
+        int padH = Ui.dp(ctx, 16);
+        card.setPadding(padH, Ui.dp(ctx, 6), padH, Ui.dp(ctx, 10));
+        content.setVisibility(View.VISIBLE);
+        card.addView(content, Ui.matchWrap());
+        card.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        Ui.clickable(header, () -> {
+            boolean next = card.getVisibility() != View.VISIBLE;
+            card.setVisibility(next ? View.VISIBLE : View.GONE);
+            states.put(stateKey, next);
+            toggle.setText(next ? "收起 ▴" : "展开 ▾");
+        });
+        container.addView(header);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(Ui.dp(ctx, 16), 0, Ui.dp(ctx, 16), Ui.dp(ctx, 4));
         container.addView(card, lp);
     }
 

@@ -371,12 +371,13 @@ public final class ConnectPage extends Page {
 
         addLargeTitle("连接");
 
+        // 1) compact connection status / permission card
         LinearLayout pc = Ui.column(ctx);
         permRow = Ui.itemRow(ctx, "蓝牙权限", ok ? "已授权" : "需要蓝牙连接、扫描（与定位）权限",
                 ok ? "重新授权" : "授权", !ok, host::requestCorePermissions);
         pc.addView(permRow.view);
         if (!bt) {
-            addSeparated(pc, Ui.item(ctx, "蓝牙", "未开启", "去开启", true, true, () -> host.openPage("bluetooth", 0)));
+            addSeparated(pc, Ui.item(ctx, "蓝牙", "未开启，连接与扫描前请先打开系统蓝牙", "去开启", true, true, () -> host.openPage("bluetooth", 0)));
         }
         if (conn == PodRuntime.Connection.CONNECTING) {
             addSeparated(pc, Ui.item(ctx, "正在连接…", rt.address(), "取消", false, true, () -> rt.disconnect()));
@@ -389,81 +390,78 @@ public final class ConnectPage extends Page {
         LinearLayout.LayoutParams elp = Ui.matchWrap();
         elp.setMargins(0, Ui.dp(ctx, 2), 0, Ui.dp(ctx, 2));
         pc.addView(errorView, elp);
+        if (ok && bt && conn == PodRuntime.Connection.DISCONNECTED && initialErr.isEmpty()) {
+            TextView ready = Ui.text(ctx, "蓝牙已就绪。选择下方已配对耳机连接，或扫描配对新的耳机。", 13, ctx.getColor(R.color.sub), false);
+            ready.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams rlp0 = Ui.matchWrap();
+            rlp0.topMargin = Ui.dp(ctx, 6);
+            pc.addView(ready, rlp0);
+        }
+        addCard("连接状态", pc);
 
+        // 2) bonded headphones
         List<PodRuntime.DeviceEntry> all = bt ? rt.bondedDevices() : new ArrayList<>();
         List<PodRuntime.DeviceEntry> primary = new ArrayList<>();
         for (PodRuntime.DeviceEntry d : all) if (d.airpods || d.xiaomi || d.thirdParty) primary.add(d);
-        // If nothing is named AirPods/Beats/Redmi/Xiaomi/POCO/OPPO/HUAWEI/vivo, fall back to
-        // showing every bonded device so the accessory is not hidden.
+        // If nothing matches a known brand (for example the buds were renamed), show every bonded device.
         boolean fallbackAll = !primary.isEmpty() ? showAllDevices : !all.isEmpty();
         List<PodRuntime.DeviceEntry> shown = fallbackAll ? all : primary;
-        if (!bt) {
-            addSeparated(pc, Ui.text(ctx, "蓝牙未开启，请先打开系统蓝牙。", 13, ctx.getColor(R.color.sub), false));
-        } else if (shown.isEmpty()) {
-            addSeparated(pc, Ui.text(ctx, "未发现已配对的耳机（AirPods / Beats / 小米 / OPPO / 一加 / realme / 华为 / 荣耀 / vivo / iQOO）。可直接用下方“添加新耳机”在应用内扫描配对；也可在系统蓝牙里配对。", 13, ctx.getColor(R.color.sub), false));
-        } else {
-            if (primary.isEmpty()) {
-                addSeparated(pc, Ui.text(ctx, "没有名称匹配的已配对设备（可能被改过名），下面列出全部已配对设备供尝试。", 13, ctx.getColor(R.color.sub), false));
-            }
-            for (PodRuntime.DeviceEntry d : shown) {
-                boolean connectingThis = conn == PodRuntime.Connection.CONNECTING && d.address.equals(rt.address());
-                boolean connectedThis = conn == PodRuntime.Connection.CONNECTED && d.address.equals(rt.address());
-                String sys = d.systemConnected == null ? ""
-                        : d.systemConnected ? "系统蓝牙已连接 · " : "系统蓝牙未连接，请先连接 · ";
-                String kindHint;
-                if (d.airpods) kindHint = "";
-                else if (d.xiaomi) kindHint = " · 小米/Redmi（RCSP 控制）";
-                else if (d.thirdParty) kindHint = " · " + Brands.shortLabel(d.brand) + "（标准 BLE 电量/设备信息）";
-                else kindHint = " · 非已知品牌，可能连不上";
-                String sub = sys + d.address + kindHint;
-                String title = d.name;
-                String savedName = rt.profileName(d.address);
-                if (savedName != null && !savedName.isEmpty()) title = savedName;
-                View item;
-                if (connectingThis) {
-                    item = Ui.item(ctx, title, sub, "取消", false, true, () -> rt.disconnect());
-                } else if (connectedThis) {
-                    item = Ui.item(ctx, title, sub, "断开", false, true, () -> rt.disconnect());
-                } else {
-                    item = Ui.item(ctx, title, sub, "连接", true, conn != PodRuntime.Connection.CONNECTING && bt,
-                            () -> rt.connect(d.address));
+        if (bt) {
+            LinearLayout pd = Ui.column(ctx);
+            if (shown.isEmpty()) {
+                pd.addView(Ui.text(ctx, "未发现已配对的耳机（AirPods / Beats / 小米 / OPPO / 一加 / realme / 华为 / 荣耀 / vivo / iQOO）。请使用下方“添加新耳机”在应用内扫描配对，或先在系统蓝牙里配对。", 13, ctx.getColor(R.color.sub), false));
+            } else {
+                if (primary.isEmpty()) {
+                    pd.addView(Ui.text(ctx, "没有名称匹配的耳机（可能被改过名），下面列出全部已配对设备供尝试。", 13, ctx.getColor(R.color.sub), false));
                 }
-                addSeparated(pc, item);
+                for (PodRuntime.DeviceEntry d : shown) {
+                    boolean connectingThis = conn == PodRuntime.Connection.CONNECTING && d.address.equals(rt.address());
+                    boolean connectedThis = conn == PodRuntime.Connection.CONNECTED && d.address.equals(rt.address());
+                    String sys = d.systemConnected == null ? ""
+                            : d.systemConnected ? "系统蓝牙已连接 · " : "系统蓝牙未连接，请先连接 · ";
+                    String kindHint;
+                    if (d.airpods) kindHint = "";
+                    else if (d.xiaomi) kindHint = " · 小米/Redmi（RCSP 控制）";
+                    else if (d.thirdParty) kindHint = " · " + Brands.shortLabel(d.brand) + "（标准 BLE 电量/设备信息）";
+                    else kindHint = " · 非已知品牌，可能连不上";
+                    String sub = sys + d.address + kindHint;
+                    String title = d.name;
+                    String savedName = rt.profileName(d.address);
+                    if (savedName != null && !savedName.isEmpty()) title = savedName;
+                    View item;
+                    if (connectingThis) {
+                        item = Ui.item(ctx, title, sub, "取消", false, true, () -> rt.disconnect());
+                    } else if (connectedThis) {
+                        item = Ui.item(ctx, title, sub, "断开", false, true, () -> rt.disconnect());
+                    } else {
+                        item = Ui.item(ctx, title, sub, "连接", true, conn != PodRuntime.Connection.CONNECTING && bt,
+                                () -> rt.connect(d.address));
+                    }
+                    addSeparated(pd, item);
+                }
             }
+            if (!primary.isEmpty()) {
+                final int allCount = all.size();
+                final int primaryCount = primary.size();
+                String toggleLabel = showAllDevices ? "只看耳机" : "显示其他设备";
+                String toggleSub = showAllDevices ? "显示全部已配对设备（" + allCount + " 个）" : "只显示耳机（" + primaryCount + " 个）";
+                addSeparated(pd, Ui.item(ctx, null, toggleSub, toggleLabel, false, true, () -> {
+                    showAllDevices = !showAllDevices;
+                    refresh();
+                }));
+            }
+            TextView connHint = Ui.text(ctx, "提示：已配对耳机请先在系统“蓝牙”里连接（开盖或佩戴）。AirPods 走经典 L2CAP；小米/Redmi 走 RCSP；OPPO/一加/realme、华为/荣耀、vivo/iQOO 走系统音频 + 标准 BLE（0x180F 电量 / 0x180A 设备信息）。", 12, ctx.getColor(R.color.sub), false);
+            connHint.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams chlp = Ui.matchWrap();
+            chlp.topMargin = Ui.dp(ctx, 8);
+            pd.addView(connHint, chlp);
+            addCard("已配对耳机", pd);
         }
-        if (bt && !primary.isEmpty()) {
-            final int allCount = all.size();
-            final int primaryCount = primary.size();
-            String toggleLabel = showAllDevices ? "只看耳机" : "显示其他设备";
-            String toggleSub = showAllDevices ? "显示全部已配对设备（" + allCount + " 个）" : "只显示耳机（" + primaryCount + " 个）";
-            addSeparated(pc, Ui.item(ctx, null, toggleSub, toggleLabel, false, true, () -> {
-                showAllDevices = !showAllDevices;
-                refresh();
-            }));
-        }
-        TextView connHint = Ui.text(ctx, "提示：已配对的耳机请先在系统“蓝牙”里连接（开盖或佩戴）；未配对可直接用下方“添加新耳机”在应用内扫描配对。AirPods 走经典 L2CAP（Android 17 / HyperOS 4 已验证），Redmi / Xiaomi / POCO 走 RCSP 串口控制通道，OPPO / 一加 / realme / 华为 / 荣耀 / vivo / iQOO 等走系统音频 + 标准 BLE（0x180F 电量 / 0x180A 设备信息）。需授予“附近的设备”权限。", 12, ctx.getColor(R.color.sub), false);
-        connHint.setLineSpacing(0f, 1.2f);
-        LinearLayout.LayoutParams chlp = Ui.matchWrap();
-        chlp.topMargin = Ui.dp(ctx, 6);
-        pc.addView(connHint, chlp);
-        addCard("耳机与连接", pc);
 
-        // in-app pairing: discover headphones in pairing mode and bond from here
+        // 3) in-app pairing: primary scan action first, detailed per-brand guide at the bottom
         LinearLayout pc2 = Ui.column(ctx);
-        TextView guide = Ui.text(ctx, "无需先去系统蓝牙设置：让耳机进入配对模式后在此扫描并配对。\n"
-                + "• AirPods 1/2/3、AirPods Pro 1/2：开盖，长按盒背配对按钮直到白灯闪烁\n"
-                + "• AirPods 4 / 4 ANC / Pro 3 / AirPods 5：开盖，双击盒正面指示灯下方直到白灯闪烁（Pro 3 无盒背按钮）\n"
-                + "• AirPods Max：取下耳罩，长按噪声控制按钮约 5 秒直到白灯闪烁\n"
-                + "• Redmi / Xiaomi / POCO 耳机：放入充电盒开盖，按型号长按盒身配对键或双击触控区直到指示灯闪烁\n"
-                + "• OPPO / 一加 / realme、华为 / 荣耀、vivo / iQOO 耳机：放入充电盒开盖，长按盒身配对键直到指示灯闪烁（以说明书为准）\n"
-                + "• Beats：长按耳机/充电盒上的电源或配对按钮直到指示灯闪烁", 12, ctx.getColor(R.color.sub), false);
-        guide.setLineSpacing(0f, 1.25f);
-        pc2.addView(guide);
-
         LinearLayout scanRow = Ui.row(ctx);
-        LinearLayout.LayoutParams srlp = Ui.matchWrap();
-        srlp.topMargin = Ui.dp(ctx, 8);
-        pc2.addView(scanRow, srlp);
+        pc2.addView(scanRow, Ui.matchWrap());
         if (pairing) {
             String waitName = pairingName == null ? "" : "“" + pairingName + "”";
             scanRow.addView(Ui.text(ctx, "等待配对" + waitName + "…请在系统弹窗点“配对”", 13, ctx.getColor(R.color.accent), false), Ui.weight());
@@ -504,6 +502,11 @@ public final class ConnectPage extends Page {
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 6);
                 pc2.addView(hint, hlp);
+            } else if (pairingError == null || pairingError.isEmpty()) {
+                TextView hint = Ui.text(ctx, "让耳机进入配对模式后点击“扫描附近耳机”，配对时在系统弹窗点一次“配对”即可。", 12, ctx.getColor(R.color.sub), false);
+                LinearLayout.LayoutParams hlp = Ui.matchWrap();
+                hlp.topMargin = Ui.dp(ctx, 6);
+                pc2.addView(hint, hlp);
             }
         } else {
             for (FoundDevice fd : foundList) {
@@ -533,8 +536,20 @@ public final class ConnectPage extends Page {
         LinearLayout.LayoutParams phlp = Ui.matchWrap();
         phlp.topMargin = Ui.dp(ctx, 6);
         pc2.addView(pairHint, phlp);
+        TextView guide = Ui.text(ctx, "配对模式参考：\n"
+                + "• AirPods 1/2/3、Pro 1/2：开盖，长按盒背配对按钮直到白灯闪烁\n"
+                + "• AirPods 4 / 4 ANC / Pro 3 / AirPods 5：开盖，双击盒正面指示灯下方直到白灯闪烁（Pro 3 无盒背按钮）\n"
+                + "• AirPods Max：取下耳罩，长按噪声控制按钮约 5 秒直到白灯闪烁\n"
+                + "• Redmi / Xiaomi / POCO：放入充电盒开盖，按型号长按盒身配对键或双击触控区直到指示灯闪烁\n"
+                + "• OPPO / 一加 / realme、华为 / 荣耀、vivo / iQOO 耳机：放入充电盒开盖，长按盒身配对键直到指示灯闪烁（以说明书为准）\n"
+                + "• Beats：长按耳机/充电盒上的电源或配对按钮直到指示灯闪烁", 12, ctx.getColor(R.color.text3), false);
+        guide.setLineSpacing(0f, 1.25f);
+        LinearLayout.LayoutParams glp = Ui.matchWrap();
+        glp.topMargin = Ui.dp(ctx, 8);
+        pc2.addView(guide, glp);
         addCard("添加新耳机（应用内配对）", pc2);
 
+        // 4) system & protocol details at the bottom
         LinearLayout ic = Ui.column(ctx);
         addSeparated(ic, Ui.kv(ctx, "应用版本", appVersion()));
         addSeparated(ic, Ui.kv(ctx, "控制通道", "AirPods: L2CAP PSM 0x1001 · 小米: RCSP RFCOMM · OPPO/华为/vivo: 系统音频+标准 BLE GATT"));
@@ -558,9 +573,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "1.0.0" : v;
+            return v == null ? "1.0.1" : v;
         } catch (Throwable e) {
-            return "1.0.0";
+            return "1.0.1";
         }
     }
 
