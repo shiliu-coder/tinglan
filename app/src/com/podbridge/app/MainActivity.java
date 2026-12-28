@@ -51,6 +51,10 @@ public final class MainActivity extends Activity implements PodRuntime.Listener 
     private int tab = 0;
     private boolean showAllDevices = false;
     private LinearLayout content;
+    private LinearLayout rootView;
+    private LinearLayout topBar;
+    private LinearLayout navBar;
+    private View navLine;
     private TextView statusPill;
     private TextView[] navItems;
 
@@ -58,8 +62,8 @@ public final class MainActivity extends Activity implements PodRuntime.Listener 
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         rt = PodRuntime.get(this);
-        applySystemBars();
         setContentView(buildRoot());
+        applySystemBars();
         rt.addListener(this);
         if (savedInstanceState == null) rt.autoConnectIfEnabled();
         rt.onPermissionsChanged();
@@ -124,13 +128,17 @@ public final class MainActivity extends Activity implements PodRuntime.Listener 
     // ---- window & root layout ---------------------------------------------
     private void applySystemBars() {
         Window w = getWindow();
-        w.setStatusBarColor(getColor(R.color.bg));
-        w.setNavigationBarColor(getColor(R.color.bg));
-        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        WindowInsetsController c = w.getInsetsController();
-        if (c != null) {
-            int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-            c.setSystemBarsAppearance(night ? 0 : mask, mask);
+        try {
+            w.setStatusBarColor(getColor(R.color.bg));
+            w.setNavigationBarColor(getColor(R.color.bg));
+            boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+            WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                c.setSystemBarsAppearance(night ? 0 : mask, mask);
+            }
+        } catch (Exception ignored) {
+            // decor not installed yet: the next rebuild/onResume applies it
         }
     }
 
@@ -139,6 +147,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener 
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(getColor(R.color.bg));
         root.setFitsSystemWindows(true);
+        rootView = root;
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -149,6 +158,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener 
         Ui.stylePill(statusPill, getColor(R.color.sub), getColor(R.color.line), 12);
         top.addView(statusPill);
         root.addView(top);
+        topBar = top;
 
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -157,10 +167,12 @@ public final class MainActivity extends Activity implements PodRuntime.Listener 
         View line = new View(this);
         line.setBackgroundColor(getColor(R.color.line));
         root.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)));
+        navLine = line;
 
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
         nav.setBackgroundColor(getColor(R.color.bg));
+        navBar = nav;
         navItems = new TextView[3];
         String[] labels = {"设备", "设置", "连接"};
         for (int i = 0; i < 3; i++) {
@@ -182,6 +194,12 @@ public final class MainActivity extends Activity implements PodRuntime.Listener 
 
     private void rebuild() {
         if (content == null) return;
+        // Colors can change when the system switches between light and dark.
+        int bg = getColor(R.color.bg);
+        rootView.setBackgroundColor(bg);
+        topBar.setBackgroundColor(bg);
+        navBar.setBackgroundColor(bg);
+        navLine.setBackgroundColor(getColor(R.color.line));
         PodRuntime.Connection c = rt.connection();
         String label = c == PodRuntime.Connection.CONNECTED ? "已连接"
                 : c == PodRuntime.Connection.CONNECTING ? "连接中…" : "未连接";
