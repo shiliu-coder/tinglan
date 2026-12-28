@@ -15,6 +15,10 @@ import java.io.OutputStream;
  * Android 16 QPR3 / Android 17 (HyperOS 4) opened PSM 0x1001 to third-party
  * apps through the public createInsecureL2capChannel API; older releases
  * refuse it and the failure message is passed back to the UI.
+ *
+ * `BluetoothSocket.connect()` has no timeout of its own, so a watchdog closes
+ * the socket after {@link #CONNECT_TIMEOUT_MS} and the attempt fails with an
+ * explanatory message instead of hanging the UI in "connecting" forever.
  */
 final class L2capClient {
     interface Listener {
@@ -27,45 +31,71 @@ final class L2capClient {
 
     static final int PSM = 0x1001;
     private static final String TAG = "PodBridge";
+    private static final int CONNECT_TIMEOUT_MS = 8000;
 
     private final Object writeLock = new Object();
     private volatile BluetoothSocket socket;
     private volatile OutputStream output;
     private volatile boolean closed;
     private volatile boolean announced;
+    private volatile long openId = 0;
 
     void open(final BluetoothAdapter adapter, final String address, final Listener listener) {
+        closed = false;
+        announced = false;
+        final long id = ++openId;
         new Thread(() -> {
             BluetoothSocket s = null;
+            final boolean[] timedOut = {false};
             try {
                 BluetoothDevice device = adapter.getRemoteDevice(address);
                 s = device.createInsecureL2capChannel(PSM);
+                final BluetoothSocket connecting = s;
+                Thread watchdog = new Thread(() -> {
+                    try {
+                        Thread.sleep(CONNECT_TIMEOUT_MS);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    if (openId == id && !announced && !closed) {
+                        timedOut[0] = true;
+                        closeQuietly(connecting);
+                    }
+                }, "aacp-connect-watchdog");
+                watchdog.setDaemon(true);
+                watchdog.start();
                 s.connect();
+                watchdog.interrupt();
+                if (openId != id || closed) {
+                    closeQuietly(s);
+                    return;
+                }
                 socket = s;
                 output = s.getOutputStream();
-                closed = false;
                 announced = true;
                 listener.onOpen();
 
                 InputStream in = s.getInputStream();
                 byte[] buffer = new byte[1024];
-                while (!closed) {
+                while (!closed && openId == id) {
                     int n = in.read(buffer);
                     if (n <= 0) break;
                     byte[] packet = new byte[n];
                     System.arraycopy(buffer, 0, packet, 0, n);
                     listener.onPacket(packet);
                 }
-                if (!closed) {
+                if (!closed && openId == id) {
                     announced = false;
                     listener.onClosed("设备关闭了连接");
                 }
             } catch (Exception e) {
                 Log.w(TAG, "l2cap failed: " + e);
                 closeQuietly(s);
-                if (!closed) {
+                if (openId == id && !closed) {
                     announced = false;
-                    listener.onClosed(describe(e));
+                    listener.onClosed(timedOut[0]
+                            ? "连接超时（设备 8 秒无响应）：请确认它是 AirPods / Beats 且系统蓝牙已连上"
+                            : describe(e));
                 }
             }
         }, "aacp-connect").start();
@@ -86,8 +116,9 @@ final class L2capClient {
         }
     }
 
-    /** Closes the channel; the reader loop stops without a callback. */
+    /** Closes the channel; any in-flight connect attempt is cancelled silently. */
     void close() {
+        openId++;
         closed = true;
         announced = false;
         BluetoothSocket s = socket;

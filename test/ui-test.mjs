@@ -52,12 +52,16 @@ const calls = { connect: [], media: [], popup: [], notify: [], openPage: [], cal
 const mock = {
   appVersion: () => '0.1.0-test',
   platformInfo: () => JSON.stringify({
-    sdk: 37, release: '17', manufacturer: 'Xiaomi', model: '25001', hyperos: true,
+    sdk: 37, release: '17', manufacturer: 'Xiaomi', model: '25001', hyperos: true, bluetooth: true,
     overlay: true, notificationAccess: false, batteryIgnored: true,
   }),
   hasPermission: () => true,
   requestPermissions: () => { calls.permissionsRequested = true; },
-  bondedDevices: () => JSON.stringify([{ name: 'AirPods Pro', address: 'AA:BB:CC:DD:EE:FF', airpods: true }]),
+  bondedDevices: () => JSON.stringify([
+    { name: 'AirPods Pro', address: 'AA:BB:CC:DD:EE:FF', airpods: true },
+    { name: 'REDMI Buds 6 Pro', address: '00:BB:43:79:0E:F4', airpods: false },
+    { name: 'Xiaomi Watch S3 CA4A', address: 'C4:57:81:08:CA:4A', airpods: false },
+  ]),
   connect: (a) => calls.connect.push(a),
   send: (h) => sent.push(h),
   disconnect: () => { calls.disconnect++; },
@@ -114,9 +118,18 @@ await check('connect tab lists paired devices and connects', async () => {
   assert.ok(document.body.textContent.includes('AirPods Pro'));
   assert.ok(document.body.textContent.includes('L2CAP PSM 0x1001'));
   assert.ok(document.body.textContent.includes('Android 17'));
+  // Non-Apple devices are hidden by default; the toggle reveals them.
+  assert.ok(!document.body.textContent.includes('REDMI Buds'), 'non-Apple devices hidden');
+  assert.ok(document.body.textContent.includes('已授权'));
+  click('[data-act="toggleAllDevices"]');
+  assert.ok(document.body.textContent.includes('REDMI Buds'));
+  assert.ok(document.body.textContent.includes('非 AirPods'));
+  click('[data-act="toggleAllDevices"]');
+  assert.ok(!document.body.textContent.includes('REDMI Buds'));
   click('[data-act="connect"]');
   assert.deepEqual(calls.connect, ['AA:BB:CC:DD:EE:FF']);
-  assert.ok(document.body.textContent.includes('连接中'));
+  assert.ok(document.body.textContent.includes('正在连接…'));
+  assert.ok(document.querySelector('[data-act="cancelConnect"]'), 'cancel button while connecting');
 });
 
 await tick(20);
@@ -428,6 +441,15 @@ await check('foreground keep-alive, notification actions and auto-reconnect', as
   assert.equal(calls.keepAlive[calls.keepAlive.length - 1], false, 'keepAlive(false) on user disconnect');
   assert.ok(calls.disconnect >= 1);
   assert.ok(document.body.textContent.includes('未连接'));
+
+  // An initial connect failure shows the error and does NOT start a retry loop.
+  click('[data-act="tab"][data-tab="connect"]');
+  click('[data-act="connect"]');
+  window.__podNative.onClosed('连接超时（设备 8 秒无响应）');
+  click('[data-act="tab"][data-tab="device"]');
+  assert.ok(document.body.textContent.includes('连接超时'), 'failure reason shown');
+  assert.ok(!document.body.textContent.includes('自动重连（第'), 'no reconnect after initial failure');
+  assert.ok(!document.body.textContent.includes('正在重连'));
 });
 
 dom.window.close();
