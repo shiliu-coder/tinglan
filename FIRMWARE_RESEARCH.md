@@ -34,7 +34,6 @@
 - **官方入口**：按品牌尝试拉起官方 App：小米 `com.mi.earphone`；OPPO 欢律 `com.heytap.headset` / `com.oplus.melody`；华为音频连接/智慧生活 `com.huawei.smartaudio` / `com.huawei.smarthome`；vivo 耳机 `com.vivo.vivotws`；未安装时给出官方名称提示；AirPods 提供 Apple 官方支持页链接。
 - **升级后验证**：重新连接后回到设备页点击“检查固件更新”确认版本是否变化；结果与来源可见。
 - **第三方设备页**：内嵌同一升级清单与“打开官方 App”按钮；第三方版本来自标准 BLE `0x2A26`。
-- **Flutter 多端版**：提供同样的只读固件详情/升级指引/官方 App 名称与包名指引，不下载不刷写。
 
 ## 4. 未来若要做“真正刷写”的前提
 

@@ -26,7 +26,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 
 ## 2.0.0 听澜 App 整体重构：首页控制台、设置中心、首启引导与灵动主题（仅 Android）
 
-针对“页面功能模块和展示太乱、需要 App 端整体重构”的反馈，2.0.0 不再是局部改版，而是重做信息架构、导航壳子、视觉语言与核心业务流程（仅 Android，Flutter 仓保持冻结）：
+针对“页面功能模块和展示太乱、需要 App 端整体重构”的反馈，2.0.0 不再是局部改版，而是重做信息架构、导航壳子、视觉语言与核心业务流程（仅 Android）：
 
 ### 1. 全局壳子：4 Tab 与跨页导航
 
@@ -137,7 +137,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 - 新增 `core/DeviceProfiles.java`：统一 `Kind`（AIRPODS / XIAOMI_BUDS / THIRD_PARTY_BUDS / WATCH / OWN_DEVICE / OTHER）与 `Transport`、展示标签、`connectHint`、`futureNote`；`isWatchLike` 识别 watch / smart band / miband / 红米手环 / 手表 / 手环等名称，并让手表/手环优先于品牌耳机分类。
 - `PodRuntime.DeviceEntry` 增加 `kind`；`bondedDevices` 不再把 “Xiaomi Watch / HUAWEI WATCH / Mi Band” 标成耳机；连接解析（`resolveXiaomi` / `resolveThirdPartyBrand`）与 `connect()` 拒绝手表目标并提示“当前版本专注蓝牙耳机管理，设备中枢将在后续版本接入”，避免误走 AACP/RCSP/第三方 BLE 耳机协议。
 - 连接页主列表只收耳机 kind；手表/手环仅出现在“显示其他设备”中，按钮置为「预留」不可连接；系统与协议卡片注明“手表/手环等 BLE 设备已识别并隔离”。
-- 该 Profile 表即后续接入 **Vela QuickApp 手表互联**（Watch S3）与**自有硬件 GATT 协议/OTA** 的挂载点；本轮不实现手表 UI、不引入 Flutter/Rust 依赖。
+- 该 Profile 表即后续接入 **Vela QuickApp 手表互联**（Watch S3）与**自有硬件 GATT 协议/OTA** 的挂载点；本轮不实现手表 UI、不引入额外跨端依赖。
 
 ### 验证
 
@@ -265,12 +265,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
   第三方耳机 BLE 服务可用性、真机安装更新仍需在实体设备上回归验证。
 - **发布**：GitHub Release [`v1.0.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v1.0.0) 已上传 `TingLan-v1.0.0.apk`
   （326,892 bytes，SHA-256 `37d1d11cfbe9e3e318d6c8b00e1fa7c62eb52227e3429800683d2fe1e45844fa`），与 GitHub asset digest 一致。
-- **Flutter 多端工程**：独立仓库 [`shiliu-coder/tinglan-flutter`](https://github.com/shiliu-coder/tinglan-flutter)
-  （本地 `~/Desktop/tinglan_flutter`，Flutter 3.50.4 / Dart 3.14.4，包名 `com.tinglan.app`）：响应式 Apple×极客 UI、
-  纯 Dart 品牌/版本/固件/更新核心、GitHub 更新检查、脱敏诊断导出、六平台 CI（Android/iOS/Web/macOS/Windows/Linux）；
-  `flutter analyze` 无告警、7 项测试通过、Web release 构建并在 headless Chrome 实测渲染；
-  GitHub Actions [run 52326192792](https://github.com/shiliu-coder/tinglan-flutter/actions/runs/52326192792) 六平台矩阵（Analyze/Web/Android/Linux/Windows/macOS+iOS）全部 success，
-  已下载并逐一验证 6 个 artifact（Web PWA、Android APK 听澜 1.0.0 arm64/armv7/x86_64、Linux ELF x86_64、Windows PE32+、macOS 通用 App、iOS arm64 未签名 App）；详见该仓库 README。
+- **Flutter 多端实验（已停止）**：早期曾创建独立实验仓库与六平台 CI，但已明确后续只维护 Android 原生版本；多端工程不再作为交付物，后续只保留 Android 原生版本。
 
 
 ## 0.9.14 小米充电盒提示音音量（配置项 115/116）
