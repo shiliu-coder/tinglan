@@ -1,14 +1,16 @@
 # build output / generated artifacts
-/core/target/
 /build/
 /dist/
-/web/core.wasm
 /tools/
 
-# local draft not part of the product (kept on disk, excluded from the repo)
+# superseded prototypes kept on disk only (native app lives in app/)
+/shell/
+/web/
+/test/*.mjs
 /android/
-
-node_modules/
+node_modules
+# legacy Rust/WASM build output
+/core/target/
 
 # secrets / signing material
 *.jks

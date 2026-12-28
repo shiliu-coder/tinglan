@@ -1,0 +1,1037 @@
+package com.podbridge.app;
+
+import android.Manifest;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.telecom.TelecomManager;
+import android.telephony.PhoneStateListener;
+import android.telephony.TelephonyManager;
+import android.util.Log;
+import android.widget.Toast;
+
+import com.podbridge.app.core.Bytes;
+import com.podbridge.app.core.Controls;
+import com.podbridge.app.core.GestureDetector;
+import com.podbridge.app.core.Proximity;
+import com.podbridge.app.core.Session;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Application-scoped engine: owns the protocol session, the L2CAP transport,
+ * BLE scanning, auto-reconnect, head-gesture recognition, battery history and
+ * persistence. The Activity (UI) and the foreground service are thin shells
+ * over this object, so the connection survives the UI going to the background.
+ */
+public final class PodRuntime {
+    private static final String TAG = "PodBridge";
+
+    public static final String PREFS = "podbridge";
+    public static final String KEY_ADDRESS = "device.address";
+    public static final String KEY_NAME = "device.name";
+    public static final String KEY_IRK = "keys.irk";
+    public static final String KEY_ENC = "keys.enc";
+    public static final String KEY_PROFILES = "devices";
+    public static final String KEY_HISTORY = "battery.history";
+    public static final String KEY_AUTO_CONNECT = "set.autoConnect";
+    public static final String KEY_POPUP = "set.popup";
+    public static final String KEY_EAR_AUTO = "set.earAuto";
+    public static final String KEY_STEM_KEYS = "set.stemKeys";
+    public static final String KEY_CLAIM = "set.claimOwnership";
+    public static final String KEY_HEAD_GESTURES = "set.headGestures";
+    public static final String KEY_AUTO_RECONNECT = "set.autoReconnect";
+    public static final String KEY_LOW_BATTERY = "set.lowBattery";
+
+    public enum Connection {DISCONNECTED, CONNECTING, CONNECTED}
+
+    public interface Listener {
+        void onStateChanged();
+    }
+
+    public static final class Profile {
+        public final String address;
+        public final String name;
+        public final String irkHex;
+        public final String encHex;
+
+        Profile(String address, String name, String irkHex, String encHex) {
+            this.address = address;
+            this.name = name;
+            this.irkHex = irkHex;
+            this.encHex = encHex;
+        }
+    }
+
+    public static final class BatterySample {
+        public final long t;
+        public final int left, right, single, caseLevel; // -1 = not present
+
+        BatterySample(long t, int left, int right, int single, int caseLevel) {
+            this.t = t;
+            this.left = left;
+            this.right = right;
+            this.single = single;
+            this.caseLevel = caseLevel;
+        }
+    }
+
+    public static final class DeviceEntry {
+        public final String name;
+        public final String address;
+        public final boolean airpods;
+
+        DeviceEntry(String name, String address, boolean airpods) {
+            this.name = name;
+            this.address = address;
+            this.airpods = airpods;
+        }
+    }
+
+    private static PodRuntime instance;
+
+    public static synchronized PodRuntime get(Context context) {
+        if (instance == null) instance = new PodRuntime(context.getApplicationContext());
+        return instance;
+    }
+
+    public static synchronized PodRuntime peek() {
+        return instance;
+    }
+
+    private final Context app;
+    private final SharedPreferences prefs;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService sessionExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "pod-session");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "pod-timer");
+        t.setDaemon(true);
+        return t;
+    });
+    private final L2capClient client = new L2capClient();
+    private final BleScanner scanner = new BleScanner();
+    private final List<Listener> listeners = new CopyOnWriteArrayList<>();
+    private final GestureDetector gestureDetector = new GestureDetector();
+
+    private volatile Session session = new Session();
+    private volatile Connection connection = Connection.DISCONNECTED;
+    private volatile long connectGeneration = 0;
+    private volatile String error;
+    private volatile String address;
+    private volatile Session.State state = new Session.State();
+    private volatile boolean userDisconnected;
+    private int reconnectAttempt;
+    private Runnable reconnectRunnable;
+    private ScheduledFuture<?> pollFuture;
+
+    private volatile boolean finding;
+    private volatile int scanRssi;
+    private volatile long scanRssiAt;
+    private boolean lidOpen;
+    private long lastPopupAt;
+    private boolean batteryAlerted;
+
+    private volatile boolean gestureActive;
+    private volatile String gestureStatus = "";
+    private volatile int callState; // 0 idle, 1 ringing, 2 off-hook
+    private Runnable gestureTimeout;
+    private PhoneStateListener phoneListener;
+
+    private PodRuntime(Context app) {
+        this.app = app;
+        this.prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        registerCallListener();
+    }
+
+    // ---- listeners ---------------------------------------------------------
+    public void addListener(Listener l) {
+        if (l != null && !listeners.contains(l)) listeners.add(l);
+    }
+
+    public void removeListener(Listener l) {
+        listeners.remove(l);
+    }
+
+    private void notifyChanged() {
+        main.post(() -> {
+            for (Listener l : listeners) {
+                try {
+                    l.onStateChanged();
+                } catch (Exception e) {
+                    Log.w(TAG, "listener failed: " + e);
+                }
+            }
+        });
+    }
+
+    // ---- accessors used by the UI -----------------------------------------
+    public Connection connection() {
+        return connection;
+    }
+
+    public String error() {
+        return error;
+    }
+
+    public String address() {
+        return address;
+    }
+
+    public Session.State state() {
+        return state;
+    }
+
+    public boolean isFinding() {
+        return finding;
+    }
+
+    public int scanRssi() {
+        return scanRssi;
+    }
+
+    public long scanRssiAt() {
+        return scanRssiAt;
+    }
+
+    public boolean gestureActive() {
+        return gestureActive;
+    }
+
+    public String gestureStatus() {
+        return gestureStatus;
+    }
+
+    public int callState() {
+        return callState;
+    }
+
+    // ---- settings ----------------------------------------------------------
+    public boolean autoConnect() { return prefs.getBoolean(KEY_AUTO_CONNECT, true); }
+    public boolean popup() { return prefs.getBoolean(KEY_POPUP, true); }
+    public boolean earAuto() { return prefs.getBoolean(KEY_EAR_AUTO, true); }
+    public boolean stemKeys() { return prefs.getBoolean(KEY_STEM_KEYS, true); }
+    public boolean claimOwnership() { return prefs.getBoolean(KEY_CLAIM, true); }
+    public boolean headGestures() { return prefs.getBoolean(KEY_HEAD_GESTURES, true); }
+    public boolean autoReconnect() { return prefs.getBoolean(KEY_AUTO_RECONNECT, true); }
+    public int lowBatteryThreshold() { return prefs.getInt(KEY_LOW_BATTERY, 20); }
+
+    public void setAutoConnect(boolean v) { prefs.edit().putBoolean(KEY_AUTO_CONNECT, v).apply(); notifyChanged(); }
+
+    public void setPopup(boolean v) { prefs.edit().putBoolean(KEY_POPUP, v).apply(); updateScan(); notifyChanged(); }
+
+    public void setEarAuto(boolean v) { prefs.edit().putBoolean(KEY_EAR_AUTO, v).apply(); notifyChanged(); }
+
+    public void setStemKeys(boolean v) { prefs.edit().putBoolean(KEY_STEM_KEYS, v).apply(); notifyChanged(); }
+
+    public void setClaimOwnership(boolean v) {
+        prefs.edit().putBoolean(KEY_CLAIM, v).apply();
+        sessionExec.execute(() -> {
+            Session s = session;
+            if (s != null) s.claimOwnershipOnStart = v;
+        });
+        notifyChanged();
+    }
+
+    public void setHeadGestures(boolean v) {
+        prefs.edit().putBoolean(KEY_HEAD_GESTURES, v).apply();
+        if (!v) {
+            gestureActive = false;
+            gestureStatus = "";
+            removeGestureTimeout();
+            notifyChanged();
+        } else {
+            notifyChanged();
+        }
+    }
+
+    public void setAutoReconnect(boolean v) { prefs.edit().putBoolean(KEY_AUTO_RECONNECT, v).apply(); notifyChanged(); }
+
+    public void setLowBatteryThreshold(int v) {
+        prefs.edit().putInt(KEY_LOW_BATTERY, Math.max(0, Math.min(50, v))).apply();
+        batteryAlerted = false;
+        notifyChanged();
+    }
+
+    // ---- connection lifecycle ----------------------------------------------
+    private BluetoothAdapter adapter() {
+        BluetoothManager bm = (BluetoothManager) app.getSystemService(Context.BLUETOOTH_SERVICE);
+        return bm == null ? null : bm.getAdapter();
+    }
+
+    public boolean isBluetoothEnabled() {
+        BluetoothAdapter a = adapter();
+        return a != null && a.isEnabled();
+    }
+
+    public static boolean isHyperOs() {
+        String maker = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase(Locale.ROOT);
+        if (maker.equals("xiaomi") || maker.equals("redmi")) return true;
+        String inc = Build.VERSION.INCREMENTAL == null ? "" : Build.VERSION.INCREMENTAL.toLowerCase(Locale.ROOT);
+        return inc.contains("hyperos") || inc.contains("miui");
+    }
+
+    public void autoConnectIfEnabled() {
+        if (!autoConnect()) return;
+        String saved = prefs.getString(KEY_ADDRESS, null);
+        if (saved == null || saved.isEmpty()) return;
+        if (connection != Connection.DISCONNECTED) return;
+        userDisconnected = false;
+        connect(saved);
+    }
+
+    public void connect(String target) {
+        if (target == null || target.isEmpty() || connection == Connection.CONNECTING) return;
+        final BluetoothAdapter adapter = adapter();
+        if (adapter == null) {
+            error = "此设备不支持蓝牙";
+            notifyChanged();
+            return;
+        }
+        if (!adapter.isEnabled()) {
+            error = "蓝牙未开启，请先打开系统蓝牙";
+            connection = Connection.DISCONNECTED;
+            notifyChanged();
+            return;
+        }
+        if (app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            error = "缺少蓝牙连接权限";
+            connection = Connection.DISCONNECTED;
+            notifyChanged();
+            return;
+        }
+        clearReconnect();
+        userDisconnected = false;
+        error = null;
+        address = target;
+        connection = Connection.CONNECTING;
+        prefs.edit().putString(KEY_ADDRESS, target).apply();
+        PodService.ensureRunning(app);
+        updateNotification();
+        notifyChanged();
+        final long gen = ++connectGeneration;
+        sessionExec.execute(() -> {
+            teardownSession();
+            client.open(adapter, target, new L2capClient.Listener() {
+                @Override public void onOpen() {
+                    sessionExec.execute(() -> handleOpen(gen));
+                }
+
+                @Override public void onPacket(byte[] data) {
+                    sessionExec.execute(() -> {
+                        if (gen == connectGeneration) handlePacket(data);
+                    });
+                }
+
+                @Override public void onClosed(String reason) {
+                    sessionExec.execute(() -> {
+                        if (gen == connectGeneration) handleClosed(reason);
+                    });
+                }
+            });
+        });
+    }
+
+    /** User-initiated disconnect: cancels reconnects and stops the service. */
+    public void disconnect() {
+        connectGeneration++;
+        userDisconnected = true;
+        reconnectAttempt = 0;
+        clearReconnect();
+        gestureActive = false;
+        gestureStatus = "";
+        removeGestureTimeout();
+        sessionExec.execute(() -> {
+            teardownSession();
+            connection = Connection.DISCONNECTED;
+            error = null;
+            state = new Session.State();
+            updateScan();
+            PodNotify.clear(app);
+            PodService.stop(app);
+            notifyChanged();
+        });
+    }
+
+    private void handleOpen(long gen) {
+        if (gen != connectGeneration || connection != Connection.CONNECTING) {
+            // superseded or cancelled while the channel was being opened
+            if (gen == connectGeneration) client.close();
+            return;
+        }
+        Session s = new Session();
+        s.claimOwnershipOnStart = claimOwnership();
+        session = s;
+        connection = Connection.CONNECTED;
+        error = null;
+        reconnectAttempt = 0;
+        state = s.state.copy();
+        scheduleStartup(s);
+        updateScan();
+        publishState();
+    }
+
+    private void scheduleStartup(Session s) {
+        cancelPoll();
+        long at = 0;
+        for (Session.Step step : s.startupSteps()) {
+            at += step.delayMs;
+            final byte[] frame = step.frame;
+            scheduler.schedule(() -> sessionExec.execute(() -> {
+                if (session == s) sendFrame(frame);
+            }), at, TimeUnit.MILLISECONDS);
+        }
+        final long settle = at + 250;
+        for (final int req : new int[]{Session.REQ_BATTERY, Session.REQ_EAR_DETECTION, Session.REQ_CAPABILITIES}) {
+            scheduler.schedule(() -> sessionExec.execute(() -> {
+                if (session == s) doRequest(req);
+            }), settle, TimeUnit.MILLISECONDS);
+        }
+        pollFuture = scheduler.scheduleWithFixedDelay(() -> sessionExec.execute(() -> {
+            if (session == s && connection == Connection.CONNECTED) {
+                doRequest(Session.REQ_BATTERY);
+                doRequest(Session.REQ_EAR_DETECTION);
+            }
+        }), 30, 30, TimeUnit.SECONDS);
+    }
+
+    private void cancelPoll() {
+        ScheduledFuture<?> f = pollFuture;
+        pollFuture = null;
+        if (f != null) f.cancel(false);
+    }
+
+    private void teardownSession() {
+        cancelPoll();
+        client.close();
+        Session s = session;
+        session = null;
+        if (s != null) s.disconnected();
+    }
+
+    private void sendFrame(byte[] frame) {
+        if (frame != null && frame.length > 0) client.send(frame);
+    }
+
+    private void handlePacket(byte[] data) {
+        Session s = session;
+        if (s == null) return;
+        List<Session.Event> events = s.ingest(data);
+        for (Session.Event e : events) handleEvent(e);
+        publishState();
+    }
+
+    private void doRequest(int req) {
+        Session s = session;
+        if (s == null) return;
+        sendFrame(s.request(req));
+    }
+
+    private void handleEvent(Session.Event e) {
+        if (e instanceof Session.EarEvent) {
+            String action = ((Session.EarEvent) e).action;
+            if (action != null && earAuto()) {
+                if ("play".equals(action)) MediaKeys.play(app);
+                else MediaKeys.pause(app);
+            }
+        } else if (e instanceof Session.StemPressEvent) {
+            Session.StemPressEvent sp = (Session.StemPressEvent) e;
+            if (stemKeys()) {
+                switch (sp.kind) {
+                    case 5: MediaKeys.playPause(app); break;
+                    case 6: MediaKeys.next(app); break;
+                    case 7: MediaKeys.previous(app); break;
+                    case 8: cycleListeningMode(); break;
+                    default: break;
+                }
+            }
+        } else if (e instanceof Session.ConversationEvent) {
+            Boolean speaking = ((Session.ConversationEvent) e).speaking;
+            if (speaking != null) {
+                if (speaking) MediaKeys.duck(app);
+                else MediaKeys.restore(app);
+            }
+        } else if (e instanceof Session.MagicKeysEvent || e instanceof Session.InfoEvent) {
+            persistIdentity();
+        } else if (e instanceof Session.LinkEvent) {
+            if ("disconnect".equals(((Session.LinkEvent) e).kind)) handleClosed("设备已断开");
+        } else if (e instanceof Session.HeadTrackingEvent) {
+            if (gestureActive) {
+                Session.HeadTrackingEvent ht = (Session.HeadTrackingEvent) e;
+                int result = gestureDetector.feed(ht.sample.horizontal, ht.sample.vertical);
+                if (result == GestureDetector.NOD) finishGesture(true);
+                else if (result == GestureDetector.SHAKE) finishGesture(false);
+            }
+        }
+    }
+
+    private void persistIdentity() {
+        Session s = session;
+        if (s == null) return;
+        byte[] irk = s.state.irk();
+        byte[] enc = s.state.encKey();
+        String name = s.state.name();
+        SharedPreferences.Editor ed = prefs.edit();
+        if (irk != null) ed.putString(KEY_IRK, Bytes.hex(irk));
+        if (enc != null) ed.putString(KEY_ENC, Bytes.hex(enc));
+        if (!"AirPods".equals(name)) ed.putString(KEY_NAME, name);
+        ed.apply();
+        if (address != null) rememberProfile(address, name, irk == null ? null : Bytes.hex(irk), enc == null ? null : Bytes.hex(enc));
+    }
+
+    private void publishState() {
+        Session s = session;
+        if (s == null) {
+            state = new Session.State();
+        } else {
+            Session.State snap = s.state.copy();
+            state = snap;
+            if (connection == Connection.CONNECTED) {
+                recordBattery(snap);
+                checkLowBattery(snap);
+            }
+        }
+        updateNotification();
+        notifyChanged();
+    }
+
+    private void handleClosed(String reason) {
+        if (connection == Connection.DISCONNECTED && session == null) return; // already handled
+        Session s = session;
+        boolean wasConnected = connection == Connection.CONNECTED;
+        boolean wasConnecting = connection == Connection.CONNECTING;
+        boolean wasActive = wasConnected || wasConnecting;
+        cancelPoll();
+        client.close();
+        session = null;
+        if (s != null) s.disconnected();
+        connection = Connection.DISCONNECTED;
+        error = reason;
+        state = new Session.State();
+        gestureActive = false;
+        gestureStatus = "";
+        removeGestureTimeout();
+        updateScan();
+        boolean retrying = wasActive && !userDisconnected && autoReconnect() && reconnectAttempt < 5
+                && (wasConnected || reconnectAttempt > 0);
+        if (retrying) {
+            scheduleReconnect();
+        } else {
+            if (reconnectAttempt >= 5) {
+                error = (reason != null ? reason + "；" : "") + "自动重连失败，请手动重连";
+                reconnectAttempt = 0;
+            }
+            PodNotify.clear(app);
+            PodService.stop(app);
+        }
+        notifyChanged();
+    }
+
+    private void scheduleReconnect() {
+        clearReconnect();
+        long delay = Math.min(15000, 2000 + reconnectAttempt * 2000);
+        reconnectAttempt++;
+        error = "连接已断开，" + (delay / 1000) + " 秒后自动重连（第 " + reconnectAttempt + " 次）…";
+        notifyChanged();
+        reconnectRunnable = () -> {
+            reconnectRunnable = null;
+            if (connection == Connection.DISCONNECTED && !userDisconnected) connect(address);
+        };
+        main.postDelayed(reconnectRunnable, delay);
+    }
+
+    private void clearReconnect() {
+        if (reconnectRunnable != null) {
+            main.removeCallbacks(reconnectRunnable);
+            reconnectRunnable = null;
+        }
+    }
+
+    // ---- commands ----------------------------------------------------------
+    public void apply(int id, int... value) {
+        final int[] vals = value;
+        sessionExec.execute(() -> {
+            Session s = session;
+            if (s == null) return;
+            sendFrame(s.apply(id, vals));
+            publishState();
+        });
+    }
+
+    public void toggle(int id, boolean on) {
+        apply(id, on ? 1 : 2);
+    }
+
+    public void setListeningMode(int modeByte) {
+        apply(Controls.LISTENING_MODE, modeByte);
+    }
+
+    public void cycleListeningMode() {
+        sessionExec.execute(() -> {
+            Session s = session;
+            if (s == null) return;
+            int next = Controls.nextListeningMode(s.state.listeningMode(), s.state.listeningModeSet());
+            sendFrame(s.apply(Controls.LISTENING_MODE, next));
+            publishState();
+        });
+    }
+
+    public void rename(String name) {
+        sessionExec.execute(() -> {
+            Session s = session;
+            if (s == null) return;
+            sendFrame(s.rename(name));
+            publishState();
+        });
+    }
+
+    public void setEq(boolean enabled, int low, int mid, int high) {
+        sessionExec.execute(() -> {
+            Session s = session;
+            if (s == null) return;
+            sendFrame(s.setEq(enabled, low, mid, high));
+            publishState();
+        });
+    }
+
+    public void setTone(boolean phone, boolean media, float[] eq) {
+        sessionExec.execute(() -> {
+            Session s = session;
+            if (s == null) return;
+            sendFrame(s.setTone(phone, media, eq));
+            publishState();
+        });
+    }
+
+    public void request(int req) {
+        sessionExec.execute(() -> {
+            doRequest(req);
+            publishState();
+        });
+    }
+
+    public void refresh() {
+        sessionExec.execute(() -> {
+            doRequest(Session.REQ_BATTERY);
+            doRequest(Session.REQ_EAR_DETECTION);
+            doRequest(Session.REQ_CAPABILITIES);
+            doRequest(Session.REQ_NOTIFICATIONS);
+            publishState();
+        });
+    }
+
+    /** Hands the last [max] packet-log entries to [cb] on the main thread. */
+    public void packetLog(int max, java.util.function.Consumer<List<Session.LogEntry>> cb) {
+        sessionExec.execute(() -> {
+            Session s = session;
+            List<Session.LogEntry> out = s == null ? java.util.Collections.emptyList() : s.packetLog(max);
+            main.post(() -> cb.accept(out));
+        });
+    }
+
+    // ---- notification ------------------------------------------------------
+    private void updateNotification() {
+        Connection c = connection;
+        if (c == Connection.CONNECTED) {
+            Session.State st = state;
+            StringBuilder parts = new StringBuilder();
+            if (st.batterySingle != null) parts.append(st.batterySingle.level).append('%');
+            else {
+                if (st.batteryLeft != null) parts.append("L ").append(st.batteryLeft.level).append("% ");
+                if (st.batteryRight != null) parts.append("R ").append(st.batteryRight.level).append("% ");
+                if (st.batteryCase != null) parts.append("盒 ").append(st.batteryCase.level).append('%');
+            }
+            String mode = Controls.ListeningMode.fromByte(st.listeningMode()) != null
+                    ? Controls.ListeningMode.fromByte(st.listeningMode()).label : "";
+            String text = parts.toString().trim();
+            if (!mode.isEmpty()) text = (text.isEmpty() ? "" : text + " · ") + mode;
+            if (text.isEmpty()) text = "已连接";
+            PodNotify.show(app, st.name(), text);
+        } else if (c == Connection.CONNECTING) {
+            PodNotify.show(app, "PodBridge", "正在连接…");
+        } else if (error != null && error.contains("重连")) {
+            PodNotify.show(app, "PodBridge", error);
+        } else {
+            PodNotify.clear(app);
+        }
+    }
+
+    // ---- battery history & low-battery alert -------------------------------
+    public synchronized List<BatterySample> batteryHistory() {
+        List<BatterySample> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString(KEY_HISTORY, "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                out.add(new BatterySample(o.optLong("t", 0), o.optInt("l", -1), o.optInt("r", -1), o.optInt("s", -1), o.optInt("c", -1)));
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private synchronized void recordBattery(Session.State st) {
+        int l = st.batteryLeft != null ? st.batteryLeft.level : -1;
+        int r = st.batteryRight != null ? st.batteryRight.level : -1;
+        int s = st.batterySingle != null ? st.batterySingle.level : -1;
+        int c = st.batteryCase != null ? st.batteryCase.level : -1;
+        if (l < 0 && r < 0 && s < 0 && c < 0) return;
+        List<BatterySample> list = batteryHistory();
+        long now = System.currentTimeMillis();
+        BatterySample last = list.isEmpty() ? null : list.get(list.size() - 1);
+        if (last != null && last.left == l && last.right == r && last.single == s && last.caseLevel == c && now - last.t < 60000) return;
+        list.add(new BatterySample(now, l, r, s, c));
+        while (list.size() > 500 || (!list.isEmpty() && now - list.get(0).t > 7L * 24 * 3600 * 1000)) list.remove(0);
+        JSONArray arr = new JSONArray();
+        for (BatterySample b : list) {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("t", b.t);
+                if (b.left >= 0) o.put("l", b.left);
+                if (b.right >= 0) o.put("r", b.right);
+                if (b.single >= 0) o.put("s", b.single);
+                if (b.caseLevel >= 0) o.put("c", b.caseLevel);
+                arr.put(o);
+            } catch (Exception ignored) {
+            }
+        }
+        prefs.edit().putString(KEY_HISTORY, arr.toString()).apply();
+    }
+
+    private void checkLowBattery(Session.State st) {
+        int threshold = lowBatteryThreshold();
+        if (threshold <= 0) {
+            batteryAlerted = false;
+            return;
+        }
+        boolean leftLow = st.batteryLeft != null && st.batteryLeft.status != 1 && st.batteryLeft.level <= threshold;
+        boolean rightLow = st.batteryRight != null && st.batteryRight.status != 1 && st.batteryRight.level <= threshold;
+        if ((leftLow || rightLow) && !batteryAlerted) {
+            batteryAlerted = true;
+            String which = leftLow ? "左耳" : "右耳";
+            int level = leftLow ? st.batteryLeft.level : st.batteryRight.level;
+            String text = which + "电量 " + level + "%，请注意充电";
+            PodNotify.alert(app, st.name(), text);
+        } else if (!leftLow && !rightLow && batteryAlerted) {
+            boolean recovered = true;
+            if (st.batteryLeft != null && st.batteryLeft.status != 1 && st.batteryLeft.level <= threshold + 5) recovered = false;
+            if (st.batteryRight != null && st.batteryRight.status != 1 && st.batteryRight.level <= threshold + 5) recovered = false;
+            if (recovered) batteryAlerted = false;
+        }
+    }
+
+    // ---- multi-pair profiles ----------------------------------------------
+    public synchronized List<Profile> profiles() {
+        List<Profile> out = new ArrayList<>();
+        try {
+            JSONObject root = new JSONObject(prefs.getString(KEY_PROFILES, "{}"));
+            Iterator<String> it = root.keys();
+            while (it.hasNext()) {
+                String addr = it.next();
+                JSONObject o = root.optJSONObject(addr);
+                if (o == null) continue;
+                out.add(new Profile(addr, o.optString("name", null), o.optString("irk", null), o.optString("enc", null)));
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private synchronized void rememberProfile(String addr, String name, String irkHex, String encHex) {
+        if (addr == null) return;
+        try {
+            JSONObject root = new JSONObject(prefs.getString(KEY_PROFILES, "{}"));
+            JSONObject o = root.optJSONObject(addr);
+            if (o == null) o = new JSONObject();
+            if (name != null && !name.isEmpty()) o.put("name", name);
+            if (irkHex != null) o.put("irk", irkHex);
+            if (encHex != null) o.put("enc", encHex);
+            root.put(addr, o);
+            prefs.edit().putString(KEY_PROFILES, root.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    public String profileName(String addr) {
+        for (Profile p : profiles()) {
+            if (addr != null && addr.equalsIgnoreCase(p.address) && p.name != null && !p.name.isEmpty()) return p.name;
+        }
+        return null;
+    }
+
+    // ---- paired devices list ----------------------------------------------
+    public static boolean isAirpods(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(Locale.ROOT);
+        return n.contains("airpods") || n.contains("beats") || n.contains("powerbeats");
+    }
+
+    public List<DeviceEntry> bondedDevices() {
+        List<DeviceEntry> out = new ArrayList<>();
+        BluetoothAdapter a = adapter();
+        if (a == null || !a.isEnabled()) return out;
+        if (app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return out;
+        try {
+            List<BluetoothDevice> devices = new ArrayList<>(a.getBondedDevices());
+            devices.sort((x, y) -> {
+                boolean px = isAirpods(x.getName());
+                boolean py = isAirpods(y.getName());
+                if (px != py) return px ? -1 : 1;
+                String nx = x.getName() == null ? "" : x.getName();
+                String ny = y.getName() == null ? "" : y.getName();
+                return nx.compareToIgnoreCase(ny);
+            });
+            for (BluetoothDevice d : devices) {
+                String name = d.getName() == null ? d.getAddress() : d.getName();
+                out.add(new DeviceEntry(name, d.getAddress(), isAirpods(name)));
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "bondedDevices: " + e);
+        }
+        return out;
+    }
+
+    // ---- BLE scanning: popup, find-earbuds, RSSI ---------------------------
+    private void updateScan() {
+        if (Looper.myLooper() == Looper.getMainLooper()) updateScanOnMain();
+        else main.post(this::updateScanOnMain);
+    }
+
+    private void updateScanOnMain() {
+        boolean want = (connection == Connection.CONNECTED && popup()) || finding;
+        if (!want) {
+            scanner.stop();
+            return;
+        }
+        BluetoothAdapter a = adapter();
+        boolean can = a != null && a.isEnabled()
+                && app.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
+        if (!can) {
+            scanner.stop();
+            return;
+        }
+        scanner.start(a, (data, addr, rssi) -> main.post(() -> onAdvert(data, addr, rssi)));
+    }
+
+    public void setFinding(boolean on) {
+        finding = on;
+        if (on) {
+            scanRssi = 0;
+            scanRssiAt = 0;
+        }
+        updateScan();
+        notifyChanged();
+    }
+
+    private void onAdvert(byte[] data, String addr, int rssi) {
+        if (finding) {
+            scanRssi = rssi;
+            scanRssiAt = System.currentTimeMillis();
+            notifyChanged();
+        }
+        if (!popup() && !finding) return;
+        String[] parts = addr == null ? new String[0] : addr.split(":");
+        if (parts.length != 6) return;
+        byte[] rpa = new byte[6];
+        try {
+            for (int i = 0; i < 6; i++) rpa[i] = (byte) Integer.parseInt(parts[i], 16);
+        } catch (Exception e) {
+            return;
+        }
+        List<Profile> candidates = new ArrayList<>();
+        candidates.add(new Profile(null, prefs.getString(KEY_NAME, null), prefs.getString(KEY_IRK, null), prefs.getString(KEY_ENC, null)));
+        candidates.addAll(profiles());
+        for (Profile p : candidates) {
+            byte[] irk = Bytes.parseHex(p.irkHex);
+            if (irk == null || irk.length != 16) continue;
+            byte[] enc = Bytes.parseHex(p.encHex);
+            Proximity.Result r = Proximity.analyze(data, enc, irk, rpa);
+            if (!r.ok || r.verified == null || !r.verified) continue;
+            Proximity.Ad ad = r.ad;
+            if (ad == null || !ad.paired) return;
+            long now = System.currentTimeMillis();
+            boolean open = ad.lidOpen;
+            if (open && !lidOpen && now - lastPopupAt > 4000) {
+                lastPopupAt = now;
+                String name = p.name;
+                if (name == null) name = prefs.getString(KEY_NAME, null);
+                if (name == null && ad.model() != null) name = ad.model().name;
+                launchPopup(name == null ? "AirPods" : name, ad);
+            }
+            lidOpen = open;
+            return;
+        }
+    }
+
+    private void launchPopup(String name, Proximity.Ad ad) {
+        if (!popup()) return;
+        String subtitle = ad.model() != null ? ad.model().name : "";
+        Intent i = new Intent(app, PopupActivity.class);
+        i.putExtra("name", name);
+        i.putExtra("subtitle", subtitle);
+        i.putExtra("left", ad.left != null ? ad.left.level : -1);
+        i.putExtra("leftCharging", ad.left != null && ad.left.charging);
+        i.putExtra("right", ad.right != null ? ad.right.level : -1);
+        i.putExtra("rightCharging", ad.right != null && ad.right.charging);
+        i.putExtra("case", ad.caseLevel != null ? ad.caseLevel.level : -1);
+        i.putExtra("caseCharging", ad.caseLevel != null && ad.caseLevel.charging);
+        i.putExtra("precise", ad.precise);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        try {
+            app.startActivity(i);
+        } catch (Exception e) {
+            Log.w(TAG, "popup failed: " + e);
+        }
+    }
+
+    // ---- call state & head gestures ---------------------------------------
+    @SuppressWarnings("deprecation")
+    private void registerCallListener() {
+        if (phoneListener != null) return;
+        if (app.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return;
+        TelephonyManager tm = (TelephonyManager) app.getSystemService(Context.TELEPHONY_SERVICE);
+        if (tm == null) return;
+        try {
+            phoneListener = new PhoneStateListener() {
+                @Override
+                public void onCallStateChanged(int state, String phoneNumber) {
+                    final int mapped = state == TelephonyManager.CALL_STATE_RINGING ? 1
+                            : state == TelephonyManager.CALL_STATE_OFFHOOK ? 2 : 0;
+                    main.post(() -> handleCallState(mapped));
+                }
+            };
+            tm.listen(phoneListener, PhoneStateListener.LISTEN_CALL_STATE);
+        } catch (Exception e) {
+            Log.w(TAG, "call listener: " + e);
+            phoneListener = null;
+        }
+    }
+
+    /** Removes the listener (used when the runtime is torn down in tests/exit). */
+    @SuppressWarnings("deprecation")
+    private void unregisterCallListener() {
+        PhoneStateListener l = phoneListener;
+        phoneListener = null;
+        if (l == null) return;
+        try {
+            TelephonyManager tm = (TelephonyManager) app.getSystemService(Context.TELEPHONY_SERVICE);
+            if (tm != null) tm.listen(l, PhoneStateListener.LISTEN_NONE);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Called by the Activity after permissions are granted or on resume. */
+    public void onPermissionsChanged() {
+        registerCallListener();
+        updateScan();
+        notifyChanged();
+    }
+
+    private void handleCallState(int st) {
+        callState = st;
+        if (st == 1) {
+            if (headGestures() && connection == Connection.CONNECTED) startGestureSession();
+        } else if (gestureActive) {
+            gestureActive = false;
+            gestureStatus = "";
+            removeGestureTimeout();
+            sessionExec.execute(() -> doRequest(Session.REQ_HEAD_TRACKING_STOP));
+        }
+        notifyChanged();
+    }
+
+    private void startGestureSession() {
+        if (gestureActive || connection != Connection.CONNECTED) return;
+        gestureActive = true;
+        gestureStatus = "检测中：点头接听 / 摇头挂断";
+        gestureDetector.reset();
+        sessionExec.execute(() -> doRequest(Session.REQ_HEAD_TRACKING_START));
+        removeGestureTimeout();
+        gestureTimeout = () -> {
+            gestureTimeout = null;
+            if (!gestureActive) return;
+            gestureActive = false;
+            gestureStatus = "未检测到手势";
+            sessionExec.execute(() -> doRequest(Session.REQ_HEAD_TRACKING_STOP));
+            notifyChanged();
+            main.postDelayed(() -> {
+                if (!gestureActive) {
+                    gestureStatus = "";
+                    notifyChanged();
+                }
+            }, 2500);
+        };
+        main.postDelayed(gestureTimeout, 12000);
+        notifyChanged();
+    }
+
+    private void removeGestureTimeout() {
+        if (gestureTimeout != null) {
+            main.removeCallbacks(gestureTimeout);
+            gestureTimeout = null;
+        }
+    }
+
+    private void finishGesture(boolean accept) {
+        gestureActive = false;
+        removeGestureTimeout();
+        sessionExec.execute(() -> doRequest(Session.REQ_HEAD_TRACKING_STOP));
+        boolean ok = callAction(accept ? "answer" : "decline");
+        gestureStatus = accept
+                ? (ok ? "已通过点头接听来电" : "点头手势已识别（缺少通话权限）")
+                : (ok ? "已通过摇头挂断来电" : "摇头手势已识别（缺少通话权限）");
+        final String status = gestureStatus;
+        main.post(() -> {
+            try {
+                Toast.makeText(app, status, Toast.LENGTH_SHORT).show();
+            } catch (Exception ignored) {
+            }
+        });
+        notifyChanged();
+        main.postDelayed(() -> {
+            if (!gestureActive) {
+                gestureStatus = "";
+                notifyChanged();
+            }
+        }, 3000);
+    }
+
+    private boolean callAction(String action) {
+        try {
+            if (app.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) return false;
+            TelecomManager tm = (TelecomManager) app.getSystemService(Context.TELECOM_SERVICE);
+            if (tm == null) return false;
+            if ("answer".equals(action)) {
+                tm.acceptRingingCall();
+                return true;
+            }
+            if ("decline".equals(action) && Build.VERSION.SDK_INT >= 28) return tm.endCall();
+        } catch (Exception e) {
+            Log.w(TAG, "callAction: " + e);
+        }
+        return false;
+    }
+}

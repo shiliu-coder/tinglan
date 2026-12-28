@@ -1,0 +1,773 @@
+package com.podbridge.app.core;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+
+/** Desktop test suite for the pure-Java protocol core (no Android classes needed). */
+public final class CoreTests {
+    static int passed = 0;
+
+    interface Check {
+        void run() throws Exception;
+    }
+
+    static void check(String name, Check c) {
+        try {
+            c.run();
+            passed++;
+            System.out.println("ok " + passed + " - " + name);
+        } catch (Throwable t) {
+            System.out.println("FAIL " + name + ": " + t);
+            t.printStackTrace(System.out);
+            System.exit(1);
+        }
+    }
+
+    static void eq(Object actual, Object expected, String what) {
+        if (!Objects.equals(actual, expected)) {
+            throw new AssertionError(what + ": expected <" + expected + "> got <" + actual + ">");
+        }
+    }
+
+    static void ok(boolean cond, String what) {
+        if (!cond) throw new AssertionError(what);
+    }
+
+    static byte[] hex(String s) {
+        byte[] b = Bytes.parseHex(s);
+        if (b == null) throw new IllegalArgumentException("bad hex: " + s);
+        return b;
+    }
+
+    static void eqHex(byte[] actual, String expectedHex, String what) {
+        eq(Bytes.hex(actual), expectedHex.replace(" ", "").toUpperCase(), what);
+    }
+
+    static String frameHex(byte[] frame) {
+        return Bytes.hex(frame);
+    }
+
+    public static void main(String[] args) throws Exception {
+        testBytes();
+        testControls();
+        testModels();
+        testMessages();
+        testFrames();
+        testProximity();
+        testSession();
+        testGestures();
+        System.out.println("\n" + passed + " passed");
+    }
+
+    // ---- Bytes -------------------------------------------------------------
+    static void testBytes() {
+        check("hex round trip and mac helpers", () -> {
+            eq(Bytes.hex(Bytes.parseHex("04 00:04-00")), "04000400", "hex");
+            eq(Bytes.parseHex("0"), null, "odd hex rejected");
+            eq(Bytes.parseHex("zz"), null, "non-hex rejected");
+            byte[] mac = {1, 2, 3, 4, 5, 6};
+            eq(Bytes.macToString(mac), "01:02:03:04:05:06", "mac to string");
+            eq(Bytes.macToString(Bytes.macFromString("01:02:03:04:05:06")), "01:02:03:04:05:06", "mac from string");
+            eq(Bytes.macToString(Bytes.macFromLsb(new byte[]{6, 5, 4, 3, 2, 1})), "01:02:03:04:05:06", "mac lsb");
+            Bytes.Reader r = new Bytes.Reader(hex("01 0200 0300 04030201 0807060504030201"));
+            eq(r.u8(), 1, "u8");
+            eq(r.u16le(), 2, "u16le");
+            eq((int) r.i16le(), 3, "i16le");
+            eq(r.u32le(), 0x01020304L, "u32le");
+            eq(r.u64le(), 0x0102030405060708L, "u64le");
+            eq(r.remaining(), 0, "consumed");
+        });
+    }
+
+    // ---- Controls ----------------------------------------------------------
+    static void testControls() {
+        check("control command encoding and trimming", () -> {
+            Controls.Command c = new Controls.Command(0x0D, 2);
+            eqHex(c.encode(), "0D02000000", "encode");
+            eq(Bytes.hex(c.value()), "02", "value trims zeros");
+            eq(Bytes.hex(new Controls.Command(6, new byte[]{0, 0, 0, 0}).value()), "00", "all-zero keeps one byte");
+            eq(Bytes.hex(new Controls.Command(6, new byte[]{0, 0, 3, 0}).value()), "000003", "keeps interior zeros");
+            eq(Controls.name(0x0D), "listeningMode", "name");
+            eq(Controls.name(0x7F), null, "unknown name");
+        });
+        check("toggle convention", () -> {
+            eq(Controls.toggleValue(true), (byte) 1, "on=1");
+            eq(Controls.toggleValue(false), (byte) 2, "off=2");
+            eq(Controls.parseToggle(new byte[]{1}), Boolean.TRUE, "parse on");
+            eq(Controls.parseToggle(new byte[]{2}), Boolean.FALSE, "parse off");
+            eq(Controls.parseToggle(new byte[]{0}), null, "unknown");
+            eq(Controls.parseToggle(null), null, "null");
+        });
+        check("listening mode cycle skips disabled modes", () -> {
+            eq(Controls.nextListeningMode(1, 0x0F), 2, "off→anc");
+            eq(Controls.nextListeningMode(2, 0x0F), 3, "anc→transparency");
+            eq(Controls.nextListeningMode(3, 0x0F), 4, "transparency→adaptive");
+            eq(Controls.nextListeningMode(4, 0x0F), 1, "adaptive→off");
+            eq(Controls.nextListeningMode(1, 0x0A), 2, "mask without off: off→anc");
+            eq(Controls.nextListeningMode(2, 0x0A), 4, "mask {anc,adaptive}: anc→adaptive");
+            eq(Controls.nextListeningMode(4, 0x0A), 2, "mask {anc,adaptive}: adaptive→anc");
+            eq(Controls.nextListeningMode(1, 0x02), 2, "single enabled mode stays");
+        });
+        check("enum vocabularies", () -> {
+            eq(Controls.ListeningMode.fromByte(3), Controls.ListeningMode.TRANSPARENCY, "mode byte");
+            eq(Controls.ListeningMode.fromKey("adaptive").value, 4, "mode key");
+            eq(Controls.ListeningMode.fromByte(9), null, "invalid mode");
+            eq(Controls.ButtonAction.fromByte(0x7F), Controls.ButtonAction.OFF, "button off");
+            eq(Controls.ButtonAction.fromKey("playPause").value, 2, "button key");
+            eq(Controls.PressHold.fromByte(5), Controls.PressHold.ASSISTANT, "hold byte");
+            eq(Controls.MicMode.fromByte(2), Controls.MicMode.ALWAYS_LEFT, "mic byte");
+            eq(Controls.PressSpeed.fromKey("slowest").value, 2, "press speed");
+            eq(Controls.SwipeSpeed.fromKey("longest").value, 2, "swipe speed");
+            eq(Controls.CrownDirection.fromByte(1).key, "frontToBack", "crown direction");
+        });
+    }
+
+    // ---- Models ------------------------------------------------------------
+    static void testModels() {
+        check("model database", () -> {
+            Models.Model pro = Models.byModelNumber("A3048");
+            ok(pro != null, "A3048 known");
+            eq(pro.kind, "airpodspro2usbc", "pro2 usb-c");
+            ok(pro.has(Models.CAP_HEARING_AID) && pro.has(Models.CAP_HEAD_GESTURES), "pro caps");
+            ok(!pro.has(Models.CAP_HEART_RATE), "pro2 has no heart rate");
+            eq(Models.byModelNumber(" a3048 ").kind, "airpodspro2usbc", "case-insensitive trim");
+            ok(Models.byModelNumber("A1523").capabilities.length == 0, "airpods 1 has no caps");
+            eq(Models.byBleModelId(0x1420).kind, "airpodspro2", "ble id");
+            eq(Models.byBleModelId(0x0000), null, "unknown ble id");
+            eq(Models.ALL.length, 13, "model count");
+            ok(Models.byModelNumber("A3063").has(Models.CAP_HEART_RATE), "pro3 heart rate");
+        });
+    }
+
+    // ---- Messages ----------------------------------------------------------
+    static void testMessages() throws Exception {
+        check("battery packet round trip", () -> {
+            byte[] body = hex("040003020164020104016301010801110201");
+            Messages.BatteryInfoMsg m = (Messages.BatteryInfoMsg) Messages.decodeBody(body);
+            eq(m.entries.size(), 3, "entries");
+            eq(m.entries.get(0).component, 2, "right component");
+            eq(m.entries.get(0).level, 100, "right level");
+            eq(m.entries.get(0).status, 2, "right status");
+            eq(m.entries.get(1).component, 4, "left component");
+            eq(m.entries.get(1).level, 99, "left level");
+            eq(m.entries.get(2).component, 8, "case component");
+            eq(m.entries.get(2).level, 17, "case level");
+            eqHex(m.encode(), "040003020164020104016301010801110201", "re-encode");
+        });
+        check("ear detection and control decode", () -> {
+            Messages.EarDetectionMsg ear = (Messages.EarDetectionMsg) Messages.decodeBody(hex("06000100"));
+            eq(ear.primary, 1, "primary");
+            eq(ear.secondary, 0, "secondary");
+            eqHex(ear.encode(), "06000100", "ear encode");
+            Messages.ControlMsg ctl = (Messages.ControlMsg) Messages.decodeBody(hex("09000D03000000"));
+            eq(ctl.command.id, 0x0D, "control id");
+            eq(ctl.command.first(), 3, "control first");
+            eqHex(ctl.encode(), "09000D03000000", "control encode");
+        });
+        check("conversation awareness", () -> {
+            Messages.ConversationAwarenessMsg m = (Messages.ConversationAwarenessMsg) Messages.decodeBody(hex("4B0002000101"));
+            eq(m.subtype, 1, "subtype");
+            eq(m.level, 1, "level");
+            eqHex(m.encode(), "4B0002000101", "encode with level");
+            Messages.ConversationAwarenessMsg n = (Messages.ConversationAwarenessMsg) Messages.decodeBody(hex("4B00010001"));
+            eq(n.level, null, "no level");
+            eqHex(n.encode(), "4B00010001", "encode without level");
+        });
+        check("notification filter, feature flags, rename", () -> {
+            eqHex(Messages.notificationFilter(0xFFFFFFFFL).encode(), "0F00FFFFFFFF", "filter");
+            eqHex(Messages.featureFlags(Messages.DEFAULT_FEATURE_FLAGS).encode(), "4D00D700000000000000", "flags");
+            eqHex(Messages.rename("abc").encode(), "1A00010300616263", "rename encode");
+            Messages.RenameMsg r = (Messages.RenameMsg) Messages.decodeBody(hex("1A00010300616263"));
+            eq(r.name, "abc", "rename decode");
+        });
+        check("information decode and encode", () -> {
+            List<String> fields = Arrays.asList("AirPods Pro", "A3048", "Apple Inc.", "TESTSERIAL01", "1.2.3.4", "1.2.3.4", "1.0.0");
+            Messages.InformationMsg out = (Messages.InformationMsg) Messages.decodeBody(new Messages.InformationMsg(fields).encode());
+            eq(out.fields, fields, "roundtrip");
+            eq(out.name(), "AirPods Pro", "name");
+            eq(out.modelNumber(), "A3048", "model");
+            eq(out.manufacturer(), "Apple Inc.", "manufacturer");
+            eq(out.serialNumber(), "TESTSERIAL01", "serial");
+            eq(out.firmwareVersion(), "1.2.3.4", "firmware");
+            eq(out.leftSerialNumber(), "", "missing left serial");
+            // Decoding skips the 5-byte header and tolerates empty separators at both ends.
+            byte[] body = new byte[7 + 3];
+            body[0] = 0x1D;
+            body[3] = 3; // length
+            body[5] = 4; // version 4
+            body[7] = 0;         // leading empty separator
+            body[8] = 'B';
+            body[9] = 0;
+            Messages.InformationMsg one = (Messages.InformationMsg) Messages.decodeBody(body);
+            eq(one.fields, Arrays.asList("B"), "single field");
+        });
+        check("magic keys, capabilities, connected devices", () -> {
+            Messages.MagicKeysMsg keys = (Messages.MagicKeysMsg) Messages.decodeBody(hex("31000201000200AABB04000200CCDD"));
+            eq(keys.keys.size(), 2, "key count");
+            eq(Bytes.hex(Messages.findKeyBytes(keys.keys, Messages.MAGIC_KEY_IRK)), "AABB", "irk");
+            eq(Bytes.hex(Messages.findKeyBytes(keys.keys, Messages.MAGIC_KEY_ENC_KEY)), "CCDD", "enc key");
+            eqHex(keys.encode(), "31000201000200AABB04000200CCDD", "keys encode");
+
+            List<Messages.Capability> caps = Arrays.asList(new Messages.Capability(0x07, 5), new Messages.Capability(0x03, 0x04030201L), new Messages.Capability(0x18, 1));
+            Messages.CapabilitiesMsg cm = new Messages.CapabilitiesMsg(caps);
+            Messages.CapabilitiesMsg back = (Messages.CapabilitiesMsg) Messages.decodeBody(cm.encode());
+            eq(back.capabilities.size(), 3, "cap count");
+            eq(back.capabilities.get(0).value, 5L, "cap 7");
+            eq(back.capabilities.get(1).value, 0x04030201L, "cap 3 u32");
+            eq(back.capabilities.get(2).value, 1L, "cap 0x18");
+
+            byte[] cd = hex("2E0001000206050403020111220C0B0A0908073344");
+            Messages.ConnectedDevicesMsg dev = (Messages.ConnectedDevicesMsg) Messages.decodeBody(cd);
+            eq(dev.devices.size(), 2, "device count");
+            eq(Bytes.macToString(dev.devices.get(0).mac), "01:02:03:04:05:06", "first mac");
+            eq(Bytes.macToString(dev.devices.get(1).mac), "07:08:09:0A:0B:0C", "second mac");
+            eq(dev.devices.get(1).info2, 0x44, "info2");
+            eqHex(dev.encode(), "2E0000000206050403020111220C0B0A0908073344", "connected encode");
+        });
+        check("audio source, stem press, smart routing", () -> {
+            Messages.AudioSourceMsg a = (Messages.AudioSourceMsg) Messages.decodeBody(hex("0E0006050403020102"));
+            eq(Bytes.macToString(a.mac), "01:02:03:04:05:06", "audio mac");
+            eq(a.status, 2, "audio status");
+            eqHex(a.encode(), "0E0006050403020102", "audio encode");
+            Messages.StemPressMsg s = (Messages.StemPressMsg) Messages.decodeBody(hex("19000602"));
+            eq(s.kind, 6, "stem kind");
+            eq(s.bud, 2, "stem bud");
+            eqHex(s.encode(), "19000602", "stem encode");
+
+            byte[] body = new byte[2 + 6 + 2 + 1 + 19];
+            byte[] head = hex("1100060504030201140001");
+            System.arraycopy(head, 0, body, 0, head.length);
+            byte[] text = "SetOwnershipToFalse".getBytes(StandardCharsets.UTF_8);
+            System.arraycopy(text, 0, body, head.length, text.length);
+            Messages.SmartRoutingMsg r = (Messages.SmartRoutingMsg) Messages.decodeBody(body);
+            eq(Bytes.macToString(r.mac), "01:02:03:04:05:06", "routing mac");
+            ok(r.text.contains("SetOwnershipToFalse"), "routing text");
+        });
+        check("eq, tone and head tracking", () -> {
+            Messages.EqMsg eq = (Messages.EqMsg) Messages.decodeBody(hex("630005000101324650"));
+            eq(eq.state, 1, "eq state");
+            eq(eq.low, 50, "eq low");
+            eq(eq.mid, 70, "eq mid");
+            eq(eq.high, 80, "eq high");
+            eqHex(eq.encode(), "630005000101324650", "eq encode");
+
+            float[] gains = {0f, 0.5f, 1f, 1.5f, 2f, 2.5f, 3f,3.5f};
+            byte[] pme = new Messages.PmeConfigMsg(true, false, gains).encode();
+            eq(pme.length, 136, "pme body length (2 type + 134 payload)");
+            eqHex(Arrays.copyOfRange(pme, 0, 12), "530084000202010000000000", "pme prefix");
+            Messages.PmeConfigMsg back = (Messages.PmeConfigMsg) Messages.decodeBody(pme);
+            ok(back.phoneEnabled && !back.mediaEnabled, "pme switches");
+            eq(back.eq[1], 0.5f, "pme gain");
+
+            eqHex(Messages.headTrackingStart().encode(), "170000001000100008A102420B080E10021A0501409C0000", "ht start");
+            eqHex(Messages.headTrackingStop().encode(), "1700000010001100087E1002420B084E10021A050100000000", "ht stop");
+            byte[] body = new byte[2 + 49];
+            body[0] = 0x17;
+            byte[] payload = new byte[49];
+            payload[37] = (byte) (19000 & 0xFF);
+            payload[38] = (byte) ((19000 >> 8) & 0xFF);
+            payload[39] = (byte) 0x06; // -250 = 0xFF06
+            payload[40] = (byte) (0xFF);
+            payload[41] = 7;
+            payload[45] = (byte) 0xFD; // -3
+            payload[46] = (byte) 0xFF;
+            payload[47] = (byte) (300 & 0xFF);
+            payload[48] = (byte) (300 >> 8);
+            System.arraycopy(payload, 0, body, 2, 49);
+            Messages.HeadTrackingMsg ht = (Messages.HeadTrackingMsg) Messages.decodeBody(body);
+            ok(ht.sample != null, "sample decoded");
+            eq(ht.sample.orientation[0], 19000, "o1");
+            eq(ht.sample.orientation[1], -250, "o2");
+            eq(ht.sample.orientation[2], 7, "o3");
+            eq(ht.sample.horizontal, -3, "horizontal");
+            eq(ht.sample.vertical, 300, "vertical");
+        });
+        check("unknown message preserved and payload lengths", () -> {
+            Messages.UnknownMsg u = (Messages.UnknownMsg) Messages.decodeBody(hex("7A00DEADBEEF"));
+            eq(u.messageType, 0x7A, "type");
+            eqHex(u.body, "DEADBEEF", "body");
+            eq(Messages.payloadLength(0x0009, new byte[]{0x0D, 2, 0, 0, 0}), 5, "control len");
+            eq(Messages.payloadLength(0x0004, new byte[]{3}), 16, "battery len");
+            eq(Messages.payloadLength(0x0004, new byte[0]), -1, "battery empty");
+            eq(Messages.payloadLength(0x001D, new byte[]{0}), -1, "info indeterminate");
+            eq(Messages.payloadLength(0x0031, hex("0101000200AABB")), 7, "magic keys len");
+            eq(Messages.payloadLength(0x0031, hex("0101000200AA")), -1, "truncated magic keys");
+            eq(Messages.payloadLength(0x0011, new byte[]{0, 0, 0, 0, 0, 0, 4, 0}), 12, "routing len");
+            eq(Messages.payloadLength(0x0002, new byte[]{2, 0x03, 1, 2, 3, 4, 0x18, 1}), 8, "capabilities len");
+            eq(Messages.typeName(0x0004), "batteryInfo", "type name");
+            eq(Messages.typeName(0x9999), "unknown", "type name unknown");
+        });
+    }
+
+    // ---- Frames ------------------------------------------------------------
+    static void testFrames() throws Exception {
+        check("handshake and connect response", () -> {
+            byte[] hs = Frames.handshake().encode();
+            eqHex(hs, "00000400010002000000000000000000", "handshake bytes");
+            Frames.Frame f = Frames.decode(hs);
+            eq(f.kind, Frames.KIND_CONNECT, "kind");
+            eq(f.major, 1, "major");
+            eq(f.minor, 2, "minor");
+            Frames.Frame cr = Frames.Frame.connectResponse(0, 1, 2, 0xFF);
+            eq(cr.encode().length, 18, "connect response length");
+            Frames.Frame back = Frames.decode(cr.encode());
+            eq(back.status, 0, "status");
+            eq(back.features, 0xFFL, "features");
+            Frames.Frame dis = Frames.Frame.disconnect(3);
+            eq(dis.encode().length, 6, "disconnect length");
+            eq(Frames.decode(dis.encode()).status, 3, "disconnect status");
+        });
+        check("documented battery and control frames", () -> {
+            Frames.Frame f = Frames.decode(hex("0400040004000302016402010401630101010801110201"));
+            ok(f.message instanceof Messages.BatteryInfoMsg, "battery message");
+            eq(((Messages.BatteryInfoMsg) f.message).entries.size(), 3, "entries");
+            Frames.Frame c = Frames.decode(hex("0400040009000D02000000"));
+            ok(c.message instanceof Messages.ControlMsg, "control message");
+            eq(((Messages.ControlMsg) c.message).command.first(), 2, "value");
+            Frames.Frame e = Frames.decode(hex("0400040006000100"));
+            ok(e.message instanceof Messages.EarDetectionMsg, "ear message");
+        });
+        check("concatenated frames split and trailing bytes recorded", () -> {
+            byte[] stream = hex("040004000400010801550201" + "0400040009000D03000000" + "0400040006000000");
+            Frames.Batch b = Frames.decodeAll(stream);
+            eq(b.frames.size(), 3, "frame count");
+            eq(b.used, stream.length, "all consumed");
+            ok(b.frames.get(0).message instanceof Messages.BatteryInfoMsg, "first");
+            ok(b.frames.get(1).message instanceof Messages.ControlMsg, "second");
+            ok(b.frames.get(2).message instanceof Messages.EarDetectionMsg, "third");
+            byte[] partial = hex("0400040006000000" + "040004000900");
+            Frames.Batch p = Frames.decodeAll(partial);
+            eq(p.frames.size(), 1, "partial gives one");
+            eq(p.used, 8, "partial used");
+            Frames.Batch unk = Frames.decodeAll(hex("040004007A00DEADBEEF"));
+            eq(unk.frames.size(), 1, "unknown message parsed");
+            ok(unk.frames.get(0).message instanceof Messages.UnknownMsg, "unknown");
+            Frames.Batch uf = Frames.decodeAll(hex("0900040001"));
+            eq(uf.frames.size(), 1, "unknown frame parsed");
+            eq(uf.frames.get(0).kind, 9, "unknown frame kind");
+        });
+        check("truncated frames rejected", () -> {
+            for (String bad : new String[]{"0000040001", "04000400040002", "040004", ""}) {
+                boolean threw = false;
+                try {
+                    Frames.decode(hex(bad));
+                } catch (Bytes.DecodeException e) {
+                    threw = true;
+                }
+                ok(threw, "should reject " + bad);
+            }
+        });
+    }
+
+    // ---- Proximity ---------------------------------------------------------
+    static byte[] encryptAes(byte[] key, byte[] block) throws Exception {
+        javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/ECB/NoPadding");
+        c.init(javax.crypto.Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(key, "AES"));
+        return c.doFinal(block);
+    }
+
+    static byte[] makeAd(int modelId, int status, int pods, int flagsCase, int lid, byte[] key, byte[] plain) throws Exception {
+        byte[] data = new byte[27];
+        data[0] = 0x07;
+        data[1] = 0x19;
+        data[2] = 1;
+        data[3] = (byte) (modelId >> 8);
+        data[4] = (byte) modelId;
+        data[5] = (byte) status;
+        data[6] = (byte) pods;
+        data[7] = (byte) flagsCase;
+        data[8] = (byte) lid;
+        data[9] = 0x00;
+        data[10] = 0x05;
+        byte[] enc = encryptAes(key, plain);
+        System.arraycopy(enc, 0, data, 11, 16);
+        return data;
+    }
+
+    static void testProximity() throws Exception {
+        check("proximity decryption and address verification", () -> {
+            byte[] key = new byte[16];
+            Arrays.fill(key, (byte) 0x42);
+            byte[] plain = new byte[16];
+            plain[1] = (byte) (0x80 | 78);
+            plain[2] = 64;
+            plain[3] = (byte) (0x80 | 41);
+            byte[] adBytes = makeAd(0x2420, 0x20, 0x9A, 0x7A, 0x0F, key, plain);
+            Proximity.Ad ad = Proximity.parse(adBytes, key);
+            ok(ad.precise, "precise");
+            ok(ad.paired, "paired");
+            ok(!ad.lidOpen, "lid closed");
+            eq(ad.modelId, 0x2420, "model id");
+            eq(ad.model().kind, "airpodspro2usbc", "model lookup");
+            eq(ad.left.level, 78, "left level");
+            ok(ad.left.charging, "left charging");
+            eq(ad.right.level, 64, "right level");
+            eq(ad.caseLevel.level, 41, "case level");
+            ok(!ad.rightInEar && !ad.leftInEar, "in-ear flags");
+
+            // Flipped primary (bit 5 clear): left/right bytes and nibbles swap.
+            byte[] flat = new byte[16];
+            flat[1] = 55;
+            flat[2] = 66;
+            flat[3] = 100;
+            byte[] ad2 = makeAd(0x1420, 0x02, 0x00, 0x00, 0x07, key, flat);
+            Proximity.Ad f = Proximity.parse(ad2, key);
+            eq(f.left.level, 66, "flipped left");
+            eq(f.right.level, 55, "flipped right");
+            eq(f.caseLevel.level, 100, "flipped case");
+            ok(f.leftInEar && !f.rightInEar, "flipped in-ear");
+            ok(f.lidOpen, "lid open (0x07)");
+
+            // Unknown case placeholders.
+            for (int raw : new int[]{0xFF, 0x80 | 127}) {
+                byte[] p = new byte[16];
+                p[3] = (byte) raw;
+                Proximity.Ad c = Proximity.parse(makeAd(0x0E20, 0x00, 0x00, 0x00, 0x00, key, p), key);
+                eq(c.caseLevel, null, "case placeholder " + raw);
+            }
+        });
+        check("proximity coarse levels without key", () -> {
+            byte[] key = new byte[16];
+            Arrays.fill(key, (byte) 9);
+            byte[] adBytes = makeAd(0x1320, 0x28, 0x9C, 0x4A, 0x00, key, new byte[16]);
+            Proximity.Ad ad = Proximity.parse(adBytes, null);
+            ok(!ad.precise, "coarse");
+            ok(ad.lidOpen, "lid open");
+            eq(ad.left.level, 100, "left nibble C → 100");
+            ok(!ad.left.charging, "left not charging");
+            eq(ad.right.level, 90, "right nibble 9 → 90");
+            eq(ad.caseLevel.level, 100, "case nibble A → 100");
+            ok(ad.caseLevel.charging, "case charging");
+            ok(ad.leftInEar && !ad.rightInEar, "in-ear");
+            byte[] unknown = makeAd(0x0F20, 0x00, 0xFF, 0xFF, 0x00, key, new byte[16]);
+            Proximity.Ad none = Proximity.parse(Arrays.copyOf(unknown, 21), null);
+            eq(none.left, null, "unknown left");
+            eq(none.right, null, "unknown right");
+            eq(none.caseLevel, null, "unknown case");
+        });
+        check("proximity rejects bad input", () -> {
+            boolean threw = false;
+            try {
+                Proximity.parse(new byte[]{7, 0x19, 1, 0, 0}, null);
+            } catch (Bytes.DecodeException e) {
+                threw = e.getMessage().contains("too short");
+            }
+            ok(threw, "short rejected");
+            threw = false;
+            try {
+                byte[] wrong = new byte[27];
+                wrong[0] = 0x10;
+                Proximity.parse(wrong, null);
+            } catch (Bytes.DecodeException e) {
+                threw = "not a proximity message".equals(e.getMessage());
+            }
+            ok(threw, "wrong type rejected");
+            threw = false;
+            try {
+                byte[] probe = new byte[27];
+                probe[0] = 0x07;
+                probe[1] = 0x19;
+                Proximity.parse(probe, new byte[10]);
+            } catch (Bytes.DecodeException e) {
+                threw = e.getMessage().contains("16, 24 or 32");
+            }
+            ok(threw, "bad key rejected");
+        });
+        check("rpa address verification", () -> {
+            byte[] irk = {(byte) 0x7B, 0x01, 0x52, 0x33, 0x11, 0x44, (byte) 0x9C, (byte) 0xD8, (byte) 0xA3, 0x5F, 0x21, 0x6E, 0x0B, 0x77, 0x2A, (byte) 0x90};
+            byte[] prandLe = {0x35, 0x12, 0x7A};
+            byte[] hashLe = Proximity.ah(irk, prandLe);
+            byte[] addr = {prandLe[2], prandLe[1], prandLe[0], hashLe[2], hashLe[1], hashLe[0]};
+            ok(Proximity.verifyAddress(addr, irk), "resolves");
+            ok(!Proximity.verifyAddress(addr, new byte[16]), "other irk fails");
+            byte[] tampered = addr.clone();
+            tampered[5] ^= 0x01;
+            ok(!Proximity.verifyAddress(tampered, irk), "tampered fails");
+        });
+        check("proximity analysis document", () -> {
+            byte[] key = new byte[16];
+            Arrays.fill(key, (byte) 0x11);
+            byte[] irk = new byte[16];
+            for (int i = 0; i < 16; i++) irk[i] = (byte) i;
+            byte[] plain = new byte[16];
+            plain[1] = (byte) (0x80 | 78);
+            byte[] adv = makeAd(0x2420, 0x20, 0x00, 0x00, 0x07, key, plain);
+            byte[] prandLe = {0x35, 0x12, 0x7A};
+            byte[] hashLe = Proximity.ah(irk, prandLe);
+            byte[] rpa = {prandLe[2], prandLe[1], prandLe[0], hashLe[2], hashLe[1], hashLe[0]};
+
+            Proximity.Result none = Proximity.analyze(adv, key, null, null);
+            ok(none.ok, "ok without address");
+            eq(none.verified, null, "unverified");
+            ok(!none.ad.precise, "key not trusted without address");
+
+            Proximity.Result good = Proximity.analyze(adv, key, irk, rpa);
+            ok(good.ok && Boolean.TRUE.equals(good.verified), "verified");
+            ok(good.ad.precise, "precise with verified key");
+            eq(good.ad.left.level, 78, "level");
+
+            byte[] foreign = {0x10, 0x11, 0x12, 0x13, 0x14, 0x15};
+            Proximity.Result bad = Proximity.analyze(adv, key, irk, foreign);
+            ok(bad.ok && Boolean.FALSE.equals(bad.verified), "foreign address");
+            ok(!bad.ad.precise, "foreign → coarse only");
+
+            Proximity.Result err = Proximity.analyze(null, null, null, null);
+            ok(!err.ok && "advertisement is null".equals(err.error), "null ad");
+        });
+    }
+
+    // ---- Session -----------------------------------------------------------
+    static void testSession() throws Exception {
+        check("startup sequence frames and timing", () -> {
+            Session s = new Session();
+            List<Session.Step> steps = s.startupSteps();
+            eq(steps.size(), 13, "step count");
+            eq(steps.get(0).delayMs, 0L, "first delay");
+            eqHex(steps.get(0).frame, "00000400010002000000000000000000", "handshake");
+            eqHex(steps.get(1).frame, "040004004D00D700000000000000", "flags");
+            eqHex(steps.get(2).frame, "040004000F00FFFFFFFF", "notifications");
+            eqHex(steps.get(3).frame, "0400040030000500", "magic keys");
+            eqHex(steps.get(7).frame, "04000400290000FFFFFFFFFFFFFF", "ssl");
+            eqHex(steps.get(9).frame, "0400040009000601000000", "ownership");
+            eq(steps.get(10).delayMs, 3000L, "settle delay");
+            s.claimOwnershipOnStart = false;
+            List<Session.Step> fewer = s.startupSteps();
+            eq(fewer.size(), 12, "no ownership step");
+            boolean hasOwnership = false;
+            for (Session.Step st : fewer) if (Bytes.hex(st.frame).contains("09000601")) hasOwnership = true;
+            ok(!hasOwnership, "no ownership frame");
+        });
+        check("battery event and state", () -> {
+            Session s = new Session();
+            List<Session.Event> ev = s.ingest(hex("040004000400010401550201"));
+            eq(ev.size(), 1, "one event");
+            ok(ev.get(0) instanceof Session.BatteryEvent, "battery event");
+            eq(s.state.batteryLeft.level, 85, "left level");
+            eq(s.state.batteryLeft.status, 2, "left discharging");
+            eq(s.state.headlineBattery(), 85, "headline");
+            eq(s.state.earSummary(), "unknown", "ear unknown");
+            eq(s.state.name(), "AirPods", "default name");
+        });
+        check("ear detection transitions and media policy", () -> {
+            Session s = new Session();
+            Session.EarEvent e1 = (Session.EarEvent) s.ingest(hex("0400040006000000")).get(0);
+            eq(e1.summary, "bothIn", "first summary");
+            eq(e1.previous, null, "first previous");
+            eq(e1.action, null, "first action");
+            Session.EarEvent e2 = (Session.EarEvent) s.ingest(hex("0400040006000100")).get(0);
+            eq(e2.summary, "oneIn", "one in");
+            eq(e2.previous, "bothIn", "previous both");
+            eq(e2.action, null, "one bud out keeps playing");
+            Session.EarEvent e3 = (Session.EarEvent) s.ingest(hex("0400040006000101")).get(0);
+            eq(e3.summary, "noneIn", "none in");
+            eq(e3.action, "pause", "pause when all out");
+            Session.EarEvent e4 = (Session.EarEvent) s.ingest(hex("0400040006000200")).get(0);
+            eq(e4.summary, "oneIn", "one back");
+            eq(e4.action, "play", "play when back");
+            eq(Session.mediaAction("oneIn", "bothIn"), null, "one→both no action");
+        });
+        check("control events update state", () -> {
+            Session s = new Session();
+            List<Session.Event> ev = s.ingest(hex("0400040009000D03000000"));
+            eq(ev.size(), 2, "two events");
+            ok(ev.get(0) instanceof Session.ListeningModeEvent, "mode event");
+            eq(((Session.ListeningModeEvent) ev.get(0)).mode, 3, "mode byte");
+            Session.ControlEvent ce = (Session.ControlEvent) ev.get(1);
+            eq(ce.id, 0x0D, "control id");
+            eq(ce.value.length, 1, "trimmed value");
+            eq((int) ce.value[0], 3, "value byte");
+            eq(s.state.listeningMode(), 3, "state mode");
+            s.ingest(hex("0400040009002801000000"));
+            eq(s.state.toggle(Controls.CONVERSATION_DETECT_CONFIG), Boolean.TRUE, "CA on");
+            List<Session.Event> own = s.ingest(hex("0400040009000601000000"));
+            eq(own.size(), 2, "ownership + control");
+            eq(((Session.OwnershipEvent) own.get(0)).owns, true, "owns");
+            eq(s.state.ownsConnection, Boolean.TRUE, "state owns");
+            s.ingest(hex("0400040009001605010000"));
+            eq(Bytes.hex(s.state.control(Controls.CLICK_HOLD_MODE)), "05010000", "hold raw");
+            s.ingest(hex("0400040009001A0B000000"));
+            eq(s.state.listeningModeSet(), 0x0B, "mode set");
+            eq(Session.mediaAction(null, "play"), null, "null previous");
+        });
+        check("conversation awareness and stem press events", () -> {
+            Session s = new Session();
+            Session.ConversationEvent c1 = (Session.ConversationEvent) s.ingest(hex("040004004B0002000101")).get(0);
+            eq(c1.level, 1, "level 1");
+            eq(c1.speaking, Boolean.TRUE, "speaking");
+            Session.ConversationEvent c2 = (Session.ConversationEvent) s.ingest(hex("040004004B0002000103")).get(0);
+            eq(c2.speaking, null, "neutral level");
+            Session.ConversationEvent c3 = (Session.ConversationEvent) s.ingest(hex("040004004B0002000109")).get(0);
+            eq(c3.speaking, Boolean.FALSE, "done speaking");
+            eq(s.state.conversationLevel, 9, "stored level");
+            Session.StemPressEvent sp = (Session.StemPressEvent) s.ingest(hex("0400040019000602")).get(0);
+            eq(sp.kind, 6, "double");
+            eq(sp.bud, 2, "right bud");
+        });
+        check("information, magic keys and smart routing", () -> {
+            Session s = new Session();
+            List<String> fields = Arrays.asList("AirPods Pro", "A3048", "Apple Inc.", "TESTSERIAL01", "1.2.3.4", "1.2.3.4", "1.0.0", "com.apple.accessory.updater.app.test", "LEFTSERIAL01", "RIGHTSERIAL01", "7654321");
+            byte[] frame = Frames.message(new Messages.InformationMsg(fields)).encode();
+            List<Session.Event> ev = s.ingest(frame);
+            ok(ev.get(0) instanceof Session.InfoEvent, "info event");
+            eq(s.state.name(), "AirPods Pro", "name");
+            eq(s.state.model().kind, "airpodspro2usbc", "model");
+            ok(s.state.supports(Models.CAP_HEARING_AID), "hearing aid capability");
+            eq(s.state.infoField(8), "LEFTSERIAL01", "left serial");
+
+            List<Session.Event> kev = s.ingest(hex("0400040031000201000200AABB04000200CCDD"));
+            ok(kev.get(0) instanceof Session.MagicKeysEvent, "keys event");
+            eq(Bytes.hex(s.state.irk()), "AABB", "irk");
+            eq(Bytes.hex(s.state.encKey()), "CCDD", "enc key");
+
+            byte[] routing = new byte[4 + 2 + 6 + 2 + 1 + 19];
+            byte[] p1 = hex("040004001100060504030201140001");
+            System.arraycopy(p1, 0, routing, 0, p1.length);
+            byte[] text = "SetOwnershipToFalse".getBytes(StandardCharsets.UTF_8);
+            System.arraycopy(text, 0, routing, p1.length, text.length);
+            Session.SmartRoutingEvent sr = (Session.SmartRoutingEvent) s.ingest(routing).get(0);
+            eq(Bytes.macToString(sr.target), "01:02:03:04:05:06", "target mac");
+            ok(sr.releaseOwnership && !sr.showNearby && !sr.reversed, "routing flags");
+        });
+        check("head tracking, eq and tone events", () -> {
+            Session s = new Session();
+            byte[] frame = new byte[4 + 2 + 49];
+            frame[0] = 4;
+            frame[4] = 0x17;
+            byte[] payload = new byte[49];
+            payload[45] = 5;
+            payload[47] = (byte) (1000 & 0xFF);
+            payload[48] = (byte) (1000 >> 8);
+            System.arraycopy(payload, 0, frame, 6, 49);
+            Session.HeadTrackingEvent ht = (Session.HeadTrackingEvent) s.ingest(frame).get(0);
+            eq(ht.sample.horizontal, 5, "horizontal");
+            eq(ht.sample.vertical, 1000, "vertical");
+            Session.EqEvent eqe = (Session.EqEvent) s.ingest(hex("04000400630005000102324650")).get(0);
+            ok(eqe != null, "eq event");
+            eq(s.state.eqState, 2, "eq state");
+            eq(s.state.eqLow, 50, "eq low");
+            eq(s.state.eqMid, 70, "eq mid");
+            eq(s.state.eqHigh, 80, "eq high");
+            byte[] toneFrame = Frames.message(new Messages.PmeConfigMsg(true, true, new float[8])).encode();
+            ok(s.ingest(toneFrame).get(0) instanceof Session.ToneEvent, "tone event");
+            ok(s.state.hasPme && s.state.pmePhone && s.state.pmeMedia, "tone state");
+        });
+        check("unknowns, garbage and glued frames", () -> {
+            Session s = new Session();
+            Session.UnknownEvent u = (Session.UnknownEvent) s.ingest(hex("040004007A00DEADBEEF")).get(0);
+            eq(u.type, 0x7A, "unknown type");
+            eq(u.bodyHex, "DEADBEEF", "unknown body");
+            eq(s.state.unknownPackets, 1, "unknown counted");
+            Session.UnknownFrameEvent uf = (Session.UnknownFrameEvent) s.ingest(hex("0900040001")).get(0);
+            eq(uf.kind, 9, "frame kind");
+            eq(uf.service, 4, "frame service");
+            Session.UndecodableEvent bad = (Session.UndecodableEvent) s.ingest(hex("FFFF")).get(0);
+            eq(bad.hex, "FFFF", "garbage hex");
+            byte[] glued = hex("0400040006000000" + "0400040009000D02000000");
+            List<Session.Event> ev = s.ingest(glued);
+            eq(ev.size(), 3, "glued events");
+            eq(s.state.listeningMode(), 2, "mode from glued");
+            List<Session.Event> echo = s.ingest(hex("040004000F00FFFFFFFF"));
+            eq(echo.size(), 0, "notification filter echo ignored");
+        });
+        check("outbound helpers", () -> {
+            Session s = new Session();
+            eqHex(s.apply(Controls.LISTENING_MODE, 4), "0400040009000D04000000", "apply mode");
+            eq(s.state.listeningMode(), 4, "state updated optimistically");
+            eqHex(s.toggle(Controls.EAR_DETECTION, true), "0400040009000A01000000", "toggle on");
+            eqHex(s.request(Session.REQ_CLAIM_OWNERSHIP), "0400040009000601000000", "claim ownership");
+            eq(s.state.ownsConnection, Boolean.TRUE, "owns state");
+            eqHex(s.request(Session.REQ_RELEASE_OWNERSHIP), "0400040009000600000000", "release ownership");
+            eqHex(s.request(Session.REQ_HEAD_TRACKING_STOP), "040004001700000010001100087E1002420B084E10021A050100000000", "ht stop");
+            eq(s.request(Session.REQ_NOTIFICATIONS).length, 10, "notifications length");
+            eq(s.request(99).length, 0, "invalid request empty");
+            eqHex(s.setEq(true, 120, 50, 60), "0400040063000500010264323C", "eq clamped");
+            eq(s.state.eqLow, 100, "low clamped to 100");
+            eqHex(s.setEq(false, 10, 20, 30), "040004006300050001010A141E", "eq disabled");
+            byte[] tone = s.setTone(true, false, new float[]{0, 1, 2, 3, 4, 5, 6, 7});
+            eq(tone.length, 140, "tone frame length");
+            eqHex(Arrays.copyOfRange(tone, 0, 12), "040004005300840002020100", "tone prefix");
+            eq(s.state.pmeEq[7], 7f, "stored gain");
+        });
+        check("rename clamps and waits for the new name", () -> {
+            Session s = new Session();
+            String name = "我的耳机";
+            byte[] frame = s.rename("  " + name + " ");
+            eqHex(frame, "040004001A00010C00E68891E79A84E880B3E69CBA", "rename utf8");
+            eq(s.state.renamedTo, name, "pending override");
+            eq(s.state.name(), name, "display name");
+            byte[] longName = s.rename(new String(new char[500]).replace('\0', 'x'));
+            eq(longName.length, 6 + 3 + Session.MAX_NAME_BYTES, "clamped to 128 bytes");
+            eqHex(s.rename("   "), "040004001A00010700416972506F6473", "blank → AirPods");
+
+            byte[] infoOld = Frames.message(new Messages.InformationMsg(Arrays.asList("AirPods Pro", "A3048"))).encode();
+            s.rename("Pods");
+            s.ingest(infoOld);
+            eq(s.state.name(), "Pods", "override survives old name");
+            byte[] infoNew = Frames.message(new Messages.InformationMsg(Arrays.asList("Pods", "A3048"))).encode();
+            s.ingest(infoNew);
+            eq(s.state.renamedTo, null, "override dropped when new name arrives");
+            eq(s.state.name(), "Pods", "reported name");
+            byte[] multi = s.rename(new String(new char[100]).replace('\0', '耳'));
+            eq(multi.length - 9, Session.MAX_NAME_BYTES - 2, "multibyte never split (3-byte chars → 126 bytes)");
+        });
+        check("disconnect keeps identity and drops volatile state", () -> {
+            Session s = new Session();
+            byte[] info = Frames.message(new Messages.InformationMsg(Arrays.asList("AirPods Pro", "A3048"))).encode();
+            s.ingest(info);
+            s.ingest(hex("040004000400010201640201"));
+            s.ingest(hex("0400040009000D02000000"));
+            s.ingest(hex("0400040031000101000200AABB"));
+            ok(s.state.batteryRight != null, "battery before");
+            s.disconnected();
+            eq(s.state.hasBattery(), false, "battery cleared");
+            eq(s.state.listeningMode(), 0, "mode cleared");
+            eq(s.state.hasEar, false, "ear cleared");
+            eq(s.state.name(), "AirPods Pro", "identity kept");
+            eq(s.state.model().kind, "airpodspro2usbc", "model kept");
+            eq(Bytes.hex(s.state.irk()), "AABB", "keys kept");
+        });
+        check("packet log is bounded and shortened", () -> {
+            Session s = new Session();
+            s.startupSteps();
+            for (int i = 0; i < Session.MAX_LOG + 40; i++) s.ingest(hex("0400040006000000"));
+            eq(s.packetLog(Session.MAX_LOG * 2).size(), Session.MAX_LOG, "bounded");
+            Session.LogEntry last = s.packetLog(1).get(0);
+            eq(last.outgoing, false, "incoming");
+            eq(last.len, 8, "len");
+            eq(last.hex, "0400040006000000", "hex");
+            byte[] longPkt = new byte[200];
+            longPkt[0] = 4;
+            s.ingest(longPkt);
+            ok(s.packetLog(1).get(0).hex.endsWith("…"), "long packet shortened");
+            eq(s.packetLog(0).size(), 0, "max 0");
+        });
+    }
+
+    // ---- Gestures ----------------------------------------------------------
+    static void testGestures() {
+        check("vertical oscillation is a nod, horizontal a shake", () -> {
+            GestureDetector d = new GestureDetector();
+            int[] vertical = {0, 800, -800, 800, -800};
+            int result = GestureDetector.NONE;
+            for (int v : vertical) result = d.feed(0, v);
+            eq(result, GestureDetector.NOD, "nod");
+            d.reset();
+            int[] horizontal = {0, 900, -900, 900, -900};
+            result = GestureDetector.NONE;
+            for (int h : horizontal) result = d.feed(h, 0);
+            eq(result, GestureDetector.SHAKE, "shake");
+        });
+        check("small movement and reset", () -> {
+            GestureDetector d = new GestureDetector();
+            int result = GestureDetector.NONE;
+            for (int v : new int[]{0, 200, -200, 200, -200, 200, -200}) result = d.feed(0, v);
+            eq(result, GestureDetector.NONE, "below amplitude threshold");
+            d.reset();
+            for (int v : new int[]{0, 800, -800, 800, -800}) result = d.feed(0, v);
+            eq(result, GestureDetector.NOD, "works after reset");
+        });
+    }
+}
