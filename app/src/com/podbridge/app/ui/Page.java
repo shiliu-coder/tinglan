@@ -45,6 +45,8 @@ public abstract class Page {
         void pickBackgroundImage();
 
         void exportHeartRateCsv();
+
+        void syncHeartRateToHealthConnect();
     }
 
     protected final Host host;
