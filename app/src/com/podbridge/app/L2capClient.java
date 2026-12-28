@@ -96,16 +96,20 @@ final class L2capClient {
                     announced = false;
                     listener.onClosed("设备关闭了连接");
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 Log.w(TAG, "l2cap failed: " + e);
                 if (watchdog != null) watchdog.interrupt();
                 if (connectingSocket == s) connectingSocket = null;
                 closeQuietly(s);
                 if (openId == id && !closed) {
                     announced = false;
-                    listener.onClosed(timedOut[0]
-                            ? "连接超时（设备 8 秒无响应）：请确认它是 AirPods / Beats 且系统蓝牙已连上"
-                            : describe(e));
+                    try {
+                        listener.onClosed(timedOut[0]
+                                ? "连接超时（设备 8 秒无响应）：请确认它是 AirPods / Beats 且系统蓝牙已连上"
+                                : describe(e));
+                    } catch (Throwable t) {
+                        Log.w(TAG, "onClosed failed: " + t);
+                    }
                 }
             }
         }, "aacp-connect").start();
@@ -152,7 +156,7 @@ final class L2capClient {
         }
     }
 
-    private static String describe(Exception e) {
+    private static String describe(Throwable e) {
         if (e instanceof SecurityException) {
             return "系统拒绝了 L2CAP 连接（需要 Android 16 QPR3 / Android 17 / HyperOS 4 或更高版本）";
         }

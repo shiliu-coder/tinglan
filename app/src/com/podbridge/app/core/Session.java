@@ -400,8 +400,20 @@ public final class Session {
     public List<Event> ingest(byte[] sdu) {
         List<Event> events = new ArrayList<>();
         logPacket(false, sdu);
-        Frames.Batch batch = Frames.decodeAll(sdu);
-        for (Frames.Frame frame : batch.frames) handleFrame(frame, events);
+        Frames.Batch batch;
+        try {
+            batch = Frames.decodeAll(sdu);
+        } catch (Throwable t) {
+            events.add(new UndecodableEvent(Bytes.hex(sdu)));
+            return events;
+        }
+        for (Frames.Frame frame : batch.frames) {
+            try {
+                handleFrame(frame, events);
+            } catch (Throwable t) {
+                events.add(new UndecodableEvent("frame:" + t.getClass().getSimpleName()));
+            }
+        }
         if (batch.frames.isEmpty() || batch.used < sdu.length) {
             events.add(new UndecodableEvent(Bytes.hex(Arrays.copyOfRange(sdu, batch.used, sdu.length))));
         }

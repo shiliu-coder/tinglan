@@ -27,7 +27,11 @@ public final class Ui {
     }
 
     public static Typeface font(int weight) {
-        return Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), weight, false);
+        try {
+            return Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), weight, false);
+        } catch (Throwable t) {
+            return weight >= 600 ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT;
+        }
     }
 
     public static LinearLayout.LayoutParams weight() {

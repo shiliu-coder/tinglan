@@ -58,7 +58,7 @@ final class BleScanner {
                 if (data == null || data.length == 0) return;
                 try {
                     listener.onAdvert(data, result.getDevice().getAddress(), result.getRssi());
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     Log.w(TAG, "advert handling failed: " + e);
                 }
             }

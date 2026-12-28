@@ -115,7 +115,7 @@ public final class PodWidgets {
             updateProvider(ctx, mgr, snap, WidgetBatteryProvider.class, 0, R.layout.widget_battery);
             updateProvider(ctx, mgr, snap, WidgetDeviceProvider.class, 1, R.layout.widget_device);
             updateProvider(ctx, mgr, snap, WidgetStatusProvider.class, 2, R.layout.widget_status);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 

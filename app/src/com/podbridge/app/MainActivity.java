@@ -73,6 +73,14 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        try {
+            onCreateInner(savedInstanceState);
+        } catch (Throwable t) {
+            showCrashScreen(t);
+        }
+    }
+
+    private void onCreateInner(Bundle savedInstanceState) {
         rt = PodRuntime.get(this);
         if (savedInstanceState != null) tab = savedInstanceState.getInt("tab", 0);
         if (tab < 0 || tab > 2) tab = 0;
@@ -216,6 +224,57 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         return sv;
     }
 
+    /** Last-resort screen: never crash on launch; show the stack trace so it can be reported. */
+    private void showCrashScreen(Throwable t) {
+        String trace = android.util.Log.getStackTraceString(t);
+        try {
+            PodApp.writeCrash(this, "startup", trace);
+        } catch (Throwable ignored) {
+        }
+        String header = "启动出错（已拦截，未闪退）\n"
+                + Build.MANUFACTURER + " " + Build.MODEL + " · Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")\n";
+        try {
+            ScrollView sv = new ScrollView(this);
+            sv.setFillViewport(true);
+            sv.setBackgroundColor(0xFFFFFFFF);
+            LinearLayout col = Ui.column(this);
+            col.setPadding(Ui.dp(this, 18), Ui.dp(this, 20), Ui.dp(this, 18), Ui.dp(this, 28));
+            TextView title = Ui.text(this, "PodBridge 启动出错", 20, 0xFF1C1C1E, true);
+            col.addView(title);
+            TextView info = Ui.text(this, header, 12, 0xFF6B6F76, false);
+            LinearLayout.LayoutParams ilp = Ui.matchWrap();
+            ilp.topMargin = Ui.dp(this, 8);
+            col.addView(info, ilp);
+            TextView copy = Ui.text(this, "复制崩溃日志", 15, 0xFF007AFF, true);
+            copy.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 8));
+            copy.setOnClickListener(v -> {
+                try {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("PodBridge crash", header + trace));
+                    toast("已复制");
+                } catch (Throwable ignored) {
+                }
+            });
+            col.addView(copy);
+            TextView body = Ui.text(this, trace, 10.5f, 0xFF1C1C1E, false);
+            body.setTypeface(Typeface.MONOSPACE);
+            body.setTextIsSelectable(true);
+            col.addView(body);
+            sv.addView(col);
+            setContentView(sv);
+        } catch (Throwable ignored) {
+            try {
+                TextView tv = new TextView(this);
+                tv.setText(header + trace);
+                tv.setTextColor(0xFF000000);
+                tv.setBackgroundColor(0xFFFFFFFF);
+                tv.setTextIsSelectable(true);
+                setContentView(tv);
+            } catch (Throwable ignored2) {
+            }
+        }
+    }
+
     // ---- window & root layout ---------------------------------------------
     private void applySystemBars() {
         Window w = getWindow();
@@ -228,8 +287,8 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
                 c.setSystemBarsAppearance(night ? 0 : mask, mask);
             }
-        } catch (Exception ignored) {
-            // decor not installed yet: the next refresh applies it
+        } catch (Throwable ignored) {
+            // decor not installed yet / API differences: purely cosmetic
         }
     }
 
@@ -377,7 +436,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         try {
             getWindow().setStatusBarColor(getColor(R.color.bg));
             getWindow().setNavigationBarColor(getColor(R.color.bg));
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 
@@ -541,6 +600,10 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         rt.packetLog(200, entries -> {
             if (isFinishing() || isDestroyed()) return;
             StringBuilder sb = new StringBuilder();
+            String crash = PodApp.readCrash(this);
+            if (crash != null && !crash.trim().isEmpty()) {
+                sb.append("== 崩溃日志 ==\n").append(crash.trim()).append("\n\n== 数据包日志 ==\n");
+            }
             for (Session.LogEntry e : entries) {
                 sb.append(e.outgoing ? "→ " : "← ").append(e.hex).append('\n');
             }
@@ -553,7 +616,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             sv.addView(tv);
             try {
                 AlertDialog dialog = new AlertDialog.Builder(this)
-                        .setTitle("数据包日志")
+                        .setTitle("日志")
                         .setView(sv)
                         .setPositiveButton("关闭", null)
                         .create();

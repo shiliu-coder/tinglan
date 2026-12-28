@@ -12,7 +12,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.telecom.TelecomManager;
-import android.telephony.PhoneStateListener;
+import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyManager;
 import android.util.Log;
 import android.widget.Toast;
@@ -187,13 +187,24 @@ public final class PodRuntime {
     private volatile String gestureStatus = "";
     private volatile int callState; // 0 idle, 1 ringing, 2 off-hook
     private Runnable gestureTimeout;
-    private PhoneStateListener phoneListener;
+    private TelephonyCallback telephonyCallback;
 
     private PodRuntime(Context app) {
         this.app = app;
         this.prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         this.islandOverlay = new IslandOverlay(app, this);
         registerCallListener();
+    }
+
+    /** Runs a task on the session thread; a failure never kills the process. */
+    private void postSession(Runnable task) {
+        sessionExec.execute(() -> {
+            try {
+                task.run();
+            } catch (Throwable t) {
+                Log.e(TAG, "session task failed", t);
+            }
+        });
     }
 
     // ---- listeners ---------------------------------------------------------
@@ -209,13 +220,13 @@ public final class PodRuntime {
         main.post(() -> {
             try {
                 islandOverlay.update();
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 Log.w(TAG, "island: " + e);
             }
             for (Listener l : listeners) {
                 try {
                     l.onStateChanged();
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     Log.w(TAG, "listener failed: " + e);
                 }
             }
@@ -299,7 +310,7 @@ public final class PodRuntime {
 
     public void setClaimOwnership(boolean v) {
         prefs.edit().putBoolean(KEY_CLAIM, v).apply();
-        sessionExec.execute(() -> {
+        postSession(() -> {
             Session s = session;
             if (s == null) return;
             s.claimOwnershipOnStart = v;
@@ -447,21 +458,21 @@ public final class PodRuntime {
         persistWidgetSnapshot();
         notifyChanged();
         final long gen = ++connectGeneration;
-        sessionExec.execute(() -> {
+        postSession(() -> {
             teardownSession();
             client.open(adapter, target, new L2capClient.Listener() {
                 @Override public void onOpen() {
-                    sessionExec.execute(() -> handleOpen(gen));
+                    postSession(() -> handleOpen(gen));
                 }
 
                 @Override public void onPacket(byte[] data) {
-                    sessionExec.execute(() -> {
+                    postSession(() -> {
                         if (gen == connectGeneration) handlePacket(data);
                     });
                 }
 
                 @Override public void onClosed(String reason) {
-                    sessionExec.execute(() -> {
+                    postSession(() -> {
                         if (gen == connectGeneration) handleClosed(reason);
                     });
                 }
@@ -482,7 +493,7 @@ public final class PodRuntime {
         gestureActive = false;
         gestureStatus = "";
         removeGestureTimeout();
-        sessionExec.execute(() -> {
+        postSession(() -> {
             teardownSession();
             connection = Connection.DISCONNECTED;
             error = null;
@@ -519,17 +530,17 @@ public final class PodRuntime {
         for (Session.Step step : s.startupSteps()) {
             at += step.delayMs;
             final byte[] frame = step.frame;
-            scheduler.schedule(() -> sessionExec.execute(() -> {
+            scheduler.schedule(() -> postSession(() -> {
                 if (session == s) sendFrame(frame);
             }), at, TimeUnit.MILLISECONDS);
         }
         final long settle = at + 250;
         for (final int req : new int[]{Session.REQ_BATTERY, Session.REQ_EAR_DETECTION, Session.REQ_CAPABILITIES}) {
-            scheduler.schedule(() -> sessionExec.execute(() -> {
+            scheduler.schedule(() -> postSession(() -> {
                 if (session == s) doRequest(req);
             }), settle, TimeUnit.MILLISECONDS);
         }
-        pollFuture = scheduler.scheduleWithFixedDelay(() -> sessionExec.execute(() -> {
+        pollFuture = scheduler.scheduleWithFixedDelay(() -> postSession(() -> {
             if (session == s && connection == Connection.CONNECTED) {
                 doRequest(Session.REQ_BATTERY);
                 doRequest(Session.REQ_EAR_DETECTION);
@@ -559,8 +570,20 @@ public final class PodRuntime {
     private void handlePacket(byte[] data) {
         Session s = session;
         if (s == null) return;
-        List<Session.Event> events = s.ingest(data);
-        for (Session.Event e : events) handleEvent(e);
+        List<Session.Event> events;
+        try {
+            events = s.ingest(data);
+        } catch (Throwable t) {
+            Log.e(TAG, "ingest failed", t);
+            return;
+        }
+        for (Session.Event e : events) {
+            try {
+                handleEvent(e);
+            } catch (Throwable t) {
+                Log.e(TAG, "event handling failed", t);
+            }
+        }
         publishState();
     }
 
@@ -707,7 +730,7 @@ public final class PodRuntime {
             return;
         }
         final int[] vals = value;
-        sessionExec.execute(() -> {
+        postSession(() -> {
             Session s = session;
             if (s == null) return;
             sendFrame(s.apply(id, vals));
@@ -729,7 +752,7 @@ public final class PodRuntime {
             setListeningMode(Controls.nextListeningMode(st.listeningMode(), st.listeningModeSet()));
             return;
         }
-        sessionExec.execute(() -> {
+        postSession(() -> {
             Session s = session;
             if (s == null) return;
             int next = Controls.nextListeningMode(s.state.listeningMode(), s.state.listeningModeSet());
@@ -748,7 +771,7 @@ public final class PodRuntime {
             notifyChanged();
             return;
         }
-        sessionExec.execute(() -> {
+        postSession(() -> {
             Session s = session;
             if (s == null) return;
             sendFrame(s.rename(name));
@@ -769,7 +792,7 @@ public final class PodRuntime {
             notifyChanged();
             return;
         }
-        sessionExec.execute(() -> {
+        postSession(() -> {
             Session s = session;
             if (s == null) return;
             sendFrame(s.setEq(enabled, low, mid, high));
@@ -789,7 +812,7 @@ public final class PodRuntime {
             notifyChanged();
             return;
         }
-        sessionExec.execute(() -> {
+        postSession(() -> {
             Session s = session;
             if (s == null) return;
             sendFrame(s.setTone(phone, media, eq));
@@ -802,7 +825,7 @@ public final class PodRuntime {
             notifyChanged();
             return;
         }
-        sessionExec.execute(() -> {
+        postSession(() -> {
             doRequest(req);
             publishState();
         });
@@ -813,7 +836,7 @@ public final class PodRuntime {
             notifyChanged();
             return;
         }
-        sessionExec.execute(() -> {
+        postSession(() -> {
             doRequest(Session.REQ_BATTERY);
             doRequest(Session.REQ_EAR_DETECTION);
             doRequest(Session.REQ_CAPABILITIES);
@@ -828,7 +851,7 @@ public final class PodRuntime {
             main.post(() -> cb.accept(Collections.emptyList()));
             return;
         }
-        sessionExec.execute(() -> {
+        postSession(() -> {
             Session s = session;
             List<Session.LogEntry> out = s == null ? java.util.Collections.emptyList() : s.packetLog(max);
             main.post(() -> cb.accept(out));
@@ -1258,38 +1281,39 @@ public final class PodRuntime {
     }
 
     // ---- call state & head gestures ---------------------------------------
-    @SuppressWarnings("deprecation")
+    private final class CallStateCallback extends TelephonyCallback implements TelephonyCallback.CallStateListener {
+        @Override
+        public void onCallStateChanged(int state) {
+            final int mapped = state == TelephonyManager.CALL_STATE_RINGING ? 1
+                    : state == TelephonyManager.CALL_STATE_OFFHOOK ? 2 : 0;
+            main.post(() -> handleCallState(mapped));
+        }
+    }
+
     private void registerCallListener() {
-        if (phoneListener != null) return;
-        if (app.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return;
-        TelephonyManager tm = (TelephonyManager) app.getSystemService(Context.TELEPHONY_SERVICE);
-        if (tm == null) return;
+        if (telephonyCallback != null) return;
         try {
-            phoneListener = new PhoneStateListener() {
-                @Override
-                public void onCallStateChanged(int state, String phoneNumber) {
-                    final int mapped = state == TelephonyManager.CALL_STATE_RINGING ? 1
-                            : state == TelephonyManager.CALL_STATE_OFFHOOK ? 2 : 0;
-                    main.post(() -> handleCallState(mapped));
-                }
-            };
-            tm.listen(phoneListener, PhoneStateListener.LISTEN_CALL_STATE);
-        } catch (Exception e) {
+            if (app.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return;
+            TelephonyManager tm = (TelephonyManager) app.getSystemService(Context.TELEPHONY_SERVICE);
+            if (tm == null) return;
+            TelephonyCallback cb = new CallStateCallback();
+            tm.registerTelephonyCallback(app.getMainExecutor(), cb);
+            telephonyCallback = cb;
+        } catch (Throwable e) {
             Log.w(TAG, "call listener: " + e);
-            phoneListener = null;
+            telephonyCallback = null;
         }
     }
 
     /** Removes the listener (used when the runtime is torn down in tests/exit). */
-    @SuppressWarnings("deprecation")
     private void unregisterCallListener() {
-        PhoneStateListener l = phoneListener;
-        phoneListener = null;
-        if (l == null) return;
+        TelephonyCallback cb = telephonyCallback;
+        telephonyCallback = null;
+        if (cb == null) return;
         try {
             TelephonyManager tm = (TelephonyManager) app.getSystemService(Context.TELEPHONY_SERVICE);
-            if (tm != null) tm.listen(l, PhoneStateListener.LISTEN_NONE);
-        } catch (Exception ignored) {
+            if (tm != null) tm.unregisterTelephonyCallback(cb);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -1308,7 +1332,7 @@ public final class PodRuntime {
             gestureActive = false;
             gestureStatus = "";
             removeGestureTimeout();
-            sessionExec.execute(() -> doRequest(Session.REQ_HEAD_TRACKING_STOP));
+            postSession(() -> doRequest(Session.REQ_HEAD_TRACKING_STOP));
         }
         notifyChanged();
     }
@@ -1318,14 +1342,14 @@ public final class PodRuntime {
         gestureActive = true;
         gestureStatus = "检测中：点头接听 / 摇头挂断";
         gestureDetector.reset();
-        sessionExec.execute(() -> doRequest(Session.REQ_HEAD_TRACKING_START));
+        postSession(() -> doRequest(Session.REQ_HEAD_TRACKING_START));
         removeGestureTimeout();
         gestureTimeout = () -> {
             gestureTimeout = null;
             if (!gestureActive) return;
             gestureActive = false;
             gestureStatus = "未检测到手势";
-            sessionExec.execute(() -> doRequest(Session.REQ_HEAD_TRACKING_STOP));
+            postSession(() -> doRequest(Session.REQ_HEAD_TRACKING_STOP));
             notifyChanged();
             main.postDelayed(() -> {
                 if (!gestureActive) {
@@ -1348,7 +1372,7 @@ public final class PodRuntime {
     private void finishGesture(boolean accept) {
         gestureActive = false;
         removeGestureTimeout();
-        sessionExec.execute(() -> doRequest(Session.REQ_HEAD_TRACKING_STOP));
+        postSession(() -> doRequest(Session.REQ_HEAD_TRACKING_STOP));
         boolean ok = callAction(accept ? "answer" : "decline");
         gestureStatus = accept
                 ? (ok ? "已通过点头接听来电" : "点头手势已识别（缺少通话权限）")
@@ -1379,7 +1403,7 @@ public final class PodRuntime {
                 return true;
             }
             if ("decline".equals(action) && Build.VERSION.SDK_INT >= 28) return tm.endCall();
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.w(TAG, "callAction: " + e);
         }
         return false;
