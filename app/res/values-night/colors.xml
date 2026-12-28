@@ -11,5 +11,7 @@
     <color name="danger">#F2B8B5</color>
     <color name="warn">#F0B45A</color>
     <color name="warnSoft">#29F0B45A</color>
+    <color name="ripple">#33FFFFFF</color>
+    <color name="rippleOnAccent">#40FFFFFF</color>
     <color name="switchThumbOff">#6B6F76</color>
 </resources>

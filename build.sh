@@ -43,7 +43,14 @@ OUT_DIR="${OUT_DIR:-$ROOT/dist}"
 KEYDIR="${KEYDIR:-$HOME/.podbridge}"
 
 VERSION="$(grep -oE 'android:versionName="[^"]+"' "$APP_DIR/AndroidManifest.xml" | head -1 | cut -d'"' -f2)"
+# DEBUG=1 builds a debuggable variant (enables the demo-data preview via
+# `adb shell am start -n com.podbridge.app/.MainActivity --ez demo true`).
+DEBUG_FLAG=""
 APK="PodBridge-v${VERSION}.apk"
+if [ "${DEBUG:-0}" = "1" ]; then
+  DEBUG_FLAG="--debug-mode"
+  APK="PodBridge-v${VERSION}-debug.apk"
+fi
 
 rm -rf "$WORK"
 mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/gen"
@@ -60,7 +67,7 @@ while IFS= read -r f; do CLASSES+=("$f"); done < <(find "$WORK/classes" -name '*
 if [ ! -f "$WORK/dex/classes.dex" ]; then echo "d8 failed"; exit 1; fi
 
 echo "▶ 2/4 aapt package"
-aapt package -f -M "$APP_DIR/AndroidManifest.xml" -S "$APP_DIR/res" -I "$AAPT_JAR" -F "$WORK/base.apk"
+aapt package -f $DEBUG_FLAG -M "$APP_DIR/AndroidManifest.xml" -S "$APP_DIR/res" -I "$AAPT_JAR" -F "$WORK/base.apk"
 (cd "$WORK/dex" && aapt add "$WORK/base.apk" classes.dex)
 
 echo "▶ 3/4 zipalign"
