@@ -4729,6 +4729,7 @@ public final class PodRuntime {
             failConnect("检测到手表/手环设备：当前版本专注蓝牙耳机管理，设备中枢将在后续版本接入");
             return;
         }
+        clearFindState();
         if (resolveXiaomi(target)) {
             connectXiaomi(target, adapter);
             return;
@@ -4756,6 +4757,7 @@ public final class PodRuntime {
                 resetThirdPartyLocked("");
             }
         }
+        updateScan();
         clearReconnect();
         userDisconnected = false;
         error = null;
@@ -4797,6 +4799,7 @@ public final class PodRuntime {
             clearDemo();
             return;
         }
+        clearFindState();
         connectGeneration++;
         userDisconnected = true;
         reconnectAttempt = 0;
@@ -5701,6 +5704,15 @@ public final class PodRuntime {
         } catch (Throwable ignored) {
         }
         return false;
+    }
+
+    /** Stops find-earbuds scanning and clears its transient RSSI/error state. */
+    private void clearFindState() {
+        finding = false;
+        scanRssi = 0;
+        scanRssiAt = 0;
+        scanError = null;
+        main.removeCallbacks(demoScanTick);
     }
 
     public void setFinding(boolean on) {

@@ -36,7 +36,7 @@ public final class AppleSwitch extends View {
         trackW = 51 * d;
         trackH = 31 * d;
         thumbR = 13.5f * d;
-        onColor = c.getColor(R.color.green);
+        onColor = c.getColor(R.color.greenFill);
         offColor = c.getColor(R.color.switchTrackOff);
         trackPaint.setColor(offColor);
         thumbPaint.setColor(0xFFFFFFFF);
@@ -80,6 +80,12 @@ public final class AppleSwitch extends View {
             progress = target;
             invalidate();
         }
+    }
+
+    /** Toggles like a tap (ignored while disabled); notifies the listener. */
+    public void toggle() {
+        if (!isEnabled()) return;
+        toggleInternal();
     }
 
     private void toggleInternal() {

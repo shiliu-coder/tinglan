@@ -37,21 +37,24 @@ import java.util.Map;
 
 /** Tab 1: connection status, battery, listening mode, toggles, info, history, find. */
 public final class DevicePage extends Page {
-    private static final Object[][] TOGGLE_DEFS = {
+    private static final Object[][] TOGGLE_COMMON = {
             {"对话感知", "检测到说话时自动降低音量", Controls.CONVERSATION_DETECT_CONFIG},
             {"入耳检测", "摘下耳机自动暂停", Controls.EAR_DETECTION},
             {"个性化音量", null, Controls.ADAPTIVE_VOLUME_CONFIG},
             {"单耳降噪", null, Controls.ONE_BUD_ANC_MODE},
             {"音量滑动", "在耳机柄上滑动调节音量", Controls.VOLUME_SWIPE_MODE},
+    };
+    private static final Object[][] TOGGLE_MORE = {
             {"睡眠检测", null, Controls.SLEEP_DETECTION_CONFIG},
             {"入盒提示音", null, Controls.IN_CASE_TONE_CONFIG},
             {"助听增强", null, Controls.HEARING_ASSIST_CONFIG},
             {"高增益滑动", "在耳机柄上滑动调节增益", Controls.HPS_GAIN_SWIPE},
-            {"听力保护", "防止突发大音量（AirPods Pro 3）", Controls.PPE_TOGGLE_CONFIG},
             {"Siri 多音调", "Siri 提示音使用多音调", Controls.SIRI_MULTITONE_CONFIG},
             {"动态结束充电", null, Controls.DYNAMIC_END_OF_CHARGE},
             {"语音唤醒", null, Controls.VOICE_TRIGGER},
     };
+    /** Hearing-protection toggle is rendered inside the unified 听力保护 card together with its cap slider. */
+    private static final Object[] PPE_TOGGLE_DEF = {"听力保护", "防止突发大音量（AirPods Pro 3）", Controls.PPE_TOGGLE_CONFIG};
 
     private static final String[] INFO_LABELS = {"名称", "型号", "制造商", "序列号", "固件版本", "待更新固件", "硬件版本", "更新器", "左耳序列号", "右耳序列号", "版本"};
 
@@ -80,9 +83,11 @@ public final class DevicePage extends Page {
     private TextView historySub;
     private float[] historyValues;
     private boolean findActive;
+    private boolean findAfterPermission;
     private View findCardView;
     private TextView findLabel;
     private SignalBarsView signalBars;
+    private TextView mediaInfo;
     private AppleSwitch earAutoSwitch;
     private AppleSwitch hrSwitch;
     private TextView hrUnsupported, hrStatusView, hrRetryBtn, hrBpmView, hrZoneView, hrGraphSub, hrDurationView;
@@ -116,8 +121,27 @@ public final class DevicePage extends Page {
     private Ui.Choices xmSpatialPrefChoice, xmSwimChoice, xmDialogueChoice;
     private Ui.Slider[] xmEqBandSliders;
     private final Ui.Slider[] xmCaseSoundSliders = new Ui.Slider[3];
+    private static final int XM_EQ_PENDING_APPLY = 1;
+    private static final int XM_EQ_PENDING_RESET = 2;
+    private static final long XM_EQ_PENDING_TIMEOUT_MS = 15000;
+    private static final String XM_EQ_HINT_IDLE = "调节后点击“应用”，系统会写入并读回确认。";
+    private static final String XM_EQ_HINT_DIRTY = "有未应用的调整";
+    private static final String XM_EQ_HINT_APPLYING = "正在写入并等待设备读回…";
+    private static final String XM_EQ_HINT_RESETTING = "正在重置并等待设备读回…";
+    private static final String XM_EQ_HINT_TIMEOUT = "写入超时，已恢复为设备值";
+    private String xmEqDeviceKey;
     private int[] xmEqDraft;
+    private boolean xmEqDirty;
+    private boolean xmEqPending;
+    private int xmEqPendingKind;
+    private String xmEqPendingFromSig;
+    private String xmEqPendingTargetSig;
+    private PodRuntime.XiaomiState xmEqPendingSnap;
+    private long xmEqPendingUpdatedAt;
+    private long xmEqPendingAt;
+    private String xmEqErrorAtApply = "";
     private String xmEqStateSig = "";
+    private TextView xmEqApplyBtn, xmEqResetBtn, xmEqHintView;
 
     /** Expansion state for collapsible cards (survives page rebuilds). */
     private final Map<String, Boolean> foldState = new LinkedHashMap<>();
@@ -136,6 +160,22 @@ public final class DevicePage extends Page {
 
     public DevicePage(Host host) {
         super(host);
+    }
+
+    @Override
+    public void onPermissionResult() {
+        if (!findAfterPermission) return;
+        findAfterPermission = false;
+        if (rt.connection() == PodRuntime.Connection.CONNECTED
+                && !rt.xiaomiMode() && !rt.thirdPartyMode()
+                && scanPermOk() && !rt.isFinding()) {
+            rt.setFinding(true);
+        }
+    }
+
+    private boolean scanPermOk() {
+        return ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+                && ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
     /** Jump to a brand tab from another page (Home / Settings quick links). */
@@ -238,10 +278,16 @@ public final class DevicePage extends Page {
             k.append(st.toggle(Controls.ALLOW_OFF_OPTION) != null ? 'o' : '-');
         }
         k.append('|');
-        for (Object[] t : TOGGLE_DEFS) {
+        for (Object[] t : TOGGLE_COMMON) {
             int id = (Integer) t[2];
             if (st.toggle(id) != null) k.append(id).append(',');
         }
+        for (Object[] t : TOGGLE_MORE) {
+            int id = (Integer) t[2];
+            if (st.toggle(id) != null) k.append(id).append(',');
+        }
+        int ppeToggleId = (Integer) PPE_TOGGLE_DEF[2];
+        if (st.toggle(ppeToggleId) != null) k.append(ppeToggleId).append(',');
         k.append('|').append(st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG) != null ? 'p' : '-');
         k.append('|').append(hasHeadGestures(st) ? 'g' : '-');
         k.append('|');
@@ -319,6 +365,7 @@ public final class DevicePage extends Page {
         findCardView = null;
         findLabel = null;
         signalBars = null;
+        mediaInfo = null;
         earAutoSwitch = null;
         hrSwitch = null;
         hrUnsupported = null;
@@ -361,9 +408,15 @@ public final class DevicePage extends Page {
         xmSpatialAudioSwitch = xmHeadTrackingSwitch = xmPersonalSpatialSwitch = null;
         xmSpatialPrefChoice = xmSwimChoice = xmDialogueChoice = null;
         xmEqBandSliders = null;
+        xmEqApplyBtn = xmEqResetBtn = xmEqHintView = null;
         Arrays.fill(xmCaseSoundSliders, null);
-        xmEqDraft = null;
-        xmEqStateSig = "";
+        if (rt.xiaomiMode() && rt.connection() == PodRuntime.Connection.CONNECTED) {
+            PodRuntime.XiaomiState xsEq = rt.xiaomi();
+            String eqKey = xiaomiEqDeviceKey(xsEq);
+            if (xsEq == null || xsEq.customEq == null || !eqKey.equals(xmEqDeviceKey)) resetXmEqState();
+        } else {
+            resetXmEqState();
+        }
         tpStatus = tpName = tpSub = tpBattery = tpBatteryHint = tpError = tpRenameBtn = tpRefreshBtn = tpGuide = tpInfo = null;
         tpBatteryIcon = null;
         fwStatus = fwDetail = fwMsg = fwButton = fwDetailsBtn = fwGuideBtn = fwOpenAppBtn = null;
@@ -465,40 +518,7 @@ public final class DevicePage extends Page {
                 addCard("降噪模式", mc);
             }
 
-            addMediaControlCard();
-
-            // 2) frequently used device switches
-            LinearLayout toggleCol = Ui.column(ctx);
-            for (Object[] t : TOGGLE_DEFS) {
-                final int id = (Integer) t[2];
-                Boolean val = st.toggle(id);
-                if (val == null) continue;
-                View row = Ui.switchItem(ctx, (String) t[0], (String) t[1], val, on -> {
-                    if (!binding) rt.toggle(id, on);
-                });
-                toggleSwitches.put(id, lastSwitch(row));
-                addSeparated(toggleCol, row);
-            }
-            if (toggleCol.getChildCount() > 0) addCard("功能开关", toggleCol);
-
-            if (st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG) != null) {
-                hpLevelSlider = Ui.slider(ctx, "保护等级上限", 0, 100, st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG), v -> rt.apply(Controls.PPE_CAP_LEVEL_CONFIG, v));
-                addCard("听力保护", hpLevelSlider.view);
-            }
-
-            if (hasHeadGestures(st)) {
-                LinearLayout gc = Ui.column(ctx);
-                View row = Ui.switchItem(ctx, "点头 / 摇头控制来电", "来电时点头两下接听，摇头两下挂断（需通话权限）", rt.headGestures(), on -> {
-                    if (!binding) rt.setHeadGestures(on);
-                });
-                headGestureSwitch = lastSwitch(row);
-                gc.addView(row);
-                headGestureStatus = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
-                headGestureStatus.setVisibility(View.GONE);
-                gc.addView(headGestureStatus);
-                addCard("头部手势", gc);
-            }
-
+            // 2) find my earbuds — promoted above the switch lists
             LinearLayout fc = Ui.column(ctx);
             if (rt.isFinding()) {
                 findActive = true;
@@ -519,17 +539,82 @@ public final class DevicePage extends Page {
                 fc.addView(sr);
             } else {
                 Ui.Row idle = Ui.itemRow(ctx, "信号探测", "用 BLE 信号强弱判断耳机远近（开盖或取出时更容易发现）", "开始", false, null);
-                Ui.clickable(idle.button, () -> {
-                    if (ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED
-                            || ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                Runnable startFind = () -> {
+                    if (!scanPermOk()) {
+                        findAfterPermission = true;
                         host.requestCorePermissions();
                     } else {
                         rt.setFinding(true);
                     }
-                });
+                };
+                Ui.clickable(idle.button, startFind);
+                Ui.clickable(idle.view, startFind);
                 fc.addView(idle.view);
             }
             findCardView = addCard("查找耳机", fc);
+
+            // 3) media transport
+            addMediaControlCard();
+
+            // 4) frequently used device switches
+            LinearLayout toggleCol = Ui.column(ctx);
+            for (Object[] t : TOGGLE_COMMON) {
+                final int id = (Integer) t[2];
+                Boolean val = st.toggle(id);
+                if (val == null) continue;
+                View row = Ui.switchItem(ctx, (String) t[0], (String) t[1], val, on -> {
+                    if (!binding) rt.toggle(id, on);
+                });
+                toggleSwitches.put(id, lastSwitch(row));
+                addSeparated(toggleCol, row);
+            }
+            if (toggleCol.getChildCount() > 0) addCard("常用功能", toggleCol);
+
+            // 5) hearing protection — toggle and cap slider share one card
+            LinearLayout hp = Ui.column(ctx);
+            final int ppeId = (Integer) PPE_TOGGLE_DEF[2];
+            Boolean ppeVal = st.toggle(ppeId);
+            if (ppeVal != null) {
+                View row = Ui.switchItem(ctx, (String) PPE_TOGGLE_DEF[0], (String) PPE_TOGGLE_DEF[1], ppeVal, on -> {
+                    if (!binding) rt.toggle(ppeId, on);
+                });
+                toggleSwitches.put(ppeId, lastSwitch(row));
+                hp.addView(row);
+            }
+            if (st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG) != null) {
+                if (hp.getChildCount() > 0) hp.addView(Ui.divider(ctx));
+                hpLevelSlider = Ui.slider(ctx, "保护等级上限", 0, 100, st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG), v -> rt.apply(Controls.PPE_CAP_LEVEL_CONFIG, v));
+                hp.addView(hpLevelSlider.view);
+            }
+            if (hp.getChildCount() > 0) addCard("听力保护", hp);
+
+            // 6) lower-frequency switches stay in the view tree but start collapsed
+            LinearLayout moreCol = Ui.column(ctx);
+            for (Object[] t : TOGGLE_MORE) {
+                final int id = (Integer) t[2];
+                Boolean val = st.toggle(id);
+                if (val == null) continue;
+                View row = Ui.switchItem(ctx, (String) t[0], (String) t[1], val, on -> {
+                    if (!binding) rt.toggle(id, on);
+                });
+                toggleSwitches.put(id, lastSwitch(row));
+                addSeparated(moreCol, row);
+            }
+            if (moreCol.getChildCount() > 0) addCollapsibleCard("更多功能", moreCol, "apple_more", false, foldState);
+
+            // 7) head gestures
+            if (hasHeadGestures(st)) {
+                LinearLayout gc = Ui.column(ctx);
+                View row = Ui.switchItem(ctx, "点头 / 摇头控制来电", "来电时点头两下接听，摇头两下挂断（需通话权限）", rt.headGestures(), on -> {
+                    if (!binding) rt.setHeadGestures(on);
+                });
+                headGestureSwitch = lastSwitch(row);
+                gc.addView(row);
+                headGestureStatus = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
+                headGestureStatus.setVisibility(View.GONE);
+                gc.addView(headGestureStatus);
+                addCard("头部手势", gc);
+            }
         } else if (deviceTab == 1) {
             buildHeartRateCard(st);
         } else {
@@ -570,8 +655,17 @@ public final class DevicePage extends Page {
     private void addMediaControlCard() {
         boolean access = hasNotificationAccess();
         LinearLayout mc = Ui.column(ctx);
+        if (access) {
+            mediaInfo = Ui.text(ctx, "控制手机当前播放的媒体", 15, ctx.getColor(R.color.text), true);
+            mediaInfo.setLineSpacing(0f, 1.15f);
+            mediaInfo.setSingleLine(true);
+            mediaInfo.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams milp = Ui.matchWrap();
+            milp.bottomMargin = Ui.dp(ctx, 4);
+            mc.addView(mediaInfo, milp);
+        }
         TextView note = Ui.text(ctx, access
-                        ? "控制手机当前播放的媒体；耳机自带触控仍由系统处理。"
+                        ? "通过系统媒体会话控制播放；耳机自带触控仍由系统处理。"
                         : "开启通知使用权后，可直接在应用内控制手机媒体播放。",
                 12, ctx.getColor(R.color.text3), false);
         note.setLineSpacing(0f, 1.2f);
@@ -604,6 +698,13 @@ public final class DevicePage extends Page {
         mr.addView(next, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         mc.addView(mr);
         addCard("媒体控制", mc);
+    }
+
+    /** Refreshes the now-playing line on bind only (never polls). */
+    private void bindMediaInfo() {
+        if (mediaInfo == null) return;
+        String np = rt.mediaNowPlaying();
+        syncText(mediaInfo, np == null || np.isEmpty() ? "控制手机当前播放的媒体" : np);
     }
 
     /** Shared battery history card shown on every brand's info tab once two samples exist. */
@@ -1329,6 +1430,7 @@ public final class DevicePage extends Page {
         }
         if (tpRenameBtn != null) tpRenameBtn.setEnabled(conn == PodRuntime.Connection.CONNECTED);
         bindBatteryHistory();
+        bindMediaInfo();
     }
 
     // ---- Xiaomi / Redmi / POCO layout --------------------------------------
@@ -1408,37 +1510,64 @@ public final class DevicePage extends Page {
         boolean tabAudio = conn == PodRuntime.Connection.CONNECTED && deviceTab == 1;
         boolean tabAdv = conn == PodRuntime.Connection.CONNECTED && deviceTab == 2;
         boolean tabInfo = conn == PodRuntime.Connection.CONNECTED && deviceTab == 3;
+        PodRuntime.XiaomiAdvanced adv = xs.adv;
 
-        if (tabControl && xs.noiseMode >= 0) {
-            LinearLayout nc = Ui.column(ctx);
-            String[] labels = {"关闭", "降噪", "通透"};
-            xmNoiseSeg = new SegmentedControl(ctx, labels, xs.noiseMode <= 2 ? xs.noiseMode : -1,
-                    i -> rt.xiaomiSetNoise(i));
-            LinearLayout.LayoutParams nlp = Ui.matchWrap();
-            nlp.topMargin = Ui.dp(ctx, 6);
-            nc.addView(xmNoiseSeg, nlp);
-            TextView hint = Ui.text(ctx, "切换后会读回确认；建议双耳佩戴时操作。", 12, ctx.getColor(R.color.text3), false);
-            hint.setLineSpacing(0f, 1.2f);
-            nc.addView(hint);
-            if (xs.noiseMode > 0 && xs.noiseLevel >= 0) {
-                nc.addView(Ui.divider(ctx));
-                LinearLayout.LayoutParams llp = Ui.matchWrap();
-                llp.topMargin = Ui.dp(ctx, 8);
-                final int[] levelValues = XiaomiProtocol.noiseLevelValues(xs.noiseMode);
-                String[] levelLabels = XiaomiProtocol.noiseLevelNames(xs.noiseMode);
-                nc.addView(Ui.text(ctx, "降噪等级（因机型而异）", 13, ctx.getColor(R.color.sub), false), llp);
-                int lv = XiaomiProtocol.noiseLevelIndex(xs.noiseMode, xs.noiseLevel);
-                xmNoiseLevelSeg = new SegmentedControl(ctx, levelLabels, lv,
-                        i -> rt.xiaomiSetNoiseLevel(levelValues[i]));
-                LinearLayout.LayoutParams nllp = Ui.matchWrap();
-                nllp.topMargin = Ui.dp(ctx, 6);
-                nc.addView(xmNoiseLevelSeg, nllp);
+        // ---- Tab 0: 控制 ------------------------------------------------------
+        if (tabControl) {
+            if (xs.noiseMode >= 0) {
+                LinearLayout nc = Ui.column(ctx);
+                String[] labels = {"关闭", "降噪", "通透"};
+                xmNoiseSeg = new SegmentedControl(ctx, labels, xs.noiseMode <= 2 ? xs.noiseMode : -1,
+                        i -> rt.xiaomiSetNoise(i));
+                LinearLayout.LayoutParams nlp = Ui.matchWrap();
+                nlp.topMargin = Ui.dp(ctx, 6);
+                nc.addView(xmNoiseSeg, nlp);
+                TextView hint = Ui.text(ctx, "切换后会读回确认；建议双耳佩戴时操作。", 12, ctx.getColor(R.color.text3), false);
+                hint.setLineSpacing(0f, 1.2f);
+                nc.addView(hint);
+                if (xs.noiseMode > 0 && xs.noiseLevel >= 0) {
+                    nc.addView(Ui.divider(ctx));
+                    LinearLayout.LayoutParams llp = Ui.matchWrap();
+                    llp.topMargin = Ui.dp(ctx, 8);
+                    final int[] levelValues = XiaomiProtocol.noiseLevelValues(xs.noiseMode);
+                    String[] levelLabels = XiaomiProtocol.noiseLevelNames(xs.noiseMode);
+                    if (xs.noiseMode == XiaomiProtocol.NOISE_TRANSPARENCY) {
+                        // Compact labels so the four segments fit narrow screens without clipping.
+                        levelLabels = new String[]{"标准", "人声", "环境", "人声+"};
+                    }
+                    nc.addView(Ui.text(ctx, "降噪等级（因机型而异）", 13, ctx.getColor(R.color.sub), false), llp);
+                    int lv = XiaomiProtocol.noiseLevelIndex(xs.noiseMode, xs.noiseLevel);
+                    xmNoiseLevelSeg = new SegmentedControl(ctx, levelLabels, lv,
+                            i -> rt.xiaomiSetNoiseLevel(levelValues[i]));
+                    LinearLayout.LayoutParams nllp = Ui.matchWrap();
+                    nllp.topMargin = Ui.dp(ctx, 6);
+                    nc.addView(xmNoiseLevelSeg, nllp);
+                }
+                addCard("降噪模式", nc);
             }
-            addCard("降噪模式", nc);
+
+            addMediaControlCard();
+
+            LinearLayout fc = Ui.column(ctx);
+            TextView note = Ui.text(ctx, "让左耳、右耳或充电盒响铃，请先取出耳机；再次点击停止。", 13, ctx.getColor(R.color.sub), false);
+            note.setLineSpacing(0f, 1.2f);
+            fc.addView(note);
+            xmFindBtn = Ui.button(ctx, "查找耳机（响铃）", true);
+            Ui.clickable(xmFindBtn, () -> rt.xiaomiFind(!rt.xiaomi().ringing));
+            LinearLayout.LayoutParams blp = Ui.wrap();
+            blp.topMargin = Ui.dp(ctx, 10);
+            fc.addView(xmFindBtn, blp);
+            addCard("查找耳机", fc);
+
+            LinearLayout common = Ui.column(ctx);
+            addXiaomiAdvSwitch(common, xs, XiaomiProtocol.CONFIG_DUAL_CONNECTION, "双连接", "同时连接两台设备");
+            addXiaomiAdvSwitch(common, xs, XiaomiProtocol.CONFIG_LOW_LATENCY, "低延迟 / 游戏模式", "降低音频延迟，适合游戏");
+            addXiaomiAdvSwitch(common, xs, XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME, "自适应音量", "按环境自动调整音量");
+            addXiaomiAdvSwitch(common, xs, XiaomiProtocol.CONFIG_AUTO_ANC, "自动降噪", "根据环境自动切换降噪");
+            if (common.getChildCount() > 0) addCard("常用开关", common);
         }
 
-        if (tabControl) addMediaControlCard();
-
+        // ---- Tab 1: 音效 ------------------------------------------------------
         if (tabAudio && xs.eqPreset >= 0) {
             LinearLayout ec = Ui.column(ctx);
             int[] presets = XiaomiProtocol.COMMON_EQ_PRESETS;
@@ -1457,19 +1586,45 @@ public final class DevicePage extends Page {
         if (tabAudio && xs.customEq != null && xs.customEq.bandCount > 0) {
             XiaomiProtocol.CustomEq ceq = xs.customEq;
             int lim = ceq.maxDb > 0 ? ceq.maxDb : 10;
+            String currentSig = gainsSignature(ceq.gains);
+            String devKey = xiaomiEqDeviceKey(xs);
+            boolean firstForDevice = !devKey.equals(xmEqDeviceKey) || xmEqDraft == null || xmEqDraft.length != ceq.bandCount;
+            if (firstForDevice) {
+                // First build for this device (or after disconnect): start from device values.
+                xmEqDeviceKey = devKey;
+                xmEqDraft = ceq.gains.clone();
+                xmEqDirty = false;
+                clearXmEqPending();
+                xmEqStateSig = currentSig;
+            } else if (xmEqPending) {
+                // Keep draft + pending state across rebuilds; do not touch stateSig.
+            } else if (!xmEqDirty) {
+                // Clean draft follows external device changes made while this tab was hidden.
+                if (!currentSig.equals(xmEqStateSig)) {
+                    xmEqDraft = ceq.gains.clone();
+                    xmEqStateSig = currentSig;
+                }
+            } else {
+                // Dirty draft survives tab switches; record the latest device baseline.
+                xmEqStateSig = currentSig;
+            }
+
             LinearLayout ce = Ui.column(ctx);
             TextView info = Ui.text(ctx, "自定义均衡 · " + ceq.bandCount + " 段 · ±" + lim + " dB", 13, ctx.getColor(R.color.sub), false);
             info.setLineSpacing(0f, 1.2f);
             ce.addView(info);
-            xmEqDraft = ceq.gains.clone();
-            xmEqStateSig = gainsSignature(ceq.gains);
             xmEqBandSliders = new Ui.Slider[ceq.bandCount];
             for (int i = 0; i < ceq.bandCount; i++) {
                 final int idx = i;
                 Ui.Slider sl = Ui.slider(ctx, XiaomiProtocol.customEqFreqLabel(ceq.freqHz[i]), -lim, lim,
-                        ceq.clampGain(ceq.gains[i]), v -> {
-                            if (binding) return;
-                            if (xmEqDraft != null && idx < xmEqDraft.length) xmEqDraft[idx] = v;
+                        ceq.clampGain(xmEqDraft[i]), v -> {
+                            if (binding || xmEqPending) return;
+                            if (xmEqDraft == null || idx >= xmEqDraft.length) return;
+                            xmEqDraft[idx] = Math.max(-lim, Math.min(lim, v));
+                            PodRuntime.XiaomiState cur = rt.xiaomi();
+                            xmEqDirty = cur.customEq == null
+                                    || !gainsSignature(xmEqDraft).equals(gainsSignature(cur.customEq.gains));
+                            syncXmEqUi();
                         });
                 ce.addView(sl.view);
                 xmEqBandSliders[i] = sl;
@@ -1477,85 +1632,99 @@ public final class DevicePage extends Page {
             LinearLayout row = Ui.row(ctx);
             row.setPadding(0, Ui.dp(ctx, 8), 0, 0);
             TextView applyEq = Ui.button(ctx, "应用自定义均衡", true);
+            xmEqApplyBtn = applyEq;
             Ui.clickable(applyEq, () -> {
-                if (binding) return;
-                if (xmEqDraft != null) rt.xiaomiSetCustomEqGains(xmEqDraft.clone());
+                if (binding || xmEqPending || xmEqDraft == null) return;
+                PodRuntime.XiaomiState snap = rt.xiaomi();
+                if (snap.customEq == null || snap.customEq.gains == null) return;
+                String liveSig = gainsSignature(snap.customEq.gains);
+                int[] target = xmEqDraft.clone();
+                String targetSig = gainsSignature(target);
+                if (targetSig.equals(liveSig)) {
+                    xmEqDirty = false;
+                    syncXmEqUi();
+                    return;
+                }
+                xmEqPending = true;
+                xmEqPendingKind = XM_EQ_PENDING_APPLY;
+                xmEqPendingFromSig = liveSig;
+                xmEqPendingTargetSig = targetSig;
+                xmEqPendingSnap = snap;
+                xmEqPendingUpdatedAt = snap.updatedAt;
+                xmEqPendingAt = System.currentTimeMillis();
+                xmEqErrorAtApply = snap.error == null ? "" : snap.error;
+                xmEqDirty = true;
+                syncXmEqUi();
+                rt.xiaomiSetCustomEqGains(target.clone());
             });
             row.addView(applyEq);
             TextView resetEq = Ui.button(ctx, "重置", false);
-            Ui.clickable(resetEq, () -> { if (!binding) rt.xiaomiResetCustomEq(); });
+            xmEqResetBtn = resetEq;
+            Ui.clickable(resetEq, () -> {
+                if (binding || xmEqPending) return;
+                PodRuntime.XiaomiState snap = rt.xiaomi();
+                if (snap.customEq == null || snap.customEq.gains == null) return;
+                String liveSig = gainsSignature(snap.customEq.gains);
+                String targetSig = gainsSignature(new int[snap.customEq.bandCount]);
+                xmEqPending = true;
+                xmEqPendingKind = XM_EQ_PENDING_RESET;
+                xmEqPendingFromSig = liveSig;
+                xmEqPendingTargetSig = targetSig;
+                xmEqPendingSnap = snap;
+                xmEqPendingUpdatedAt = snap.updatedAt;
+                xmEqPendingAt = System.currentTimeMillis();
+                xmEqErrorAtApply = snap.error == null ? "" : snap.error;
+                xmEqDirty = true;
+                syncXmEqUi();
+                rt.xiaomiResetCustomEq();
+            });
             LinearLayout.LayoutParams rlp = Ui.wrap();
             rlp.setMarginStart(Ui.dp(ctx, 8));
             row.addView(resetEq, rlp);
             ce.addView(row);
-            TextView hint = Ui.text(ctx, "调节后点击“应用”，系统会写入并读回确认。", 12, ctx.getColor(R.color.text3), false);
-            hint.setLineSpacing(0f, 1.2f);
+            xmEqHintView = Ui.text(ctx, XM_EQ_HINT_IDLE, 12, ctx.getColor(R.color.text3), false);
+            xmEqHintView.setLineSpacing(0f, 1.2f);
             LinearLayout.LayoutParams hlp = Ui.matchWrap();
             hlp.topMargin = Ui.dp(ctx, 6);
-            ce.addView(hint, hlp);
-            addCard("自定义均衡器", ce);
+            ce.addView(xmEqHintView, hlp);
+            syncXmEqUi();
+            addCollapsibleCard("自定义均衡器", ce, "xm_eq", false, foldState);
         }
 
-        LinearLayout audioGroup = Ui.column(ctx);
-        LinearLayout callGroup = Ui.column(ctx);
-        LinearLayout miscGroup = Ui.column(ctx);
-        if (conn == PodRuntime.Connection.CONNECTED) {
-            PodRuntime.XiaomiAdvanced adv = xs.adv;
-            if (adv.sceneMode >= 0) {
-                LinearLayout sc = Ui.column(ctx);
-                String[] labels = {"关闭", "标准", "音乐", "视频", "游戏", "有声书"};
-                xmSceneChoice = Ui.selectableChoices(ctx, "场景", labels, adv.sceneMode,
-                        i -> rt.xiaomiSetSceneMode(i));
-                sc.addView(xmSceneChoice.view);
-                TextView hint = Ui.text(ctx, "按内容类型优化音效。", 12, ctx.getColor(R.color.text3), false);
-                LinearLayout.LayoutParams hlp = Ui.matchWrap();
-                hlp.topMargin = Ui.dp(ctx, 6);
-                sc.addView(hint, hlp);
-                addSubGroup(audioGroup, "场景渲染", sc);
-            }
-            if (adv.spatialMode >= 0) {
-                LinearLayout sp = Ui.column(ctx);
-                String[] labels = {"小米空间音频", "Dolby"};
-                xmSpatialChoice = Ui.selectableChoices(ctx, "空间音频模式", labels, Math.max(0, Math.min(1, adv.spatialMode)),
-                        i -> rt.xiaomiSetSpatialMode(i));
-                sp.addView(xmSpatialChoice.view);
-                TextView hint = Ui.text(ctx, "在小米空间音频与 Dolby 之间切换。", 12, ctx.getColor(R.color.text3), false);
-                LinearLayout.LayoutParams hlp = Ui.matchWrap();
-                hlp.topMargin = Ui.dp(ctx, 6);
-                sp.addView(hint, hlp);
-                addSubGroup(audioGroup, "小米空间音频 / Dolby", sp);
-            }
-            if (adv.immersion >= 0) {
-                LinearLayout im = Ui.column(ctx);
-                String[] labels = {"关闭", "飞机", "地铁", "高铁"};
-                xmImmersionChoice = Ui.selectableChoices(ctx, "通勤沉浸", labels, Math.max(0, Math.min(3, adv.immersion)),
-                        i -> rt.xiaomiSetImmersion(i));
-                im.addView(xmImmersionChoice.view);
-                TextView hint = Ui.text(ctx, "按交通工具自动调整降噪与音效（需双耳佩戴）。", 12, ctx.getColor(R.color.text3), false);
-                LinearLayout.LayoutParams hlp = Ui.matchWrap();
-                hlp.topMargin = Ui.dp(ctx, 6);
-                im.addView(hint, hlp);
-                addSubGroup(audioGroup, "通勤沉浸", im);
-            }
-            if (adv.spatialAudioRaw >= 0) {
+        if (tabAudio) {
+            LinearLayout audioGroup = Ui.column(ctx);
+            if (adv.spatialAudioRaw >= 0 || adv.spatialMode >= 0) {
                 LinearLayout sa = Ui.column(ctx);
-                View row1 = Ui.switchItem(ctx, "空间音频", "开启空间音频效果",
-                        XiaomiProtocol.spatialAudioEnabled(adv.spatialAudioRaw),
-                        on -> { if (!binding) rt.xiaomiSetSpatialAudio(on); });
-                xmSpatialAudioSwitch = lastSwitch(row1);
-                sa.addView(row1);
-                sa.addView(Ui.divider(ctx));
-                View row2 = Ui.switchItem(ctx, "头部追踪", "随头部转动调整声场方向",
-                        XiaomiProtocol.spatialHeadTracking(adv.spatialAudioRaw),
-                        on -> { if (!binding) rt.xiaomiSetHeadTracking(on); });
-                xmHeadTrackingSwitch = lastSwitch(row2);
-                sa.addView(row2);
-                sa.addView(Ui.divider(ctx));
-                xmSpatialPrefChoice = Ui.selectableChoices(ctx, "音质偏好", new String[]{"高音质", "低延迟"},
-                        Math.min(1, XiaomiProtocol.spatialAudioPreference(adv.spatialAudioRaw)),
-                        i -> rt.xiaomiSetSpatialPreference(i));
-                sa.addView(xmSpatialPrefChoice.view);
-                TextView hint = Ui.text(ctx, "需要耳机支持；切换后会读回确认。", 12, ctx.getColor(R.color.text3), false);
+                if (adv.spatialAudioRaw >= 0) {
+                    View row1 = Ui.switchItem(ctx, "空间音频", "开启空间音频效果",
+                            XiaomiProtocol.spatialAudioEnabled(adv.spatialAudioRaw),
+                            on -> { if (!binding) rt.xiaomiSetSpatialAudio(on); });
+                    xmSpatialAudioSwitch = lastSwitch(row1);
+                    sa.addView(row1);
+                }
+                if (adv.spatialMode >= 0) {
+                    if (sa.getChildCount() > 0) sa.addView(Ui.divider(ctx));
+                    xmSpatialChoice = Ui.selectableChoices(ctx, "空间音频模式", new String[]{"小米空间音频", "Dolby"},
+                            Math.max(0, Math.min(1, adv.spatialMode)),
+                            i -> rt.xiaomiSetSpatialMode(i));
+                    sa.addView(xmSpatialChoice.view);
+                }
+                if (adv.spatialAudioRaw >= 0) {
+                    if (sa.getChildCount() > 0) sa.addView(Ui.divider(ctx));
+                    View row2 = Ui.switchItem(ctx, "头部追踪", "随头部转动调整声场方向",
+                            XiaomiProtocol.spatialHeadTracking(adv.spatialAudioRaw),
+                            on -> { if (!binding) rt.xiaomiSetHeadTracking(on); });
+                    xmHeadTrackingSwitch = lastSwitch(row2);
+                    sa.addView(row2);
+                    if (sa.getChildCount() > 0) sa.addView(Ui.divider(ctx));
+                    xmSpatialPrefChoice = Ui.selectableChoices(ctx, "音质偏好", new String[]{"高音质", "低延迟"},
+                            Math.min(1, XiaomiProtocol.spatialAudioPreference(adv.spatialAudioRaw)),
+                            i -> rt.xiaomiSetSpatialPreference(i));
+                    sa.addView(xmSpatialPrefChoice.view);
+                }
+                TextView hint = Ui.text(ctx, adv.spatialAudioRaw >= 0
+                        ? "需要耳机支持；切换后会读回确认。"
+                        : "在小米空间音频与 Dolby 之间切换。", 12, ctx.getColor(R.color.text3), false);
                 hint.setLineSpacing(0f, 1.2f);
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 6);
@@ -1578,156 +1747,36 @@ public final class DevicePage extends Page {
                 }
                 addSubGroup(audioGroup, "个性化空间音频", ps);
             }
-            if (tabAdv && adv.swimLength >= 1) {
-                LinearLayout sw = Ui.column(ctx);
-                xmSwimChoice = Ui.selectableChoices(ctx, "泳池长度", new String[]{"25 米", "50 米"},
-                        adv.swimLength == 2 ? 1 : (adv.swimLength == 1 ? 0 : -1),
-                        i -> rt.xiaomiSetSwimLength(i == 0 ? 1 : 2));
-                sw.addView(xmSwimChoice.view);
-                String note = adv.swimLength == 255
-                        ? "当前为自定义泳池长度；选择 25 米 / 50 米会覆盖。"
-                        : "按泳池长度校准游泳数据。";
-                TextView hint = Ui.text(ctx, note, 12, ctx.getColor(R.color.text3), false);
-                hint.setLineSpacing(0f, 1.2f);
+            if (adv.sceneMode >= 0) {
+                LinearLayout sc = Ui.column(ctx);
+                String[] labels = {"关闭", "标准", "音乐", "视频", "游戏", "有声书"};
+                xmSceneChoice = Ui.selectableChoices(ctx, "场景", labels, adv.sceneMode,
+                        i -> rt.xiaomiSetSceneMode(i));
+                sc.addView(xmSceneChoice.view);
+                TextView hint = Ui.text(ctx, "按内容类型优化音效。", 12, ctx.getColor(R.color.text3), false);
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 6);
-                sw.addView(hint, hlp);
-                addSubGroup(miscGroup, "泳池长度", sw);
+                sc.addView(hint, hlp);
+                addSubGroup(audioGroup, "场景渲染", sc);
             }
-            if (adv.cycleLeft >= 0 && adv.cycleRight >= 0) {
-                LinearLayout cc = Ui.column(ctx);
-                TextView hint = Ui.text(ctx, "长按耳机切换时依次循环的模式（左右耳分别设置，至少保留一种）。",
-                        12, ctx.getColor(R.color.text3), false);
-                hint.setLineSpacing(0f, 1.2f);
-                cc.addView(hint);
-                final int[] bits = {1, 2, 4};
-                final String[] modeNames = {"关闭", "降噪", "通透"};
-                final String[] earNames = {"左耳", "右耳"};
-                for (int side = 0; side < 2; side++) {
-                    LinearLayout row = Ui.row(ctx);
-                    row.setGravity(Gravity.CENTER_VERTICAL);
-                    LinearLayout.LayoutParams rlp = Ui.matchWrap();
-                    rlp.topMargin = Ui.dp(ctx, 8);
-                    TextView ear = Ui.text(ctx, earNames[side], 13, ctx.getColor(R.color.sub), false);
-                    ear.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(ctx, 42), ViewGroup.LayoutParams.WRAP_CONTENT));
-                    row.addView(ear);
-                    for (int j = 0; j < 3; j++) {
-                        final int sideF = side;
-                        final int bit = bits[j];
-                        int mask = side == 0 ? adv.cycleLeft : adv.cycleRight;
-                        TextView chip = Ui.chip(ctx, modeNames[j], (mask & bit) != 0);
-                        Ui.clickable(chip, () -> {
-                            if (binding) return;
-                            PodRuntime.XiaomiAdvanced cur = rt.xiaomi().adv;
-                            int curMask = sideF == 0 ? cur.cycleLeft : cur.cycleRight;
-                            int next = curMask ^ bit;
-                            if (next == 0) return; // keep at least one mode in the cycle
-                            rt.xiaomiSetNoiseCycle(sideF, next);
-                        });
-                        LinearLayout.LayoutParams clp = Ui.wrap();
-                        clp.setMarginEnd(Ui.dp(ctx, 7));
-                        row.addView(chip, clp);
-                        xmCycleChips[side][j] = chip;
-                    }
-                    cc.addView(row, rlp);
-                }
-                addSubGroup(callGroup, "长按降噪循环", cc);
-            }
-            if (adv.callAnswer >= 0) {
-                LinearLayout ca = Ui.column(ctx);
-                int[] codes = {0, 5, 10, 15, 255};
-                String[] labels = new String[codes.length];
-                for (int i = 0; i < codes.length; i++) labels[i] = XiaomiProtocol.autoAnswerDelayName(codes[i]);
-                xmCallAnswerChoice = Ui.selectableChoices(ctx, "自动接听延时", labels, callAnswerIndex(adv.callAnswer),
-                        i -> rt.xiaomiSetCallAnswer(codes[i]));
-                ca.addView(xmCallAnswerChoice.view);
-                TextView hint = Ui.text(ctx, "来电等待指定时间后自动接听。", 12, ctx.getColor(R.color.text3), false);
+            if (adv.immersion >= 0) {
+                LinearLayout im = Ui.column(ctx);
+                String[] labels = {"关闭", "飞机", "地铁", "高铁"};
+                xmImmersionChoice = Ui.selectableChoices(ctx, "通勤沉浸", labels, Math.max(0, Math.min(3, adv.immersion)),
+                        i -> rt.xiaomiSetImmersion(i));
+                im.addView(xmImmersionChoice.view);
+                TextView hint = Ui.text(ctx, "按交通工具自动调整降噪与音效（需双耳佩戴）。", 12, ctx.getColor(R.color.text3), false);
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 6);
-                ca.addView(hint, hlp);
-                addSubGroup(callGroup, "自动接听延时", ca);
+                im.addView(hint, hlp);
+                addSubGroup(audioGroup, "通勤沉浸", im);
             }
-            if (adv.dialogueDuration >= 0) {
-                LinearLayout dc = Ui.column(ctx);
-                String[] labels = {"10 秒", "20 秒", "30 秒"};
-                xmDialogueChoice = Ui.selectableChoices(ctx, "连续对话时长", labels,
-                        Math.max(0, Math.min(2, adv.dialogueDuration)),
-                        i -> rt.xiaomiSetDialogueDuration(i));
-                dc.addView(xmDialogueChoice.view);
-                TextView hint = Ui.text(ctx, "语音助手连续对话的等待时长。", 12, ctx.getColor(R.color.text3), false);
-                LinearLayout.LayoutParams hlp = Ui.matchWrap();
-                hlp.topMargin = Ui.dp(ctx, 6);
-                dc.addView(hint, hlp);
-                addSubGroup(callGroup, "连续对话时长", dc);
-            }
-            if (adv.promptVolume >= 0 && adv.promptVolumeMin >= 0 && adv.promptVolumeMax >= adv.promptVolumeMin) {
-                LinearLayout pv = Ui.column(ctx);
-                int cur = Math.max(adv.promptVolumeMin, Math.min(adv.promptVolumeMax, adv.promptVolume));
-                xmPromptVolSlider = Ui.slider(ctx, "提示音音量（" + adv.promptVolumeMin + "–" + adv.promptVolumeMax + "）",
-                        adv.promptVolumeMin, adv.promptVolumeMax, cur, v -> rt.xiaomiSetPromptVolume(v));
-                pv.addView(xmPromptVolSlider.view);
-                TextView hint = Ui.text(ctx, "调节提示音音量。", 12, ctx.getColor(R.color.text3), false);
-                LinearLayout.LayoutParams hlp = Ui.matchWrap();
-                hlp.topMargin = Ui.dp(ctx, 4);
-                pv.addView(hint, hlp);
-                addSubGroup(callGroup, "提示音音量", pv);
-            }
-            boolean anyCaseSound = false;
-            for (int k = 0; k < 3; k++) {
-                if (adv.caseVolumes[k] >= 0 && adv.caseSteps[k] >= 1) anyCaseSound = true;
-            }
-            if (anyCaseSound) {
-                LinearLayout cc = Ui.column(ctx);
-                for (int k = 0; k < 3; k++) {
-                    if (adv.caseVolumes[k] < 0 || adv.caseSteps[k] < 1) continue;
-                    final int kind = k;
-                    int max = adv.caseSteps[k] - 1;
-                    int val = Math.max(0, Math.min(max, adv.caseVolumes[k]));
-                    Ui.Slider sl = Ui.slider(ctx, XiaomiProtocol.caseSoundKindName(k) + "提示音音量（0–" + max + "）",
-                            0, max, val, v -> { if (!binding) rt.xiaomiSetCaseSoundVolume(kind, v); });
-                    cc.addView(sl.view);
-                    xmCaseSoundSliders[k] = sl;
-                }
-                TextView hint = Ui.text(ctx, "分别调节开盖、合盖与充电提示音音量。",
-                        12, ctx.getColor(R.color.text3), false);
-                hint.setLineSpacing(0f, 1.2f);
-                LinearLayout.LayoutParams hlp = Ui.matchWrap();
-                hlp.topMargin = Ui.dp(ctx, 4);
-                cc.addView(hint, hlp);
-                addSubGroup(callGroup, "充电盒提示音", cc);
-            }
+            addXiaomiAdvSwitch(audioGroup, xs, XiaomiProtocol.CONFIG_VIRTUAL_SURROUND, "虚拟环绕", "空间环绕效果");
+            addXiaomiAdvSwitch(audioGroup, xs, XiaomiProtocol.CONFIG_ADAPTIVE_SOUND, "自适应音效", "按耳道与佩戴状态调整音效");
+            if (audioGroup.getChildCount() > 0) addCard("空间音频与音效", audioGroup);
         }
 
-        if (conn == PodRuntime.Connection.CONNECTED) {
-            final int[] advIds = {XiaomiProtocol.CONFIG_AUTO_ANSWER, XiaomiProtocol.CONFIG_DUAL_CONNECTION,
-                    XiaomiProtocol.CONFIG_LOW_LATENCY, XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME,
-                    XiaomiProtocol.CONFIG_AUTO_ANC, XiaomiProtocol.CONFIG_VIRTUAL_SURROUND,
-                    XiaomiProtocol.CONFIG_ADAPTIVE_SOUND, XiaomiProtocol.CONFIG_PROMPT_SOUNDS,
-                    XiaomiProtocol.CONFIG_PERSONALIZED_NOISE, XiaomiProtocol.CONFIG_AUDIBILITY_ADAPTATION,
-                    XiaomiProtocol.CONFIG_SMART_NOISE, XiaomiProtocol.CONFIG_ASSISTANT_WAKE};
-            final String[] advLabels = {"自动接听", "双连接", "低延迟 / 游戏模式", "自适应音量", "自动降噪", "虚拟环绕",
-                    "自适应音效", "提示音", "个性化降噪", "可听度自适应", "智能降噪", "语音助手唤醒"};
-            final String[] advSubs = {"来电自动接听", "同时连接两台设备", "降低音频延迟，适合游戏",
-                    "按环境自动调整音量", "根据环境自动切换降噪", "空间环绕效果",
-                    "按耳道与佩戴状态调整音效", "操作与状态提示音",
-                    "针对个人耳道定制降噪", "按环境自动调整可听度",
-                    "智能识别环境噪声", "语音助手常驻唤醒"};
-            LinearLayout adv = Ui.column(ctx);
-            for (int i = 0; i < advIds.length; i++) {
-                int val = xiaomiBoolValue(xs, advIds[i]);
-                if (val < 0) continue;
-                final int id = advIds[i];
-                View row = Ui.switchItem(ctx, advLabels[i], advSubs[i], val == 1,
-                        on -> { if (!binding) rt.xiaomiSetConfigBool(id, on); });
-                xmAdvSwitches.put(id, lastSwitch(row));
-                addSeparated(adv, row);
-            }
-            if (adv.getChildCount() > 0 && tabControl) addCard("常用开关", adv);
-        }
-
-        if (tabInfo) buildFirmwareCard(true);
-        if (tabAudio && audioGroup.getChildCount() > 0) addCard("空间音频与音效", audioGroup);
-
+        // ---- Tab 2: 高级 ------------------------------------------------------
         if (tabAdv) {
             if (xs.hasTouch()) {
                 LinearLayout tc = Ui.column(ctx);
@@ -1770,54 +1819,184 @@ public final class DevicePage extends Page {
                 }
                 addCard("触控设置", tc);
             }
+
+            if (adv.fitSupport == 1) {
+                LinearLayout fit = Ui.column(ctx);
+                TextView note = Ui.text(ctx, "点击开始后手机会播放低频测试音并让耳机测量贴合度，请保持双耳佩戴；收到左右耳结果后自动结束。",
+                        13, ctx.getColor(R.color.sub), false);
+                note.setLineSpacing(0f, 1.2f);
+                fit.addView(note);
+                xmFitStatus = Ui.text(ctx, "", 14, ctx.getColor(R.color.text), true);
+                LinearLayout.LayoutParams slp = Ui.matchWrap();
+                slp.topMargin = Ui.dp(ctx, 10);
+                fit.addView(xmFitStatus, slp);
+                LinearLayout resRow = Ui.row(ctx);
+                LinearLayout.LayoutParams rlp = Ui.matchWrap();
+                rlp.topMargin = Ui.dp(ctx, 8);
+                xmFitLeft = Ui.text(ctx, "左耳：未测试", 14, ctx.getColor(R.color.sub), false);
+                resRow.addView(xmFitLeft, Ui.weight());
+                xmFitRight = Ui.text(ctx, "右耳：未测试", 14, ctx.getColor(R.color.sub), false);
+                resRow.addView(xmFitRight);
+                fit.addView(resRow, rlp);
+                xmFitBtn = Ui.button(ctx, "开始贴合度测试", true);
+                Ui.clickable(xmFitBtn, () -> {
+                    if (binding) return;
+                    if (rt.xiaomi().adv.fitRunning) rt.xiaomiStopFitTest();
+                    else rt.xiaomiStartFitTest();
+                });
+                LinearLayout.LayoutParams blp = Ui.wrap();
+                blp.topMargin = Ui.dp(ctx, 10);
+                fit.addView(xmFitBtn, blp);
+                addCard("耳塞贴合度测试", fit);
+            }
+
+            // 通话与提示音：循环模式、自动接听（开关与延时同卡）、连续对话时长
+            LinearLayout callGroup = Ui.column(ctx);
+            if (adv.cycleLeft >= 0 && adv.cycleRight >= 0) {
+                LinearLayout cc = Ui.column(ctx);
+                TextView hint = Ui.text(ctx, "长按耳机切换时依次循环的模式（左右耳分别设置，至少保留一种）。",
+                        12, ctx.getColor(R.color.text3), false);
+                hint.setLineSpacing(0f, 1.2f);
+                cc.addView(hint);
+                final int[] bits = {1, 2, 4};
+                final String[] modeNames = {"关闭", "降噪", "通透"};
+                final String[] earNames = {"左耳", "右耳"};
+                for (int side = 0; side < 2; side++) {
+                    LinearLayout row = Ui.row(ctx);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    LinearLayout.LayoutParams rlp = Ui.matchWrap();
+                    rlp.topMargin = Ui.dp(ctx, 8);
+                    TextView ear = Ui.text(ctx, earNames[side], 13, ctx.getColor(R.color.sub), false);
+                    ear.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(ctx, 42), ViewGroup.LayoutParams.WRAP_CONTENT));
+                    row.addView(ear);
+                    for (int j = 0; j < 3; j++) {
+                        final int sideF = side;
+                        final int bit = bits[j];
+                        int mask = side == 0 ? adv.cycleLeft : adv.cycleRight;
+                        TextView chip = Ui.chip(ctx, modeNames[j], (mask & bit) != 0);
+                        Ui.clickable(chip, () -> {
+                            if (binding) return;
+                            PodRuntime.XiaomiAdvanced cur = rt.xiaomi().adv;
+                            int curMask = sideF == 0 ? cur.cycleLeft : cur.cycleRight;
+                            int next = curMask ^ bit;
+                            if (next == 0) return; // keep at least one mode in the cycle
+                            rt.xiaomiSetNoiseCycle(sideF, next);
+                        });
+                        LinearLayout.LayoutParams clp = Ui.wrap();
+                        clp.setMarginEnd(Ui.dp(ctx, 7));
+                        row.addView(chip, clp);
+                        xmCycleChips[side][j] = chip;
+                    }
+                    cc.addView(row, rlp);
+                }
+                addSubGroup(callGroup, "长按降噪循环", cc);
+            }
+            addXiaomiAdvSwitch(callGroup, xs, XiaomiProtocol.CONFIG_AUTO_ANSWER, "自动接听", "来电自动接听");
+            if (adv.callAnswer >= 0) {
+                LinearLayout ca = Ui.column(ctx);
+                int[] codes = {0, 5, 10, 15, 255};
+                String[] labels = new String[codes.length];
+                for (int i = 0; i < codes.length; i++) labels[i] = XiaomiProtocol.autoAnswerDelayName(codes[i]);
+                xmCallAnswerChoice = Ui.selectableChoices(ctx, "自动接听延时", labels, callAnswerIndex(adv.callAnswer),
+                        i -> rt.xiaomiSetCallAnswer(codes[i]));
+                ca.addView(xmCallAnswerChoice.view);
+                TextView hint = Ui.text(ctx, "来电等待指定时间后自动接听。", 12, ctx.getColor(R.color.text3), false);
+                LinearLayout.LayoutParams hlp = Ui.matchWrap();
+                hlp.topMargin = Ui.dp(ctx, 6);
+                ca.addView(hint, hlp);
+                addSubGroup(callGroup, "自动接听延时", ca);
+            }
+            if (adv.dialogueDuration >= 0) {
+                LinearLayout dc = Ui.column(ctx);
+                String[] labels = {"10 秒", "20 秒", "30 秒"};
+                xmDialogueChoice = Ui.selectableChoices(ctx, "连续对话时长", labels,
+                        Math.max(0, Math.min(2, adv.dialogueDuration)),
+                        i -> rt.xiaomiSetDialogueDuration(i));
+                dc.addView(xmDialogueChoice.view);
+                TextView hint = Ui.text(ctx, "语音助手连续对话的等待时长。", 12, ctx.getColor(R.color.text3), false);
+                LinearLayout.LayoutParams hlp = Ui.matchWrap();
+                hlp.topMargin = Ui.dp(ctx, 6);
+                dc.addView(hint, hlp);
+                addSubGroup(callGroup, "连续对话时长", dc);
+            }
+            if (callGroup.getChildCount() > 0) addCard("通话与提示音", callGroup);
+
+            // 提示音（默认折叠）：提示音开关、提示音音量与充电盒提示音
+            LinearLayout toneCol = Ui.column(ctx);
+            addXiaomiAdvSwitch(toneCol, xs, XiaomiProtocol.CONFIG_PROMPT_SOUNDS, "提示音", "操作与状态提示音");
+            if (adv.promptVolume >= 0 && adv.promptVolumeMin >= 0 && adv.promptVolumeMax >= adv.promptVolumeMin) {
+                if (toneCol.getChildCount() > 0) toneCol.addView(Ui.divider(ctx));
+                int cur = Math.max(adv.promptVolumeMin, Math.min(adv.promptVolumeMax, adv.promptVolume));
+                xmPromptVolSlider = Ui.slider(ctx, "提示音音量（" + adv.promptVolumeMin + "–" + adv.promptVolumeMax + "）",
+                        adv.promptVolumeMin, adv.promptVolumeMax, cur, v -> rt.xiaomiSetPromptVolume(v));
+                toneCol.addView(xmPromptVolSlider.view);
+                TextView hint = Ui.text(ctx, "调节提示音音量。", 12, ctx.getColor(R.color.text3), false);
+                LinearLayout.LayoutParams hlp = Ui.matchWrap();
+                hlp.topMargin = Ui.dp(ctx, 4);
+                toneCol.addView(hint, hlp);
+            }
+            boolean anyCaseSound = false;
+            for (int k = 0; k < 3; k++) {
+                if (adv.caseVolumes[k] >= 0 && adv.caseSteps[k] >= 1) anyCaseSound = true;
+            }
+            if (anyCaseSound) {
+                if (toneCol.getChildCount() > 0) toneCol.addView(Ui.divider(ctx));
+                TextView caseTitle = Ui.text(ctx, "充电盒提示音", 14, ctx.getColor(R.color.text), true);
+                LinearLayout.LayoutParams ctlp = Ui.matchWrap();
+                ctlp.topMargin = Ui.dp(ctx, 6);
+                ctlp.bottomMargin = Ui.dp(ctx, 2);
+                toneCol.addView(caseTitle, ctlp);
+                for (int k = 0; k < 3; k++) {
+                    if (adv.caseVolumes[k] < 0 || adv.caseSteps[k] < 1) continue;
+                    final int kind = k;
+                    int max = adv.caseSteps[k] - 1;
+                    int val = Math.max(0, Math.min(max, adv.caseVolumes[k]));
+                    Ui.Slider sl = Ui.slider(ctx, XiaomiProtocol.caseSoundKindName(k) + "提示音音量（0–" + max + "）",
+                            0, max, val, v -> { if (!binding) rt.xiaomiSetCaseSoundVolume(kind, v); });
+                    toneCol.addView(sl.view);
+                    xmCaseSoundSliders[k] = sl;
+                }
+                TextView hint = Ui.text(ctx, "分别调节开盖、合盖与充电提示音音量。",
+                        12, ctx.getColor(R.color.text3), false);
+                hint.setLineSpacing(0f, 1.2f);
+                LinearLayout.LayoutParams hlp = Ui.matchWrap();
+                hlp.topMargin = Ui.dp(ctx, 4);
+                toneCol.addView(hint, hlp);
+            }
+            if (toneCol.getChildCount() > 0) addCollapsibleCard("提示音", toneCol, "xm_tone", false, foldState);
+
+            // 运动
+            LinearLayout miscGroup = Ui.column(ctx);
+            if (adv.swimLength >= 1) {
+                LinearLayout sw = Ui.column(ctx);
+                xmSwimChoice = Ui.selectableChoices(ctx, "泳池长度", new String[]{"25 米", "50 米"},
+                        adv.swimLength == 2 ? 1 : (adv.swimLength == 1 ? 0 : -1),
+                        i -> rt.xiaomiSetSwimLength(i == 0 ? 1 : 2));
+                sw.addView(xmSwimChoice.view);
+                String note = adv.swimLength == 255
+                        ? "当前为自定义泳池长度；选择 25 米 / 50 米会覆盖。"
+                        : "按泳池长度校准游泳数据。";
+                TextView hint = Ui.text(ctx, note, 12, ctx.getColor(R.color.text3), false);
+                hint.setLineSpacing(0f, 1.2f);
+                LinearLayout.LayoutParams hlp = Ui.matchWrap();
+                hlp.topMargin = Ui.dp(ctx, 6);
+                sw.addView(hint, hlp);
+                addSubGroup(miscGroup, "泳池长度", sw);
+            }
+            if (miscGroup.getChildCount() > 0) addCard("运动", miscGroup);
+
+            // 高级降噪与语音助手
+            LinearLayout advNoise = Ui.column(ctx);
+            addXiaomiAdvSwitch(advNoise, xs, XiaomiProtocol.CONFIG_PERSONALIZED_NOISE, "个性化降噪", "针对个人耳道定制降噪");
+            addXiaomiAdvSwitch(advNoise, xs, XiaomiProtocol.CONFIG_AUDIBILITY_ADAPTATION, "可听度自适应", "按环境自动调整可听度");
+            addXiaomiAdvSwitch(advNoise, xs, XiaomiProtocol.CONFIG_SMART_NOISE, "智能降噪", "智能识别环境噪声");
+            addXiaomiAdvSwitch(advNoise, xs, XiaomiProtocol.CONFIG_ASSISTANT_WAKE, "语音助手唤醒", "语音助手常驻唤醒");
+            if (advNoise.getChildCount() > 0) addCard("高级降噪与语音助手", advNoise);
         }
 
-        if (tabAdv && xs.adv.fitSupport == 1) {
-            LinearLayout fit = Ui.column(ctx);
-            TextView note = Ui.text(ctx, "点击开始后手机会播放低频测试音并让耳机测量贴合度，请保持双耳佩戴；收到左右耳结果后自动结束。",
-                    13, ctx.getColor(R.color.sub), false);
-            note.setLineSpacing(0f, 1.2f);
-            fit.addView(note);
-            xmFitStatus = Ui.text(ctx, "", 14, ctx.getColor(R.color.text), true);
-            LinearLayout.LayoutParams slp = Ui.matchWrap();
-            slp.topMargin = Ui.dp(ctx, 10);
-            fit.addView(xmFitStatus, slp);
-            LinearLayout resRow = Ui.row(ctx);
-            LinearLayout.LayoutParams rlp = Ui.matchWrap();
-            rlp.topMargin = Ui.dp(ctx, 8);
-            xmFitLeft = Ui.text(ctx, "左耳：未测试", 14, ctx.getColor(R.color.sub), false);
-            resRow.addView(xmFitLeft, Ui.weight());
-            xmFitRight = Ui.text(ctx, "右耳：未测试", 14, ctx.getColor(R.color.sub), false);
-            resRow.addView(xmFitRight);
-            fit.addView(resRow, rlp);
-            xmFitBtn = Ui.button(ctx, "开始贴合度测试", true);
-            Ui.clickable(xmFitBtn, () -> {
-                if (binding) return;
-                if (rt.xiaomi().adv.fitRunning) rt.xiaomiStopFitTest();
-                else rt.xiaomiStartFitTest();
-            });
-            LinearLayout.LayoutParams blp = Ui.wrap();
-            blp.topMargin = Ui.dp(ctx, 10);
-            fit.addView(xmFitBtn, blp);
-            addCard("耳塞贴合度测试", fit);
-        }
-
-        if (tabAdv && callGroup.getChildCount() > 0) addCard("通话与提示音", callGroup);
-        if (tabAdv && miscGroup.getChildCount() > 0) addCard("运动", miscGroup);
-
-        if (tabControl) {
-            LinearLayout fc = Ui.column(ctx);
-            TextView note = Ui.text(ctx, "让左耳、右耳或充电盒响铃，请先取出耳机；再次点击停止。", 13, ctx.getColor(R.color.sub), false);
-            note.setLineSpacing(0f, 1.2f);
-            fc.addView(note);
-            xmFindBtn = Ui.button(ctx, "查找耳机（响铃）", true);
-            Ui.clickable(xmFindBtn, () -> rt.xiaomiFind(!rt.xiaomi().ringing));
-            LinearLayout.LayoutParams blp = Ui.wrap();
-            blp.topMargin = Ui.dp(ctx, 10);
-            fc.addView(xmFindBtn, blp);
-            addCard("查找耳机", fc);
-        }
+        // ---- Tab 3: 信息 ------------------------------------------------------
         if (tabInfo) {
+            buildFirmwareCard(true);
             LinearLayout ic = Ui.column(ctx);
             addSeparated(ic, Ui.kv(ctx, "名称", xs.displayName()));
             addSeparated(ic, Ui.kv(ctx, "协议", "小米 / Redmi / POCO"));
@@ -1851,6 +2030,93 @@ public final class DevicePage extends Page {
             case XiaomiProtocol.CONFIG_ASSISTANT_WAKE: return xs.adv.assistantWake;
             default: return -1;
         }
+    }
+
+    /** Adds one Xiaomi CONFIG_* switch row when the device reported it; returns true when added. */
+    private boolean addXiaomiAdvSwitch(LinearLayout col, PodRuntime.XiaomiState xs, int configId, String label, String sub) {
+        int val = xiaomiBoolValue(xs, configId);
+        if (val < 0) return false;
+        View row = Ui.switchItem(ctx, label, sub, val == 1,
+                on -> { if (!binding) rt.xiaomiSetConfigBool(configId, on); });
+        xmAdvSwitches.put(configId, lastSwitch(row));
+        addSeparated(col, row);
+        return true;
+    }
+
+    private String xiaomiEqDeviceKey(PodRuntime.XiaomiState xs) {
+        int bands = xs == null || xs.customEq == null ? 0 : xs.customEq.bandCount;
+        return rt.address() + ":" + bands;
+    }
+
+    /** Drops every EQ draft/pending reference (device change, disconnect, or custom EQ unsupported). */
+    private void resetXmEqState() {
+        xmEqDeviceKey = null;
+        xmEqDraft = null;
+        xmEqDirty = false;
+        xmEqStateSig = "";
+        clearXmEqPending();
+    }
+
+    private void clearXmEqPending() {
+        xmEqPending = false;
+        xmEqPendingKind = 0;
+        xmEqPendingFromSig = null;
+        xmEqPendingTargetSig = null;
+        xmEqPendingSnap = null;
+        xmEqPendingUpdatedAt = 0;
+        xmEqPendingAt = 0;
+        xmEqErrorAtApply = "";
+    }
+
+    /** Copies the device's current EQ gains into the draft and syncs band sliders. */
+    private void syncXmEqToDevice(PodRuntime.XiaomiState xs) {
+        XiaomiProtocol.CustomEq eq = xs == null ? null : xs.customEq;
+        if (eq == null || eq.gains == null) return;
+        xmEqDraft = eq.gains.clone();
+        if (xmEqBandSliders != null && xmEqBandSliders.length == xmEqDraft.length) {
+            for (int i = 0; i < xmEqBandSliders.length; i++) {
+                if (xmEqBandSliders[i] != null) xmEqBandSliders[i].bind(eq.clampGain(xmEqDraft[i]));
+            }
+        }
+    }
+
+    /** Single place that enables/disables custom EQ controls and picks the hint copy. */
+    private void syncXmEqUi() {
+        boolean pending = xmEqPending;
+        if (xmEqApplyBtn != null) {
+            xmEqApplyBtn.setEnabled(!pending);
+            xmEqApplyBtn.setAlpha(pending ? 0.55f : 1f);
+        }
+        if (xmEqResetBtn != null) {
+            xmEqResetBtn.setEnabled(!pending);
+            xmEqResetBtn.setAlpha(pending ? 0.55f : 1f);
+        }
+        if (xmEqBandSliders != null) {
+            for (Ui.Slider sl : xmEqBandSliders) {
+                if (sl != null) sl.bar.setEnabled(!pending);
+            }
+        }
+        if (xmEqHintView != null) {
+            String hint;
+            if (pending) {
+                hint = xmEqPendingKind == XM_EQ_PENDING_RESET ? XM_EQ_HINT_RESETTING : XM_EQ_HINT_APPLYING;
+            } else if (xmEqDirty) {
+                hint = XM_EQ_HINT_DIRTY;
+            } else {
+                hint = XM_EQ_HINT_IDLE;
+            }
+            syncText(xmEqHintView, hint);
+        }
+    }
+
+    /** Ends a pending apply/reset and snaps the draft to whatever the device currently reports. */
+    private void finishXmEqPending(PodRuntime.XiaomiState xs, String sig, String hintOverride) {
+        clearXmEqPending();
+        xmEqDirty = false;
+        xmEqStateSig = sig;
+        syncXmEqToDevice(xs);
+        syncXmEqUi();
+        if (hintOverride != null) syncText(xmEqHintView, hintOverride);
     }
 
     private static String gainsSignature(int[] gains) {
@@ -1966,13 +2232,28 @@ public final class DevicePage extends Page {
                 sl.bind(Math.max(0, Math.min(adv.caseSteps[k] - 1, adv.caseVolumes[k])));
             }
         }
-        if (xs.customEq != null && xmEqBandSliders != null && xmEqBandSliders.length == xs.customEq.bandCount) {
+        if (xs.customEq != null) {
             String sig = gainsSignature(xs.customEq.gains);
-            if (!sig.equals(xmEqStateSig) && !eqBandsDragging()) {
-                xmEqStateSig = sig;
-                xmEqDraft = xs.customEq.gains.clone();
-                for (int i = 0; i < xmEqBandSliders.length; i++) {
-                    xmEqBandSliders[i].bind(xs.customEq.clampGain(xmEqDraft[i]));
+            if (xmEqPending) {
+                // Pending apply/reset: keep the user's draft until the device confirms or fails.
+                long now = System.currentTimeMillis();
+                boolean snapshotAdvanced = xs != xmEqPendingSnap && xs.updatedAt != xmEqPendingUpdatedAt;
+                boolean wroteError = xs != xmEqPendingSnap && sig.equals(xmEqPendingFromSig)
+                        && xs.error != null && xs.error.contains("均衡");
+                if (sig.equals(xmEqPendingTargetSig)) {
+                    finishXmEqPending(xs, sig, null);
+                } else if (snapshotAdvanced || !sig.equals(xmEqPendingFromSig)) {
+                    finishXmEqPending(xs, sig, null);
+                } else if (wroteError) {
+                    finishXmEqPending(xs, sig, null);
+                } else if (now - xmEqPendingAt > XM_EQ_PENDING_TIMEOUT_MS) {
+                    finishXmEqPending(xs, sig, XM_EQ_HINT_TIMEOUT);
+                }
+                // Otherwise keep pending state; never overwrite draft/sliders while waiting.
+            } else if (xmEqBandSliders != null && xmEqBandSliders.length == xs.customEq.bandCount) {
+                if (!sig.equals(xmEqStateSig) && !eqBandsDragging()) {
+                    xmEqStateSig = sig;
+                    if (!xmEqDirty) syncXmEqToDevice(xs);
                 }
             }
         }
@@ -2012,6 +2293,7 @@ public final class DevicePage extends Page {
         }
         bindFirmwareCard();
         bindBatteryHistory();
+        bindMediaInfo();
     }
 
     // ---- firmware update card ----------------------------------------------
@@ -2314,6 +2596,7 @@ public final class DevicePage extends Page {
         if (earAutoSwitch != null) syncSwitch(earAutoSwitch, rt.earAuto());
         bindHeartRate(st);
         bindFirmwareCard();
+        bindMediaInfo();
     }
 
     private void bindBattery(int index, int level, boolean charging) {

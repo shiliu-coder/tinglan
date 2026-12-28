@@ -17,6 +17,8 @@ public final class BatteryRingView extends View {
     private final Paint valuePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF oval = new RectF();
+    private final float baseValueSize;
+    private final float baseLabelSize;
     private int level = -1;
     private boolean charging;
     private float shown = -1f;
@@ -36,10 +38,12 @@ public final class BatteryRingView extends View {
         valuePaint.setColor(c.getColor(R.color.text));
         valuePaint.setTextAlign(Paint.Align.CENTER);
         valuePaint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        valuePaint.setTextSize(27f * c.getResources().getDisplayMetrics().scaledDensity);
+        baseValueSize = 27f * c.getResources().getDisplayMetrics().scaledDensity;
+        valuePaint.setTextSize(baseValueSize);
         labelPaint.setColor(c.getColor(R.color.sub));
         labelPaint.setTextAlign(Paint.Align.CENTER);
-        labelPaint.setTextSize(10f * c.getResources().getDisplayMetrics().scaledDensity);
+        baseLabelSize = 10f * c.getResources().getDisplayMetrics().scaledDensity;
+        labelPaint.setTextSize(baseLabelSize);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
@@ -48,7 +52,7 @@ public final class BatteryRingView extends View {
     }
 
     public void set(int level, boolean charging) {
-        int next = Math.max(0, Math.min(100, level));
+        int next = level < 0 ? -1 : Math.max(0, Math.min(100, level));
         if (next == this.level && charging == this.charging) return;
         boolean chargingChanged = charging != this.charging;
         this.level = next;
@@ -57,8 +61,8 @@ public final class BatteryRingView extends View {
             animator.cancel();
             animator = null;
         }
-        if (!isAttachedToWindow() || chargingChanged) {
-            shown = next;
+        if (next < 0 || !isAttachedToWindow() || chargingChanged) {
+            shown = next < 0 ? -1f : next;
             invalidate();
             return;
         }
@@ -97,6 +101,10 @@ public final class BatteryRingView extends View {
         float w = getWidth();
         float h = getHeight();
         if (w <= 0 || h <= 0) return;
+        // Fit text to the ring width: 104dp at default font scale keeps 27sp/10sp,
+        // while the 78dp preview ring and large font scales shrink to stay inside.
+        valuePaint.setTextSize(Math.min(baseValueSize, w * 0.30f));
+        labelPaint.setTextSize(Math.min(baseLabelSize, w * 0.115f));
         float stroke = Math.max(6f, w * 0.075f);
         arcPaint.setStrokeWidth(stroke);
         trackPaint.setStrokeWidth(stroke);

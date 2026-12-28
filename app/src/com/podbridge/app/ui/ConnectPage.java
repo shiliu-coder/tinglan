@@ -32,7 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Tab 3: permissions, paired devices, in-app pairing and connection control. */
+/** Tab 2 (设备): permissions, paired devices, in-app pairing and connection control. */
 public final class ConnectPage extends Page {
     private static final class FoundDevice {
         final BluetoothDevice device;
@@ -63,6 +63,7 @@ public final class ConnectPage extends Page {
     // in-app discovery / pairing state
     private final Map<String, FoundDevice> found = new LinkedHashMap<>();
     private boolean scanning;
+    private boolean scanAfterPermission;
     private boolean pairing;
     private String pairingAddress;
     private String pairingName;
@@ -241,9 +242,11 @@ public final class ConnectPage extends Page {
         }
         if (!granted(Manifest.permission.BLUETOOTH_SCAN) || !granted(Manifest.permission.BLUETOOTH_CONNECT)
                 || !granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            scanAfterPermission = true;
             host.requestCorePermissions();
             return;
         }
+        scanAfterPermission = false;
         BluetoothAdapter a = adapter();
         if (a == null) {
             pairingError = "此设备不支持蓝牙";
@@ -317,6 +320,13 @@ public final class ConnectPage extends Page {
     }
 
     @Override
+    public void onPermissionResult() {
+        if (!scanAfterPermission) return;
+        scanAfterPermission = false;
+        if (permOk() && rt.isBluetoothEnabled()) startScan();
+    }
+
+    @Override
     public void onDestroy() {
         try {
             main.removeCallbacks(pairingTimeout);
@@ -386,6 +396,7 @@ public final class ConnectPage extends Page {
             LinearLayout pc = Ui.column(ctx);
             if (!ok) {
                 permRow = Ui.itemRow(ctx, "蓝牙权限", "需要蓝牙连接、扫描（与定位）权限", "授权", true, host::requestCorePermissions);
+                Ui.clickable(permRow.view, host::requestCorePermissions);
                 pc.addView(permRow.view);
             }
             if (!bt) {
@@ -438,7 +449,7 @@ public final class ConnectPage extends Page {
         }
         boolean fallbackAll = !primary.isEmpty() ? showAllDevices : !all.isEmpty();
         List<PodRuntime.DeviceEntry> shown = fallbackAll ? all : primary;
-        if (bt) {
+        if (bt && ok) {
             LinearLayout pd = Ui.column(ctx);
             if (shown.isEmpty()) {
                 pd.addView(Ui.text(ctx, "还没有已配对的耳机。可以在下方直接扫描新设备，或先在系统蓝牙里配对。", 13, ctx.getColor(R.color.sub), false));
@@ -648,7 +659,10 @@ public final class ConnectPage extends Page {
         badge.setBackground(bg);
         r.addView(badge, new LinearLayout.LayoutParams(Ui.dp(ctx, 40), Ui.dp(ctx, 40)));
         LinearLayout text = Ui.column(ctx);
-        text.addView(Ui.text(ctx, title, 15.5f, ctx.getColor(R.color.text), connected));
+        TextView titleView = Ui.text(ctx, title, 15.5f, ctx.getColor(R.color.text), connected);
+        titleView.setMaxLines(1);
+        titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        text.addView(titleView);
         TextView s = Ui.text(ctx, sub, 12, ctx.getColor(R.color.sub), false);
         s.setLineSpacing(0f, 1.15f);
         s.setMaxLines(2);
@@ -701,9 +715,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.0.1" : v;
+            return v == null ? "2.0.2" : v;
         } catch (Throwable e) {
-            return "2.0.1";
+            return "2.0.2";
         }
     }
 
@@ -716,6 +730,7 @@ public final class ConnectPage extends Page {
             Ui.styleButton(ctx, permRow.button, ok ? "已开启" : "授权", !ok);
             permRow.button.setEnabled(!ok);
             permRow.button.setAlpha(ok ? 0.4f : 1f);
+            permRow.view.setEnabled(!ok);
         }
         if (errorView != null) {
             String err = (conn == PodRuntime.Connection.DISCONNECTED && rt.error() != null) ? rt.error() : "";

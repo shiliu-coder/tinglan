@@ -3,6 +3,7 @@ package com.podbridge.app.ui;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -23,11 +24,13 @@ import java.util.function.IntConsumer;
 
 /** Apple-style view helpers shared by all pages (cards, rows, buttons, chips, sliders). */
 public final class Ui {
+    // Contrast-checked accents: light accents carry white text (≥6.2:1 on white and on
+    // their own accentSoft), dark accents carry dark #111111 text (≥6.2:1).
     private static final int[] ACCENT_LIGHT = {
-            0xFF007AFF, 0xFF0A8F9E, 0xFFAF52DE, 0xFFFF9500, 0xFFFF2D55, 0xFF248A3D,
+            0xFF005FBE, 0xFF006A6F, 0xFF7A2FB0, 0xFF9A4A00, 0xFFB81834, 0xFF1B6E2E,
     };
     private static final int[] ACCENT_DARK = {
-            0xFF0A84FF, 0xFF40C8E0, 0xFFBF5AF2, 0xFFFF9F0A, 0xFFFF375F, 0xFF30D158,
+            0xFF5AA9FF, 0xFF5FD3E3, 0xFFD08BF5, 0xFFFFB84D, 0xFFFF6B8A, 0xFF4CD964,
     };
 
     private Ui() {
@@ -52,7 +55,7 @@ public final class Ui {
     }
 
     public static int onAccentColor(Context c) {
-        return 0xFFFFFFFF;
+        return isNight(c) ? 0xFF111111 : 0xFFFFFFFF;
     }
 
     public static RippleDrawable rippleCapsule(Context c, int bgColor, int rippleColor) {
@@ -269,13 +272,36 @@ public final class Ui {
     }
 
     public static LinearLayout kv(Context c, String label, String value) {
-        LinearLayout r = row(c);
+        // Width heuristic only covers a full-screen page using the standard
+        // Page.addCard / Page.addCollapsibleCard chrome (16dp outer margin + 16dp card
+        // padding per side ≈ 64dp). Split-screen, multi-window and freeform windows are
+        // intentionally out of scope and may take the wrong branch.
+        String lbl = label == null ? "" : label;
+        String val = value == null ? "" : value;
+        float avail = c.getResources().getDisplayMetrics().widthPixels - dp(c, 64);
+        Paint measure = new Paint();
+        measure.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15f,
+                c.getResources().getDisplayMetrics()));
+        float needed = measure.measureText(lbl) + measure.measureText(val) + dp(c, 12);
+        boolean stack = val.length() > 16 || needed > avail * 0.92f;
+        LinearLayout r = stack ? column(c) : row(c);
         r.setPadding(0, dp(c, 10), 0, dp(c, 10));
         r.setMinimumHeight(dp(c, 44));
-        r.addView(text(c, label, 15, c.getColor(R.color.sub), false), weight());
-        TextView v = text(c, value, 15, c.getColor(R.color.text), false);
-        v.setGravity(Gravity.END);
-        r.addView(v, wrap());
+        if (stack) {
+            if (!lbl.isEmpty()) {
+                TextView l = text(c, lbl, 13, c.getColor(R.color.sub), false);
+                l.setLineSpacing(0f, 1.2f);
+                r.addView(l, matchWrap());
+            }
+            TextView v = text(c, val, 15, c.getColor(R.color.text), false);
+            v.setLineSpacing(0f, 1.2f);
+            r.addView(v, matchWrap());
+        } else {
+            r.addView(text(c, lbl, 15, c.getColor(R.color.sub), false), weight());
+            TextView v = text(c, val, 15, c.getColor(R.color.text), false);
+            v.setGravity(Gravity.END);
+            r.addView(v, wrap());
+        }
         return r;
     }
 
@@ -299,6 +325,8 @@ public final class Ui {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMarginStart(dp(c, 12));
         r.addView(sw, lp);
+        // Whole-row touch target; the switch keeps its own tap target.
+        clickable(r, sw::toggle);
         return r;
     }
 

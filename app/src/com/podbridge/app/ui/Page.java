@@ -103,6 +103,10 @@ public abstract class Page {
         return false;
     }
 
+    /** Called after a runtime permission request returns to the activity. */
+    public void onPermissionResult() {
+    }
+
     /** Called by the activity whenever runtime state (or settings) changed. */
     public final void refresh() {
         try {
@@ -219,6 +223,7 @@ public abstract class Page {
                 ? Boolean.TRUE.equals(states.get(stateKey)) : defaultExpanded;
         LinearLayout header = Ui.row(ctx);
         header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(Ui.dp(ctx, 48));
         header.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 14), Ui.dp(ctx, 20), Ui.dp(ctx, 6));
         TextView tv = Ui.text(ctx, title, 13, ctx.getColor(R.color.sub), false);
         tv.setTypeface(Ui.font(600));
