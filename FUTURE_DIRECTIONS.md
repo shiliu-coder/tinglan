@@ -37,11 +37,11 @@
    - 开盖弹窗继续走 BLE 近场广播；评估 CompanionDevicePresence 作为无 IRK 设备的补充（需系统支持）。
    - Android 16+ Live Updates 真机验证；桌面组件增加“一键切换降噪/查看固件”深链；Quick Settings Tile 增加长按跳转。
 
-### 3.2 多端与 Flutter 架构
+### 3.2 单端 Android 架构（已确定）
 
-- **Flutter 定位**：统一 UI/设计系统与纯 Dart 业务规则（品牌、版本、固件目录、诊断脱敏、更新元数据），通过 **MethodChannel/FFI 桥接原生协议核心**；Android 直接复用 `PodRuntime`/BLE 服务，桌面端使用 CoreBluetooth / WinRT / BlueZ 插件或平台通道，Web 保持无蓝牙的管理/诊断/演示模式（浏览器无经典 L2CAP/RFCOMM）。
-- **打包与发布**：GitHub Actions 六平台矩阵产出 APK、未签名 iOS（后续接入签名）、Web、macOS、Windows、Linux 产物；版本号与原生仓同步；更新元数据继续由 GitHub Releases 提供。
-- **代码共享**：把 `Brands` / `UpdateFeed` / `Firmware` / `Diag` 的规则表作为单一事实源（生成或镜像到 Java/Dart/Rust），避免三端版本漂移。
+- **路线**：后续只维护 Android 原生客户端（Java 协议核心 + 原生 View），不保留 Flutter/多端维护线；此前 Flutter 多端实验已停止维护。
+- **发布**：仅通过 Android APK + GitHub Releases 分发与自更新；版本号、固件目录与更新元数据以 Android 仓库为单一事实源。
+- **代码边界**：`core/` Rust 参考核心仅用于对拍测试与协议参考，不进入 APK；不引入 NDK，除非未来明确重启跨端/共享核心计划并经用户批准。
 
 ### 3.3 智能与本地模型（可选、隐私优先）
 
@@ -58,7 +58,7 @@
 ### 3.5 安全、隐私与供应链
 
 - 更新链路：继续 HTTPS 白名单 + 应用内流式下载 + SHA-256 + 包名/versionCode/签名证书校验；后续增加 GitHub Actions 构建的 **可复现构建 + 签名分离 + SBOM**，Release 附 `SHA256SUMS` 与构建证明（attestation）。
-- 模糊测试：对协议解析器（Java/Rust）与 Dart 解析器（版本/固件/JSON）接入 OSS-Fuzz 风格本地 fuzz 语料；每次发布跑完整单测 + 模拟器回归。
+- 模糊测试：对协议解析器（Java/Rust）与版本/固件/JSON 解析逻辑接入 OSS-Fuzz 风格本地 fuzz 语料；每次发布跑完整单测 + 模拟器回归。
 - 威胁模型：根目录 `SECURITY.md` 维护；每个版本做一次导出组件/权限/网络端点审计；诊断日志强制脱敏。
 - 许可证与合规：继续保持 `TingLan Source-Available License 1.0`（Apache-2.0 + 禁止 Anthropic/Claude 读取/训练/使用）；公开仓库仅作为分发渠道，严格保密需求走私有仓 + 书面许可。
 
@@ -68,11 +68,9 @@
 - 第三方耳机页增加媒体控制（播放/暂停/上一首/下一首，经 MediaController/通知使用权）、A2DP 播放状态与标准 BLE 扩展特征（0x2A28/0x2BED/0x2A50）。
 - Fast Pair 0xFE2C 电量被动解析（有则展示、无则静默）。
 - 开发者诊断：一键生成“问题摘要”（连接失败阶段、错误码、固件版本对比），支持保存到文件（SAF）。
-- Flutter：接入 MethodChannel 占位与平台能力探测；CI 六平台产物稳定化（签名为可选 Secrets）；Web 部署 GitHub Pages 预览。
 
 ### v1.2（中期）
 - Android 17 CDM 关联/断开路径与隐藏 API 回退；LE Audio 只读展示。
-- 桌面端 BLE 只读电量/设备信息（CoreBluetooth/WinRT/BlueZ 之一先落地）；Flutter 多端复用诊断/固件/更新。
 - 设备配置导出/导入（品牌、偏好、固件缓存），不包含密钥/序列号。
 - 自动化 Intent/Shortcuts 与 Wear OS 轻量伴侣原型。
 
@@ -83,7 +81,7 @@
 
 ## 5. 衡量指标
 
-- **质量**：连接成功率（真机矩阵）、崩溃率、CI 六平台通过率、单测数量（当前 Java 66 + Rust 86+1 + Flutter 7）、fuzz 无崩溃时长。
+- **质量**：连接成功率（真机矩阵）、崩溃率、Android 构建/测试通过率、单测数量（当前 Java 67 + Rust 86+1）、fuzz 无崩溃时长。
 - **体验**：首次连接步数、开盖弹窗延迟、耗电（前台服务唤醒次数）、包体大小。
 - **合规**：第三方许可清单 100% 覆盖、无密钥/隐私泄漏、每次发布附 SHA-256 与安全说明。
 
@@ -91,7 +89,7 @@
 
 - 建立多品牌识别与第三方 BLE 管理（OPPO/华为/vivo 等），补齐 ColorOS/HarmonyOS/OriginOS 权限引导。
 - 自更新闭环 + 安全校验 + 只读固件升级助手 + 开发者诊断 + Apple×极客 UI 壳子 + 完整法律/隐私/安全文档。
-- 独立 Flutter 多端工程、响应式壳子与纯 Dart 核心、六平台 CI、Web 实测渲染。
+- （已停止）独立 Flutter 多端实验工程；后续只维护 Android 原生版本。
 - 后续迭代按上述 P0/P1 顺序推进，每一步以真机/模拟器/CI 证据为准，不以文档替代实现。
 
 ### 3.6 与小米 Watch S3（Vela QuickApp）的衔接

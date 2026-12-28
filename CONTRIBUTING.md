@@ -35,8 +35,8 @@ DEBUG=1 ./build.sh   # debuggable variant with demo/preview extras
   tests for new protocol/version/JSON/brand logic.
 - Update `README.md` and `LEGAL.md`/`PRIVACY.md`/`SECURITY.md` when permissions,
   network endpoints, storage, or exported components change.
-- Flutter multi-platform app lives in a separate repository; keep feature names
-  and legal notices aligned.
+- This project is Android-only from 2.0.0 onward: do not add a Flutter/Dart
+  multi-platform app or revive the retired Flutter repository.
 
 ## Security
 
