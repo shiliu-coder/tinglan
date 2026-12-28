@@ -61,7 +61,9 @@ public final class SettingsPage extends Page {
     protected String key(Session.State st, PodRuntime.Connection conn) {
         StringBuilder k = new StringBuilder();
         k.append(conn.ordinal());
-        if (conn != PodRuntime.Connection.CONNECTED) return k.toString();
+        if (conn != PodRuntime.Connection.CONNECTED || rt.xiaomiMode()) {
+            return k.append('|').append(rt.xiaomiMode() ? 'x' : '-').toString();
+        }
         k.append('|');
         for (Object[] t : CONN_TOGGLES) {
             int id = (Integer) t[2];
@@ -185,13 +187,13 @@ public final class SettingsPage extends Page {
         addSeparated(ab, Ui.item(ctx, "桌面小组件", "电量 / 设备卡 / 状态条，添加到桌面", "添加", false, true, host::requestPinWidget));
         addCard("本应用行为", ab);
 
-        if (conn == PodRuntime.Connection.CONNECTED) {
+        if (conn == PodRuntime.Connection.CONNECTED && !rt.xiaomiMode()) {
             buildConnectedSections(st);
         }
 
         LinearLayout about = Ui.column(ctx);
         about.addView(Ui.kv(ctx, "PodBridge", appVersion()));
-        TextView desc = Ui.text(ctx, "Java 原生协议核心 + 原生界面；免 root 直连 AirPods。数据只保存在本机，不联网。", 12, ctx.getColor(R.color.sub), false);
+        TextView desc = Ui.text(ctx, "Java 原生协议核心 + 原生界面；免 root 直连 AirPods 与小米/Redmi 耳机。耳机数据只保存在本机；仅在主动点击“检查固件更新”时联网读取 Apple 支持页与公开固件表，不上传任何数据。", 12, ctx.getColor(R.color.sub), false);
         desc.setLineSpacing(0f, 1.2f);
         about.addView(desc);
         addCard("关于", about);
@@ -519,9 +521,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.6.1" : v;
+            return v == null ? "0.7.0" : v;
         } catch (Throwable e) {
-            return "0.6.1";
+            return "0.7.0";
         }
     }
 

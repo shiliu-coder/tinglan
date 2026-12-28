@@ -1,0 +1,464 @@
+package com.podbridge.app.core;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Xiaomi / Redmi / POCO earbuds RCSP control protocol (JieLi RCSP variant).
+ *
+ * Frame: FE DC BA | flags | opcode | length u16be | payload | EF.
+ * Flags: bit7 command, bit6 wants answer, low bits app id (1 auth, 4 settings).
+ * Command payload = sn | params; response payload = status | sn | data.
+ * Protocol facts from the published analysis of the Xiaomi Earbuds app
+ * (creeperkafasi/redmi-buds-linux, MIT; Omega-Destroyer/PairFree notes).
+ */
+public final class XiaomiProtocol {
+    private XiaomiProtocol() {
+    }
+
+    public static final int APP_AUTH = 1;
+    public static final int APP_SETTINGS = 4;
+
+    public static final int OP_GET_TARGET_INFO = 0x02;
+    public static final int OP_REBOOT = 0x03;
+    public static final int OP_SET_TARGET_INFO = 0x08;
+    public static final int OP_GET_RUN_INFO = 0x09;
+    public static final int OP_FIND_DEVICE = 0x42;
+    public static final int OP_AUTH_CHECK = 0x50;
+    public static final int OP_AUTH_RESULT = 0x51;
+    public static final int OP_SET_CONFIG = 0xF2;
+    public static final int OP_GET_CONFIG = 0xF3;
+    public static final int OP_NOTIFY_CONFIG = 0xF4;
+
+    public static final int STATUS_OK = 0;
+    public static final int STATUS_FAIL = 1;
+    public static final int STATUS_UNKNOWN_CMD = 2;
+    public static final int STATUS_BUSY = 3;
+    public static final int STATUS_PARAM_ERROR = 7;
+    public static final int STATUS_NOT_SUPPORTED = 9;
+
+    public static final int CONFIG_AUTO_ANSWER = 3;
+    public static final int CONFIG_DUAL_CONNECTION = 4;
+    public static final int CONFIG_EQ_PRESET = 7;
+    public static final int CONFIG_FIND_DEVICE = 9;
+    public static final int CONFIG_NOISE_CYCLE = 10;
+    public static final int CONFIG_NOISE_STATE = 11;
+    public static final int CONFIG_IN_EAR = 12;
+    public static final int CONFIG_SERIAL = 39;
+    public static final int CONFIG_LOW_LATENCY = 47;
+    public static final int CONFIG_CUSTOM_EQ = 55;
+    public static final int CONFIG_ADAPTIVE_VOLUME = 72;
+
+    public static final int NOISE_OFF = 0;
+    public static final int NOISE_ANC = 1;
+    public static final int NOISE_TRANSPARENCY = 2;
+
+    public static final int[] COMMON_EQ_PRESETS = {0, 1, 5, 6, 7, 10};
+
+    private static final int MAX_PAYLOAD = 16 * 1024;
+
+    public static String eqPresetName(int id) {
+        switch (id) {
+            case 0: return "均衡";
+            case 1: return "人声增强";
+            case 5: return "低音增强";
+            case 6: return "高音增强";
+            case 7: return "音量增强";
+            case 10: return "个性化";
+            case 11: return "经典";
+            case 12: return "发烧";
+            case 13: return "减少低音";
+            case 14: return "Harman AudioEFX";
+            case 15: return "Harman Master";
+            case 16: return "标准";
+            case 17: return "户外";
+            case 18: return "水下";
+            default: return "模式 " + id;
+        }
+    }
+
+    public static String noiseName(int mode) {
+        switch (mode) {
+            case NOISE_OFF: return "关闭";
+            case NOISE_ANC: return "降噪";
+            case NOISE_TRANSPARENCY: return "通透";
+            default: return "未知";
+        }
+    }
+
+    public static String statusName(int status) {
+        switch (status) {
+            case STATUS_OK: return "成功";
+            case STATUS_FAIL: return "失败";
+            case STATUS_UNKNOWN_CMD: return "未知命令";
+            case STATUS_BUSY: return "忙";
+            case 4: return "无资源";
+            case 5: return "校验错误";
+            case STATUS_PARAM_ERROR: return "参数错误";
+            case STATUS_NOT_SUPPORTED: return "不支持";
+            default: return "状态 " + status;
+        }
+    }
+
+    // ---- frames ------------------------------------------------------------
+
+    public static final class Frame {
+        public final int flags;
+        public final int opcode;
+        public final byte[] payload;
+
+        public Frame(int flags, int opcode, byte[] payload) {
+            this.flags = flags & 0xFF;
+            this.opcode = opcode & 0xFF;
+            this.payload = payload == null ? new byte[0] : payload;
+        }
+
+        public boolean isCommand() {
+            return (flags & 0x80) != 0;
+        }
+
+        public boolean wantsAnswer() {
+            return (flags & 0x40) != 0;
+        }
+
+        public int app() {
+            return flags & 0x0F;
+        }
+
+        /** Command sequence number, or response's answered sequence number. */
+        public int sequence() {
+            if (isCommand()) return payload.length > 0 ? payload[0] & 0xFF : -1;
+            return payload.length > 1 ? payload[1] & 0xFF : -1;
+        }
+
+        /** Response status (-1 for commands). */
+        public int status() {
+            return isCommand() ? -1 : (payload.length > 0 ? payload[0] & 0xFF : -1);
+        }
+
+        /** Params after the sequence/status header. */
+        public byte[] body() {
+            int skip = isCommand() ? 1 : 2;
+            if (payload.length <= skip) return new byte[0];
+            byte[] out = new byte[payload.length - skip];
+            System.arraycopy(payload, skip, out, 0, out.length);
+            return out;
+        }
+
+        public byte[] encode() {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(payload.length + 8);
+            out.write(0xFE);
+            out.write(0xDC);
+            out.write(0xBA);
+            out.write(flags);
+            out.write(opcode);
+            out.write((payload.length >>> 8) & 0xFF);
+            out.write(payload.length & 0xFF);
+            out.write(payload, 0, payload.length);
+            out.write(0xEF);
+            return out.toByteArray();
+        }
+
+        public static Frame command(int app, int opcode, int seq, byte[] params) {
+            byte[] p = params == null ? new byte[0] : params;
+            byte[] payload = new byte[1 + p.length];
+            payload[0] = (byte) seq;
+            System.arraycopy(p, 0, payload, 1, p.length);
+            return new Frame(0xC0 | (app & 0x0F), opcode, payload);
+        }
+
+        public static Frame answer(Frame to, byte[] params, int status) {
+            byte[] p = params == null ? new byte[0] : params;
+            byte[] payload = new byte[2 + p.length];
+            payload[0] = (byte) status;
+            payload[1] = (byte) to.sequence();
+            System.arraycopy(p, 0, payload, 2, p.length);
+            return new Frame(to.app(), to.opcode, payload);
+        }
+    }
+
+    /** Splits an RFCOMM byte stream into RCSP frames (handles split/coalesced reads). */
+    public static final class Parser {
+        private byte[] pending = new byte[0];
+
+        public void reset() {
+            pending = new byte[0];
+        }
+
+        public int pendingBytes() {
+            return pending.length;
+        }
+
+        public List<Frame> feed(byte[] chunk) {
+            List<Frame> frames = new ArrayList<>();
+            if (chunk == null || chunk.length == 0) return frames;
+            byte[] next = new byte[pending.length + chunk.length];
+            System.arraycopy(pending, 0, next, 0, pending.length);
+            System.arraycopy(chunk, 0, next, pending.length, chunk.length);
+            pending = next;
+            int pos = 0;
+            while (true) {
+                int start = findHead(pending, pos);
+                if (start < 0) {
+                    int keep = Math.max(pos, pending.length - 2);
+                    pending = copyRange(pending, keep, pending.length);
+                    break;
+                }
+                if (start + 7 > pending.length) {
+                    pending = copyRange(pending, start, pending.length);
+                    break;
+                }
+                int len = ((pending[start + 5] & 0xFF) << 8) | (pending[start + 6] & 0xFF);
+                if (len > MAX_PAYLOAD) {
+                    pos = start + 1;
+                    continue;
+                }
+                int total = 7 + len + 1;
+                if (start + total > pending.length) {
+                    pending = copyRange(pending, start, pending.length);
+                    break;
+                }
+                if ((pending[start + total - 1] & 0xFF) != 0xEF) {
+                    pos = start + 1;
+                    continue;
+                }
+                byte[] payload = new byte[len];
+                System.arraycopy(pending, start + 7, payload, 0, len);
+                frames.add(new Frame(pending[start + 3] & 0xFF, pending[start + 4] & 0xFF, payload));
+                pos = start + total;
+                if (pos >= pending.length) {
+                    pending = new byte[0];
+                    break;
+                }
+            }
+            return frames;
+        }
+
+        private static int findHead(byte[] data, int from) {
+            for (int i = Math.max(0, from); i <= data.length - 3; i++) {
+                if ((data[i] & 0xFF) == 0xFE && (data[i + 1] & 0xFF) == 0xDC && (data[i + 2] & 0xFF) == 0xBA) return i;
+            }
+            return -1;
+        }
+
+        private static byte[] copyRange(byte[] data, int from, int to) {
+            byte[] out = new byte[to - from];
+            System.arraycopy(data, from, out, 0, out.length);
+            return out;
+        }
+    }
+
+    // ---- GET_TARGET_INFO ---------------------------------------------------
+
+    public static final class Battery {
+        public final int level; // 0..100 or -1 unknown
+        public final boolean charging;
+
+        public Battery(int level, boolean charging) {
+            this.level = level;
+            this.charging = charging;
+        }
+    }
+
+    public static final class TargetInfo {
+        public String name;
+        public String version;
+        public int vendor = -1;
+        public int product = -1;
+        public int quantity = -1;
+        public Battery left = new Battery(-1, false);
+        public Battery right = new Battery(-1, false);
+        public Battery caseBattery = new Battery(-1, false);
+        public boolean mandatoryUpgrade;
+        public final Map<Integer, byte[]> raw = new LinkedHashMap<>();
+
+        public boolean hasMultiBattery() {
+            return left.level >= 0 || right.level >= 0 || caseBattery.level >= 0;
+        }
+
+        public String modelLabel() {
+            if (name != null && !name.isEmpty()) return name;
+            if (vendor >= 0 && product >= 0) {
+                return String.format(java.util.Locale.ROOT, "Xiaomi %04X:%04X", vendor, product);
+            }
+            return "Xiaomi 耳机";
+        }
+    }
+
+    public static TargetInfo parseTargetInfo(byte[] body) {
+        TargetInfo info = new TargetInfo();
+        if (body == null) return info;
+        int i = 0;
+        while (i + 2 <= body.length) {
+            int len = body[i] & 0xFF;
+            if (len < 1 || i + 1 + len > body.length) break;
+            int type = body[i + 1] & 0xFF;
+            byte[] value = new byte[len - 1];
+            System.arraycopy(body, i + 2, value, 0, value.length);
+            info.raw.put(type, value);
+            switch (type) {
+                case 0:
+                    info.name = trimNuls(new String(value, StandardCharsets.UTF_8));
+                    break;
+                case 1:
+                    info.version = formatVersion(value);
+                    break;
+                case 2:
+                    info.quantity = value.length > 0 ? value[0] & 0xFF : -1;
+                    break;
+                case 3:
+                    if (value.length >= 4) {
+                        info.vendor = ((value[0] & 0xFF) << 8) | (value[1] & 0xFF);
+                        info.product = ((value[2] & 0xFF) << 8) | (value[3] & 0xFF);
+                    }
+                    break;
+                case 5:
+                    info.mandatoryUpgrade = value.length > 0 && (value[0] & 0xFF) != 0;
+                    break;
+                case 7:
+                    if (value.length > 0) info.left = battery(value[0]);
+                    if (value.length > 1) info.right = battery(value[1]);
+                    if (value.length > 2) info.caseBattery = battery(value[2]);
+                    break;
+                default:
+                    break;
+            }
+            i += 1 + len;
+        }
+        if (!info.hasMultiBattery() && info.quantity >= 0) {
+            info.left = new Battery(info.quantity, false);
+        }
+        return info;
+    }
+
+    private static Battery battery(byte raw) {
+        int v = raw & 0xFF;
+        if (v == 0xFF) return new Battery(-1, false);
+        int level = v & 0x7F;
+        if (level > 100) return new Battery(-1, false);
+        return new Battery(level, (v & 0x80) != 0);
+    }
+
+    /** Target-info version bytes are decimal digits, one per nibble ("20 22 20 22" → 2.0.2.2.2.0.2.2). */
+    public static String formatVersion(byte[] value) {
+        if (value == null || value.length == 0) return null;
+        StringBuilder sb = new StringBuilder();
+        for (byte b : value) {
+            if (sb.length() > 0) sb.append('.');
+            int v = b & 0xFF;
+            sb.append(v >>> 4).append('.').append(v & 0x0F);
+        }
+        return sb.toString();
+    }
+
+    private static String trimNuls(String s) {
+        int end = s.length();
+        while (end > 0 && s.charAt(end - 1) == '\0') end--;
+        return s.substring(0, end).trim();
+    }
+
+    // ---- device config (0xF2 / 0xF3 / 0xF4) --------------------------------
+
+    public static final class ConfigItem {
+        public final int id;
+        public final byte[] value;
+
+        public ConfigItem(int id, byte[] value) {
+            this.id = id & 0xFFFF;
+            this.value = value == null ? new byte[0] : value;
+        }
+
+        public byte[] encode() {
+            byte[] out = new byte[3 + value.length];
+            out[0] = (byte) (value.length + 2);
+            out[1] = (byte) ((id >>> 8) & 0xFF);
+            out[2] = (byte) (id & 0xFF);
+            System.arraycopy(value, 0, out, 3, value.length);
+            return out;
+        }
+    }
+
+    /** Config answer TLVs: len(u8) | id(u16be) | value(len-2). Empty items are skipped. */
+    public static List<ConfigItem> parseConfig(byte[] body) {
+        List<ConfigItem> out = new ArrayList<>();
+        if (body == null) return out;
+        int at = 0;
+        while (at + 3 <= body.length) {
+            int len = body[at] & 0xFF;
+            if (len < 2 || at + 1 + len > body.length) break;
+            int id = ((body[at + 1] & 0xFF) << 8) | (body[at + 2] & 0xFF);
+            if (len > 2) {
+                byte[] value = new byte[len - 2];
+                System.arraycopy(body, at + 3, value, 0, value.length);
+                out.add(new ConfigItem(id, value));
+            }
+            at += 1 + len;
+        }
+        return out;
+    }
+
+    public static byte[] encodeConfigItems(List<ConfigItem> items) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (ConfigItem item : items) {
+            byte[] b = item.encode();
+            out.write(b, 0, b.length);
+        }
+        return out.toByteArray();
+    }
+
+    public static byte[] getConfigParams(int... ids) {
+        byte[] out = new byte[ids.length * 2];
+        for (int i = 0; i < ids.length; i++) {
+            out[i * 2] = (byte) ((ids[i] >>> 8) & 0xFF);
+            out[i * 2 + 1] = (byte) (ids[i] & 0xFF);
+        }
+        return out;
+    }
+
+    /** SET_TARGET_INFO vendor TLV that actually switches noise mode (0 off, 1 ANC, 2 transparency). */
+    public static byte[] noiseSwitchParams(int mode) {
+        return new byte[]{0x02, 0x04, (byte) mode};
+    }
+
+    /** Config id 9 find-device value: state 1 ring / 0 stop, side 1 left, 2 right, 3 both. */
+    public static byte[] findDeviceValue(boolean ring, int side) {
+        return new byte[]{(byte) (ring ? 1 : 0), (byte) side};
+    }
+
+    /** Config id 12 in-ear/case bits: bit0 right in case, bit1 left in case, bit2 right worn, bit3 left worn. */
+    public static final class InEarState {
+        public final boolean rightInCase, leftInCase, rightWorn, leftWorn;
+
+        InEarState(boolean rightInCase, boolean leftInCase, boolean rightWorn, boolean leftWorn) {
+            this.rightInCase = rightInCase;
+            this.leftInCase = leftInCase;
+            this.rightWorn = rightWorn;
+            this.leftWorn = leftWorn;
+        }
+
+        public String label() {
+            if (leftWorn && rightWorn) return "双耳佩戴";
+            if (leftWorn || rightWorn) return (leftWorn ? "左耳" : "右耳") + "佩戴";
+            if (leftInCase && rightInCase) return "双耳在盒";
+            if (leftInCase || rightInCase) return (leftInCase ? "左耳" : "右耳") + "在盒";
+            return "未佩戴";
+        }
+    }
+
+    public static InEarState parseInEar(int value) {
+        int v = value & 0xFF;
+        return new InEarState((v & 0x01) != 0, (v & 0x02) != 0, (v & 0x04) != 0, (v & 0x08) != 0);
+    }
+
+    public static boolean isXiaomiName(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(java.util.Locale.ROOT);
+        return n.contains("redmi") || n.contains("xiaomi") || n.contains("poco")
+                || n.contains("airdots") || n.contains("flipbuds") || n.contains("mibuds")
+                || n.contains("mi buds") || n.contains("openwear");
+    }
+}

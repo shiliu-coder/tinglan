@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** Desktop test suite for the pure-Java protocol core (no Android classes needed). */
@@ -61,6 +62,8 @@ public final class CoreTests {
         testGestures();
         testStreamAndFuzz();
         testHeartRate();
+        testXiaomi();
+        testFirmware();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -1086,6 +1089,210 @@ public final class CoreTests {
             List<byte[]> rest = d.feed(Arrays.copyOfRange(report, 9, report.length));
             eq(rest.size(), 1, "rest completes frame");
             eqHex(rest.get(0), Bytes.hex(report), "split HR frame intact");
+        });
+    }
+
+    // ---- Xiaomi / Redmi RCSP -----------------------------------------------
+    static void testXiaomi() {
+        check("Xiaomi/Redmi auth transform matches captured hardware vectors", () -> {
+            String[][] vectors = {
+                    {"385c2aecb03bfb32af3c54ec18db5c02", "99a16782b8e05df000099bc2cb3417bf"},
+                    {"1afe43fbfaaa3afb29d1e6053c7c9475", "f011ccd271c9d429d14bd4887d825611"},
+                    {"acbb8a57b2d58c8aa24d2fb232cbddb7", "e696a4c36f460b55ca6f5b8fb0a4c7f8"},
+            };
+            for (String[] v : vectors) {
+                eqHex(XiaomiAuth.respond(hex(v[0])), v[1], "auth " + v[0]);
+            }
+        });
+        check("Xiaomi RCSP frame encode/decode and fields", () -> {
+            XiaomiProtocol.Frame cmd = XiaomiProtocol.Frame.command(XiaomiProtocol.APP_SETTINGS,
+                    XiaomiProtocol.OP_GET_CONFIG, 0x2A, new byte[]{0x00, 0x07, 0x00, 0x0B});
+            eqHex(cmd.encode(), "FEDCBA" + "C4" + "F3" + "0005" + "2A0007000B" + "EF", "command frame");
+            ok(cmd.isCommand(), "is command");
+            ok(cmd.wantsAnswer(), "wants answer");
+            eq(cmd.app(), 4, "app id");
+            eq(cmd.sequence(), 0x2A, "sequence");
+            eq(cmd.status(), -1, "command status");
+            eqHex(cmd.body(), "0007000B", "command body");
+            XiaomiProtocol.Frame rsp = new XiaomiProtocol.Frame(0x07, XiaomiProtocol.OP_GET_CONFIG,
+                    hex("00 2A 03 00 07 05"));
+            ok(!rsp.isCommand(), "response");
+            eq(rsp.status(), 0, "status ok");
+            eq(rsp.sequence(), 0x2A, "response sequence");
+            eqHex(rsp.body(), "03000705", "response body");
+            XiaomiProtocol.Frame answer = XiaomiProtocol.Frame.answer(cmd, new byte[]{0x01, 0x02}, 0);
+            eq(answer.isCommand(), false, "answer is response");
+            eq(answer.status(), 0, "answer status");
+            eq(answer.sequence(), 0x2A, "answer sequence");
+            eqHex(answer.body(), "0102", "answer body");
+        });
+        check("Xiaomi RCSP Parser splits, coalesces and resyncs", () -> {
+            byte[] f1 = XiaomiProtocol.Frame.command(1, XiaomiProtocol.OP_AUTH_CHECK, 1,
+                    new byte[]{0x01, 0x02, 0x03}).encode();
+            byte[] f2 = new XiaomiProtocol.Frame(0x01, XiaomiProtocol.OP_AUTH_CHECK,
+                    hex("00 01 01 09 08 07")).encode();
+            byte[] both = new byte[3 + f1.length + f2.length];
+            both[0] = 0x11; both[1] = 0x22; both[2] = 0x33; // junk before first head
+            System.arraycopy(f1, 0, both, 3, f1.length);
+            System.arraycopy(f2, 0, both, 3 + f1.length, f2.length);
+            XiaomiProtocol.Parser p = new XiaomiProtocol.Parser();
+            List<XiaomiProtocol.Frame> out = new ArrayList<>();
+            for (int i = 0; i < both.length; i++) {
+                out.addAll(p.feed(new byte[]{both[i]})); // worst-case split at every byte
+            }
+            eq(out.size(), 2, "two frames from byte-by-byte feed");
+            eq(out.get(0).opcode, 0x50, "first opcode");
+            eq(out.get(0).sequence(), 1, "first sequence");
+            eqHex(out.get(0).body(), "010203", "first body");
+            eq(out.get(1).status(), 0, "second status");
+            eqHex(out.get(1).body(), "01090807", "second body");
+            eq(p.pendingBytes(), 0, "parser drained");
+            // bad trailer: parser skips the false head and finds the real frame after it
+            byte[] bad = hex("FEDCBA 04 02 0001 00 EE"); // wrong trailer
+            byte[] good = XiaomiProtocol.Frame.command(4, 0x02, 5, new byte[]{(byte) 0xFF}).encode();
+            byte[] combo = new byte[bad.length + good.length];
+            System.arraycopy(bad, 0, combo, 0, bad.length);
+            System.arraycopy(good, 0, combo, bad.length, good.length);
+            XiaomiProtocol.Parser p2 = new XiaomiProtocol.Parser();
+            List<XiaomiProtocol.Frame> out2 = p2.feed(combo);
+            eq(out2.size(), 1, "false trailer rejected, next frame parsed");
+            eq(out2.get(0).opcode, 0x02, "real frame opcode");
+            eq(out2.get(0).sequence(), 5, "real frame sequence");
+        });
+        check("Xiaomi GET_TARGET_INFO parsing (name/version/VID:PID/battery)", () -> {
+            byte[] name = "Redmi Buds 6 Play".getBytes(StandardCharsets.UTF_8);
+            byte[] body = new byte[0];
+            body = concatBytes(body, tlv8(0, name));
+            body = concatBytes(body, tlv8(1, hex("20 22 20 22")));
+            body = concatBytes(body, tlv8(3, hex("27 17 50 9b")));
+            body = concatBytes(body, tlv8(5, new byte[]{0}));
+            body = concatBytes(body, tlv8(7, hex("e4 e4 32")));
+            XiaomiProtocol.TargetInfo info = XiaomiProtocol.parseTargetInfo(body);
+            eq(info.name, "Redmi Buds 6 Play", "name");
+            eq(info.version, "2.0.2.2.2.0.2.2", "version nibbles");
+            eq(info.vendor, 0x2717, "vendor id");
+            eq(info.product, 0x509B, "product id");
+            eq(info.left.level, 100, "left level");
+            eq(info.left.charging, true, "left charging");
+            eq(info.right.level, 100, "right level");
+            eq(info.right.charging, true, "right charging");
+            eq(info.caseBattery.level, 50, "case level");
+            eq(info.caseBattery.charging, false, "case not charging");
+            // undocked example: 61 63 ff
+            XiaomiProtocol.TargetInfo docked = XiaomiProtocol.parseTargetInfo(tlv8(7, hex("e1 e3 ff")));
+            eq(docked.left.level, 97, "left 97");
+            eq(docked.right.level, 99, "right 99");
+            eq(docked.caseBattery.level, -1, "case unknown");
+            // quantity fallback when no multi-battery
+            XiaomiProtocol.TargetInfo single = XiaomiProtocol.parseTargetInfo(tlv8(2, new byte[]{42}));
+            eq(single.left.level, 42, "quantity fallback");
+            // malformed TLVs never throw
+            XiaomiProtocol.parseTargetInfo(hex("FF FF 00 05 01 02"));
+        });
+        check("Xiaomi device config TLV and command params", () -> {
+            XiaomiProtocol.ConfigItem eqItem = new XiaomiProtocol.ConfigItem(7, new byte[]{5});
+            eqHex(eqItem.encode(), "03 00 07 05", "config item encode");
+            List<XiaomiProtocol.ConfigItem> items = XiaomiProtocol.parseConfig(hex("03 00 07 05 02 00 0B 04 00 0C 08 00"));
+            eq(items.size(), 2, "empty value item skipped");
+            eq(items.get(0).id, 7, "eq id");
+            eqHex(items.get(0).value, "05", "eq value");
+            eq(items.get(1).id, 12, "in-ear id");
+            eqHex(items.get(1).value, "0800", "in-ear value");
+            eqHex(XiaomiProtocol.getConfigParams(7, 11), "0007 000B", "get config params");
+            eqHex(XiaomiProtocol.noiseSwitchParams(2), "02 04 02", "noise switch transparency");
+            eqHex(XiaomiProtocol.findDeviceValue(true, 3), "01 03", "find device ring both");
+            eq(XiaomiProtocol.parseInEar(0x0C).label(), "双耳佩戴", "both worn");
+            eq(XiaomiProtocol.parseInEar(0x00).label(), "未佩戴", "nothing");
+            eq(XiaomiProtocol.parseInEar(0x02).label(), "左耳在盒", "left in case");
+            eq(XiaomiProtocol.parseInEar(0x04).label(), "右耳佩戴", "right worn");
+            eq(XiaomiProtocol.eqPresetName(5), "低音增强", "eq name");
+            eq(XiaomiProtocol.noiseName(1), "降噪", "noise name");
+            ok(XiaomiProtocol.isXiaomiName("Redmi Buds 6 Play"), "redmi name");
+            ok(XiaomiProtocol.isXiaomiName("Xiaomi Buds 5 Pro"), "xiaomi name");
+            ok(XiaomiProtocol.isXiaomiName("POCO Buds Pro"), "poco name");
+            ok(!XiaomiProtocol.isXiaomiName("AirPods Pro"), "airpods not xiaomi");
+            ok(!XiaomiProtocol.isXiaomiName("Mi Band"), "mi band not earbuds");
+        });
+    }
+
+    static byte[] tlv8(int type, byte[] value) {
+        byte[] out = new byte[2 + value.length];
+        out[0] = (byte) (value.length + 1);
+        out[1] = (byte) type;
+        System.arraycopy(value, 0, out, 2, value.length);
+        return out;
+    }
+
+    static byte[] concatBytes(byte[] a, byte[] b) {
+        byte[] out = new byte[a.length + b.length];
+        System.arraycopy(a, 0, out, 0, a.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
+
+    // ---- Firmware catalog --------------------------------------------------
+    static void testFirmware() {
+        check("firmware Apple support HTML parsing and lookup", () -> {
+            String html = "<html><body><h2>Latest AirPods firmware versions</h2><ul>"
+                    + "<li class=\"gb-list_item\"><p class=\"gb-paragraph\">AirPods Pro 3: 9B47</p></li>"
+                    + "<li><p>AirPods 4 with Active Noise Cancellation: 9C01</p></li>"
+                    + "<li><p>AirPods Max 1 (USB-C):&nbsp;7E108</p></li>"
+                    + "<li><p>Not a firmware line</p></li></ul></body></html>";
+            Map<String, String> parsed = Firmware.parseAppleSupport(html);
+            eq(parsed.get("AirPods Pro 3"), "9B47", "Pro 3 version");
+            eq(parsed.get("AirPods 4 with Active Noise Cancellation"), "9C01", "ANC version");
+            eq(parsed.get("AirPods Max 1 (USB-C)"), "7E108", "Max version");
+            eq(parsed.size(), 3, "only firmware lines");
+            Map<String, String> base = Firmware.appleBaseline();
+            eq(base.get("AirPods Pro 3"), "9B47", "baseline Pro 3");
+            Firmware.Result cur = Firmware.checkApple("airpodspro3", "9B47", null);
+            eq(cur.status, Firmware.Status.CURRENT, "current");
+            eq(cur.source, Firmware.SOURCE_LOCAL, "baseline source");
+            Firmware.Result baseCur2 = Firmware.checkApple("airpodspro3", "9B47", base);
+            eq(baseCur2.status, Firmware.Status.CURRENT, "explicit catalog current");
+            eq(baseCur2.source, Firmware.SOURCE_APPLE, "explicit catalog source");
+            Firmware.Result old = Firmware.checkApple("airpodspro3", "9A348", base);
+            eq(old.status, Firmware.Status.UPDATE_AVAILABLE, "update available");
+            eq(old.latest, "9B47", "latest");
+            Firmware.Result remote = Firmware.checkApple("airpods4anc", "9B47", parsed);
+            eq(remote.status, Firmware.Status.UPDATE_AVAILABLE, "remote shows newer 9C01");
+            eq(remote.latest, "9C01", "remote latest");
+            eq(remote.source, Firmware.SOURCE_APPLE, "remote source");
+            eq(Firmware.checkApple("airpodspro3", "", base).status, Firmware.Status.UNKNOWN, "empty current");
+            eq(Firmware.appleLabelForKind("airpodspro2usbc"), "AirPods Pro 2 with MagSafe Charging Case (USB-C)", "label usb-c");
+        });
+        check("firmware Xiaomi table parsing, baseline and version compare", () -> {
+            String md = "# Redmi Buds 6 Play\n"
+                    + "| VID | PID | Version | Link | Region | MD5 |\n|-|-|-|-|-|-|\n"
+                    + "| 2717 | 509b | 1.1.2.6 | a | CHINA | x |\n"
+                    + "| 2717 | 509b | 1.1.3.10 | b | GLOBAL | x |\n"
+                    + "| 2717 | 509B | 1.1.3.2 | c | CHINA | x |\n"
+                    + "# Redmi Buds 6 Lite\n"
+                    + "| 2717 | 509c | 1.0.9.9 | d | CHINA | x |\n";
+            List<Firmware.XiaomiEntry> parsed = Firmware.parseXiaomiReadme(md);
+            eq(parsed.size(), 2, "two vid:pid entries");
+            Firmware.Result play = Firmware.checkXiaomi("Redmi Buds 6 Play", 0x2717, 0x509B, "1.1.2.6", parsed);
+            eq(play.status, Firmware.Status.UPDATE_AVAILABLE, "1.1.2.6 < 1.1.3.10");
+            eq(play.latest, "1.1.3.10", "kept highest version");
+            eq(play.source, Firmware.SOURCE_XIAOMI, "xiaomi source");
+            Firmware.Result current = Firmware.checkXiaomi("Redmi Buds 6 Play", 0x2717, 0x509B, "1.1.3.10", parsed);
+            eq(current.status, Firmware.Status.CURRENT, "current");
+            Firmware.Result newer = Firmware.checkXiaomi("Redmi Buds 6 Play", 0x2717, 0x509B, "1.2.0.0", parsed);
+            eq(newer.status, Firmware.Status.DIFFERENT, "higher than catalog");
+            Firmware.Result byName = Firmware.checkXiaomi("redmi buds 6 lite", -1, -1, "1.0.9.9", parsed);
+            eq(byName.status, Firmware.Status.CURRENT, "name fallback");
+            Firmware.Result unknown = Firmware.checkXiaomi("Unknown Buds", 1, 2, "1.0.0.1", parsed);
+            eq(unknown.status, Firmware.Status.UNKNOWN, "unknown model");
+            List<Firmware.XiaomiEntry> base = Firmware.xiaomiBaseline();
+            ok(base.size() >= 50, "bundled baseline entries");
+            Firmware.Result baseCur = Firmware.checkXiaomi("Redmi Buds 6", 0x2717, 0x509F, "1.1.7.8", null);
+            eq(baseCur.status, Firmware.Status.CURRENT, "baseline Redmi Buds 6 current");
+            eq(baseCur.source, Firmware.SOURCE_LOCAL, "baseline source");
+            Firmware.Result baseExplicit = Firmware.checkXiaomi("Redmi Buds 6", 0x2717, 0x509F, "1.1.7.8", base);
+            eq(baseExplicit.source, Firmware.SOURCE_XIAOMI, "explicit catalog source");
+            ok(Firmware.compareVersions("1.1.3.10", "1.1.3.2") > 0, "numeric segment compare");
+            ok(Firmware.compareVersions("2.0", "2.0.0.0") == 0, "missing segments are zero");
+            ok(Firmware.compareVersions("1.0.9", "1.0.10") < 0, "10 > 9 numerically");
         });
     }
 }

@@ -50,8 +50,13 @@ public final class PodTileService extends TileService {
             tile.setLabel("耳机降噪");
             String subtitle = "打开 PodBridge";
             if (connected) {
-                Controls.ListeningMode lm = Controls.ListeningMode.fromByte(rt.state().listeningMode());
-                subtitle = (lm != null ? lm.label + " · " : "") + "点击切换";
+                if (rt.xiaomiMode()) {
+                    PodRuntime.XiaomiState xs = rt.xiaomi();
+                    subtitle = (xs.noiseMode >= 0 ? com.podbridge.app.core.XiaomiProtocol.noiseName(xs.noiseMode) + " · " : "") + "点击切换";
+                } else {
+                    Controls.ListeningMode lm = Controls.ListeningMode.fromByte(rt.state().listeningMode());
+                    subtitle = (lm != null ? lm.label + " · " : "") + "点击切换";
+                }
             }
             tile.setSubtitle(subtitle);
             tile.setState(connected ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);

@@ -21,6 +21,7 @@ import android.widget.Toast;
 
 import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.Controls;
+import com.podbridge.app.core.Firmware;
 import com.podbridge.app.core.Frames;
 import com.podbridge.app.core.GestureDetector;
 import com.podbridge.app.core.HeartRate;
@@ -28,16 +29,24 @@ import com.podbridge.app.core.Messages;
 import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Proximity;
 import com.podbridge.app.core.Session;
+import com.podbridge.app.core.XiaomiProtocol;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -77,6 +86,12 @@ public final class PodRuntime {
     public static final String KEY_WIDGET = "widget.snapshot";
     public static final String KEY_HEART_RATE = "set.heartRate";
     public static final String KEY_HR_MAX = "set.hr.max";
+    public static final String KEY_BRAND = "device.brand";
+    public static final String KEY_FW_APPLE = "firmware.apple";
+    public static final String KEY_FW_XIAOMI = "firmware.xiaomi";
+    public static final String KEY_FW_AT = "firmware.checkedAt";
+    private static final String BRAND_XIAOMI = "xiaomi";
+    private static final String BRAND_AIRPODS = "airpods";
 
     public enum Connection {DISCONNECTED, CONNECTING, CONNECTED}
 
@@ -109,6 +124,55 @@ public final class PodRuntime {
 
         public HeartRate.Sample latest() {
             return samples.isEmpty() ? null : samples.get(samples.size() - 1);
+        }
+    }
+
+    /** Immutable snapshot of a connected (or last used) Xiaomi / Redmi / POCO earbud. */
+    public static final class XiaomiState {
+        public final String name;
+        public final String version;
+        public final String serial;
+        public final String error;
+        public final int vendor, product;
+        public final int left, right, caseLevel; // -1 unknown
+        public final boolean leftCharging, rightCharging, caseCharging;
+        public final int noiseMode; // -1 unknown, 0 off, 1 ANC, 2 transparency
+        public final int noiseLevel;
+        public final int eqPreset; // -1 unknown
+        public final int inEarRaw; // -1 unknown
+        public final boolean ringing;
+        public final long updatedAt;
+
+        XiaomiState(String name, String version, String serial, String error, int vendor, int product,
+                    int left, int right, int caseLevel, boolean leftCharging, boolean rightCharging,
+                    boolean caseCharging, int noiseMode, int noiseLevel, int eqPreset, int inEarRaw,
+                    boolean ringing, long updatedAt) {
+            this.name = name;
+            this.version = version;
+            this.serial = serial;
+            this.error = error;
+            this.vendor = vendor;
+            this.product = product;
+            this.left = left;
+            this.right = right;
+            this.caseLevel = caseLevel;
+            this.leftCharging = leftCharging;
+            this.rightCharging = rightCharging;
+            this.caseCharging = caseCharging;
+            this.noiseMode = noiseMode;
+            this.noiseLevel = noiseLevel;
+            this.eqPreset = eqPreset;
+            this.inEarRaw = inEarRaw;
+            this.ringing = ringing;
+            this.updatedAt = updatedAt;
+        }
+
+        public boolean hasBattery() {
+            return left >= 0 || right >= 0 || caseLevel >= 0;
+        }
+
+        public String displayName() {
+            return name == null || name.isEmpty() ? "Xiaomi 耳机" : name;
         }
     }
 
@@ -147,14 +211,16 @@ public final class PodRuntime {
         public final String name;
         public final String address;
         public final boolean airpods;
+        public final boolean xiaomi;
         /** true = connected in system Bluetooth, false = not connected, null = unknown. */
         public final Boolean systemConnected;
 
-        DeviceEntry(String name, String address, boolean airpods, Boolean systemConnected) {
+        DeviceEntry(String name, String address, boolean airpods, Boolean systemConnected, boolean xiaomi) {
             this.name = name;
             this.address = address;
             this.airpods = airpods;
             this.systemConnected = systemConnected;
+            this.xiaomi = xiaomi;
         }
     }
 
@@ -182,7 +248,18 @@ public final class PodRuntime {
         t.setDaemon(true);
         return t;
     });
+    private final ExecutorService xiaomiExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "pod-xiaomi");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ExecutorService firmwareExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "pod-firmware");
+        t.setDaemon(true);
+        return t;
+    });
     private final L2capClient client = new L2capClient();
+    private final XiaomiClient xiaomiClient = new XiaomiClient();
     private final BleScanner scanner = new BleScanner();
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private final GestureDetector gestureDetector = new GestureDetector();
@@ -244,6 +321,26 @@ public final class PodRuntime {
     private volatile int callState; // 0 idle, 1 ringing, 2 off-hook
     private Runnable gestureTimeout;
     private TelephonyCallback telephonyCallback;
+
+    // ---- Xiaomi / Redmi / POCO earbuds (RCSP) ------------------------------
+    private volatile boolean xiaomiMode;
+    private volatile XiaomiState xiaomiSnap = emptyXiaomi();
+    private final Object xiaomiLock = new Object();
+    private String xName, xVersion, xSerial, xError;
+    private int xVendor = -1, xProduct = -1, xLeft = -1, xRight = -1, xCase = -1;
+    private boolean xLeftCharging, xRightCharging, xCaseCharging;
+    private int xNoise = -1, xNoiseLevel = 0, xEqPreset = -1, xInEar = -1;
+    private boolean xRinging;
+    private long xUpdatedAt;
+    private ScheduledFuture<?> xiaomiPoll;
+    private volatile boolean xiaomiDemoRinging;
+
+    // ---- firmware update identification ------------------------------------
+    private volatile boolean firmwareBusy;
+    private volatile String firmwareMessage = "";
+    private volatile long firmwareCheckedAt;
+    private volatile Map<String, String> appleCatalog;
+    private volatile List<Firmware.XiaomiEntry> xiaomiCatalog;
 
     // ---- heart-rate monitoring ---------------------------------------------
     private static final int HR_SESSION_MAX_SAMPLES = 6 * 60 * 60; // 6 h at 1 Hz, session is in memory only
@@ -333,6 +430,16 @@ public final class PodRuntime {
         hrStatus = hrEnabled ? HrStatus.WAITING_FOR_DEVICE : HrStatus.OFF;
         synchronized (hrLock) {
             hrCached = buildHrSnapshotLocked();
+        }
+        xiaomiMode = BRAND_XIAOMI.equals(prefStr(KEY_BRAND, ""));
+        xName = prefStr(KEY_NAME, "小米耳机");
+        try {
+            firmwareCheckedAt = Long.parseLong(prefStr(KEY_FW_AT, "0"));
+        } catch (Throwable ignored) {
+            firmwareCheckedAt = 0;
+        }
+        synchronized (xiaomiLock) {
+            xiaomiSnap = buildXiaomiLocked();
         }
         registerCallListener();
     }
@@ -981,6 +1088,523 @@ public final class PodRuntime {
         }
     }
 
+    // ---- Xiaomi / Redmi / POCO earbuds (public API) ------------------------
+    public boolean xiaomiMode() {
+        return xiaomiMode;
+    }
+
+    public XiaomiState xiaomi() {
+        return xiaomiSnap;
+    }
+
+    public void xiaomiSetNoise(final int mode) {
+        if (mode < 0 || mode > 2) return;
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                xNoise = mode;
+                xNoiseLevel = 0;
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiExec.execute(() -> {
+            if (!xiaomiMode || connection != Connection.CONNECTED) return;
+            String err = null;
+            try {
+                XiaomiProtocol.Frame rsp = xiaomiClient.setNoiseMode(mode);
+                if (rsp.status() == XiaomiProtocol.STATUS_OK) {
+                    int level = 0;
+                    try {
+                        Map<Integer, byte[]> cfg = xiaomiClient.getConfig(XiaomiProtocol.CONFIG_NOISE_STATE);
+                        byte[] v = cfg.get(XiaomiProtocol.CONFIG_NOISE_STATE);
+                        if (v != null && v.length > 1) level = v[1] & 0xFF;
+                    } catch (Throwable ignored) {
+                    }
+                    synchronized (xiaomiLock) {
+                        xNoise = mode;
+                        xNoiseLevel = level;
+                        xError = null;
+                        xUpdatedAt = System.currentTimeMillis();
+                        xiaomiSnap = buildXiaomiLocked();
+                    }
+                } else {
+                    err = "切换降噪失败：" + XiaomiProtocol.statusName(rsp.status());
+                }
+            } catch (Throwable t) {
+                err = "切换降噪失败：" + friendlyXiaomiError(t);
+            }
+            if (err != null) setXiaomiError(err);
+            xiaomiPublish();
+        });
+    }
+
+    public void xiaomiSetEq(final int preset) {
+        if (preset < 0 || preset > 255) return;
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                xEqPreset = preset;
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiExec.execute(() -> {
+            if (!xiaomiMode || connection != Connection.CONNECTED) return;
+            String err = null;
+            try {
+                XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(XiaomiProtocol.CONFIG_EQ_PRESET, new byte[]{(byte) preset});
+                if (rsp.status() == XiaomiProtocol.STATUS_OK) {
+                    synchronized (xiaomiLock) {
+                        xEqPreset = preset;
+                        xError = null;
+                        xUpdatedAt = System.currentTimeMillis();
+                        xiaomiSnap = buildXiaomiLocked();
+                    }
+                } else {
+                    err = "该机型不支持此均衡器预设（" + XiaomiProtocol.statusName(rsp.status()) + "）";
+                }
+            } catch (Throwable t) {
+                err = "设置均衡器失败：" + friendlyXiaomiError(t);
+            }
+            if (err != null) setXiaomiError(err);
+            xiaomiPublish();
+        });
+    }
+
+    public void xiaomiFind(final boolean ring) {
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                xRinging = ring;
+                xError = null;
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiExec.execute(() -> {
+            if (!xiaomiMode || connection != Connection.CONNECTED) return;
+            String err = null;
+            try {
+                XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(XiaomiProtocol.CONFIG_FIND_DEVICE,
+                        XiaomiProtocol.findDeviceValue(ring, 3));
+                if (rsp.status() == XiaomiProtocol.STATUS_OK) {
+                    synchronized (xiaomiLock) {
+                        xRinging = ring;
+                        xError = null;
+                        xiaomiSnap = buildXiaomiLocked();
+                    }
+                } else {
+                    err = "查找耳机失败：" + XiaomiProtocol.statusName(rsp.status());
+                }
+            } catch (Throwable t) {
+                err = "查找耳机失败：" + friendlyXiaomiError(t);
+            }
+            if (err != null) setXiaomiError(err);
+            xiaomiPublish();
+        });
+    }
+
+    public void xiaomiRefresh() {
+        if (demoMode) {
+            notifyChanged();
+            return;
+        }
+        final long gen = connectGeneration;
+        xiaomiExec.execute(() -> {
+            if (!xiaomiMode || connection != Connection.CONNECTED) return;
+            pollXiaomi(gen);
+        });
+    }
+
+    // ---- Xiaomi private helpers (xiaomiExec) -------------------------------
+    private static XiaomiState emptyXiaomi() {
+        return new XiaomiState(null, null, null, null, -1, -1, -1, -1, -1,
+                false, false, false, -1, 0, -1, -1, false, 0);
+    }
+
+    private XiaomiState buildXiaomiLocked() {
+        return new XiaomiState(xName, xVersion, xSerial, xError, xVendor, xProduct,
+                xLeft, xRight, xCase, xLeftCharging, xRightCharging, xCaseCharging,
+                xNoise, xNoiseLevel, xEqPreset, xInEar, xRinging, xUpdatedAt);
+    }
+
+    private void setXiaomiError(String err) {
+        synchronized (xiaomiLock) {
+            xError = err;
+            xiaomiSnap = buildXiaomiLocked();
+        }
+    }
+
+    private void xiaomiPublish() {
+        updateNotification();
+        persistWidgetSnapshot();
+        notifyChanged();
+    }
+
+    private boolean resolveXiaomi(String target) {
+        if (target == null || target.isEmpty()) return false;
+        if (xiaomiMode && target.equalsIgnoreCase(address)) return true;
+        String prefAddr = prefStr(KEY_ADDRESS, null);
+        if (prefAddr != null && prefAddr.equalsIgnoreCase(target)
+                && BRAND_XIAOMI.equals(prefStr(KEY_BRAND, ""))) return true;
+        for (Profile p : profiles()) {
+            if (target.equalsIgnoreCase(p.address) && XiaomiProtocol.isXiaomiName(p.name)) return true;
+        }
+        try {
+            BluetoothAdapter a = adapter();
+            if (a != null && app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
+                BluetoothDevice d = a.getRemoteDevice(target);
+                if (XiaomiProtocol.isXiaomiName(d.getName())) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private void connectXiaomi(final String target, final BluetoothAdapter adapter) {
+        clearReconnect();
+        userDisconnected = false;
+        error = null;
+        address = target;
+        connection = Connection.CONNECTING;
+        xiaomiMode = true;
+        prefs.edit().putString(KEY_ADDRESS, target).putString(KEY_BRAND, BRAND_XIAOMI).apply();
+        cancelXiaomiPoll();
+        xiaomiClient.close();
+        postSession(this::teardownSession);
+        synchronized (xiaomiLock) {
+            xError = null;
+            if (xName == null || xName.isEmpty()) xName = prefStr(KEY_NAME, "小米耳机");
+            xRinging = false;
+            xNoise = -1;
+            xEqPreset = -1;
+            xInEar = -1;
+            xLeft = xRight = xCase = -1;
+            xLeftCharging = xRightCharging = xCaseCharging = false;
+            xiaomiSnap = buildXiaomiLocked();
+        }
+        PodService.ensureRunning(app);
+        updateNotification();
+        persistWidgetSnapshot();
+        notifyChanged();
+        final long gen = ++connectGeneration;
+        xiaomiExec.execute(() -> {
+            if (gen != connectGeneration || !xiaomiMode) return;
+            try {
+                xiaomiClient.open(adapter, target, new XiaomiClient.Listener() {
+                    @Override public void onReady(XiaomiProtocol.TargetInfo info, Map<Integer, byte[]> config) {
+                        xiaomiExec.execute(() -> handleXiaomiReady(gen, info, config));
+                    }
+
+                    @Override public void onClosed(final String reason) {
+                        xiaomiExec.execute(() -> handleXiaomiClosed(gen, reason));
+                    }
+                });
+            } catch (final Throwable t) {
+                final String reason = friendlyXiaomiError(t);
+                xiaomiExec.execute(() -> handleXiaomiClosed(gen, reason));
+            }
+        });
+    }
+
+    private void handleXiaomiReady(long gen, XiaomiProtocol.TargetInfo info, Map<Integer, byte[]> config) {
+        if (gen != connectGeneration || !xiaomiMode) return;
+        connection = Connection.CONNECTED;
+        error = null;
+        reconnectAttempt = 0;
+        synchronized (xiaomiLock) {
+            xError = null;
+            xRinging = false;
+            applyXiaomiLocked(info, config);
+            xiaomiSnap = buildXiaomiLocked();
+        }
+        if (info != null && info.name != null && !info.name.isEmpty()) {
+            prefs.edit().putString(KEY_NAME, info.name).apply();
+            rememberProfile(address, info.name, null, null);
+        }
+        PodService.ensureRunning(app);
+        xiaomiPublish();
+        startXiaomiPoll(gen);
+    }
+
+    private void applyXiaomiLocked(XiaomiProtocol.TargetInfo info, Map<Integer, byte[]> config) {
+        if (info != null) {
+            if (info.name != null && !info.name.isEmpty()) xName = info.name;
+            if (info.version != null) xVersion = info.version;
+            xVendor = info.vendor;
+            xProduct = info.product;
+            xLeft = info.left.level;
+            xRight = info.right.level;
+            xCase = info.caseBattery.level;
+            xLeftCharging = info.left.charging;
+            xRightCharging = info.right.charging;
+            xCaseCharging = info.caseBattery.charging;
+        }
+        if (config != null) {
+            byte[] eq = config.get(XiaomiProtocol.CONFIG_EQ_PRESET);
+            if (eq != null && eq.length > 0) xEqPreset = eq[0] & 0xFF;
+            byte[] ns = config.get(XiaomiProtocol.CONFIG_NOISE_STATE);
+            if (ns != null && ns.length > 0) {
+                xNoise = ns[0] & 0xFF;
+                xNoiseLevel = ns.length > 1 ? (ns[1] & 0xFF) : 0;
+            }
+            byte[] ie = config.get(XiaomiProtocol.CONFIG_IN_EAR);
+            if (ie != null && ie.length > 0) xInEar = ie[0] & 0xFF;
+            byte[] ser = config.get(XiaomiProtocol.CONFIG_SERIAL);
+            if (ser != null && ser.length > 0) {
+                xSerial = new String(ser, StandardCharsets.UTF_8).replace("\0", "").trim();
+            }
+        }
+        xUpdatedAt = System.currentTimeMillis();
+    }
+
+    private void startXiaomiPoll(final long gen) {
+        cancelXiaomiPoll();
+        try {
+            xiaomiPoll = scheduler.scheduleWithFixedDelay(() -> xiaomiExec.execute(() -> {
+                if (gen != connectGeneration || !xiaomiMode || connection != Connection.CONNECTED) return;
+                pollXiaomi(gen);
+            }), 30, 30, TimeUnit.SECONDS);
+        } catch (Throwable t) {
+            Log.w(TAG, "xiaomi poll schedule: " + t);
+        }
+    }
+
+    private void cancelXiaomiPoll() {
+        ScheduledFuture<?> f = xiaomiPoll;
+        xiaomiPoll = null;
+        if (f != null) f.cancel(false);
+    }
+
+    private void pollXiaomi(long gen) {
+        try {
+            XiaomiProtocol.TargetInfo info = xiaomiClient.getTargetInfo();
+            Map<Integer, byte[]> cfg = xiaomiClient.getConfig(
+                    XiaomiProtocol.CONFIG_EQ_PRESET, XiaomiProtocol.CONFIG_NOISE_STATE, XiaomiProtocol.CONFIG_IN_EAR);
+            if (gen != connectGeneration) return;
+            synchronized (xiaomiLock) {
+                xError = null;
+                applyXiaomiLocked(info, cfg);
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+        } catch (Throwable t) {
+            handleXiaomiClosed(gen, friendlyXiaomiError(t));
+        }
+    }
+
+    private void handleXiaomiClosed(long gen, String reason) {
+        if (gen != connectGeneration) return;
+        cancelXiaomiPoll();
+        xiaomiClient.close();
+        boolean wasConnected = connection == Connection.CONNECTED;
+        boolean wasConnecting = connection == Connection.CONNECTING;
+        connection = Connection.DISCONNECTED;
+        error = reason;
+        synchronized (xiaomiLock) {
+            xError = reason;
+            xRinging = false;
+            xiaomiSnap = buildXiaomiLocked();
+        }
+        boolean retrying = (wasConnected || wasConnecting) && !userDisconnected && autoReconnect()
+                && reconnectAttempt < 5 && (wasConnected || reconnectAttempt > 0);
+        if (retrying) {
+            scheduleReconnect();
+        } else {
+            if (reconnectAttempt >= 5) {
+                error = (reason != null ? reason + "；" : "") + "自动重连失败，请手动重连";
+                reconnectAttempt = 0;
+            }
+            PodNotify.clear(app);
+            PodService.stop(app);
+        }
+        updateNotification();
+        persistWidgetSnapshot();
+        notifyChanged();
+    }
+
+    private static String friendlyXiaomiError(Throwable t) {
+        if (t == null) return "未知错误";
+        String m = t.getMessage();
+        if (m == null || m.trim().isEmpty()) m = t.getClass().getSimpleName();
+        if (m.contains("Connection refused") || m.contains("ECONNREFUSED")) return "耳机拒绝了控制通道连接（请先在系统蓝牙中连接并佩戴耳机）";
+        if (m.contains("Service discovery failed") || m.contains("read failed") || m.contains("socket closed")) {
+            return "无法打开 RCSP 控制串口（请确认耳机已与手机配对并连接，或该型号仅支持 BLE 通道）";
+        }
+        return m;
+    }
+
+    // ---- firmware update identification ------------------------------------
+    private static final String APPLE_FW_URL = "https://support.apple.com/en-us/106340";
+    private static final String XIAOMI_FW_URL = "https://raw.githubusercontent.com/BurgerZ/MiBudsM8/master/firmwares/README.md";
+
+    public boolean firmwareBusy() {
+        return firmwareBusy;
+    }
+
+    public String firmwareMessage() {
+        return firmwareMessage;
+    }
+
+    public long firmwareCheckedAt() {
+        return firmwareCheckedAt;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, String> appleCatalog() {
+        Map<String, String> c = appleCatalog;
+        if (c != null) return c;
+        Map<String, String> out = new LinkedHashMap<>();
+        try {
+            String raw = prefStr(KEY_FW_APPLE, null);
+            if (raw != null && !raw.isEmpty()) {
+                JSONObject o = new JSONObject(raw);
+                Iterator<String> it = o.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    String v = o.optString(k, null);
+                    if (k != null && v != null && !v.isEmpty()) out.put(k, v);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        appleCatalog = out;
+        return out;
+    }
+
+    private List<Firmware.XiaomiEntry> xiaomiCatalog() {
+        List<Firmware.XiaomiEntry> c = xiaomiCatalog;
+        if (c != null) return c;
+        List<Firmware.XiaomiEntry> out = new ArrayList<>();
+        try {
+            String raw = prefStr(KEY_FW_XIAOMI, null);
+            if (raw != null && !raw.isEmpty()) {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String model = o.optString("model", "");
+                    String version = o.optString("version", "");
+                    int vid = o.optInt("vid", -1);
+                    int pid = o.optInt("pid", -1);
+                    if (!model.isEmpty() && !version.isEmpty() && vid >= 0 && pid >= 0) {
+                        out.add(new Firmware.XiaomiEntry(model, vid, pid, version));
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        xiaomiCatalog = out;
+        return out;
+    }
+
+    public Firmware.Result appleFirmwareResult() {
+        Session.State st = state;
+        Models.Model m = st.model();
+        String kind = m != null ? m.kind : null;
+        return Firmware.checkApple(kind, st.firmwareVersion(), appleCatalog());
+    }
+
+    public Firmware.Result xiaomiFirmwareResult() {
+        XiaomiState xs = xiaomiSnap;
+        return Firmware.checkXiaomi(xs.name, xs.vendor, xs.product, xs.version, xiaomiCatalog());
+    }
+
+    /** User-triggered firmware catalog refresh (Apple official page + MiBudsM8 table). */
+    public void checkFirmwareUpdates() {
+        if (firmwareBusy) return;
+        firmwareBusy = true;
+        firmwareMessage = "正在检查固件更新…";
+        notifyChanged();
+        firmwareExec.execute(() -> {
+            boolean appleOk = false;
+            boolean xiaomiOk = false;
+            String appleErr = null;
+            String xiaomiErr = null;
+            try {
+                String html = fetchFirmwareText(APPLE_FW_URL, 512 * 1024);
+                Map<String, String> parsed = Firmware.parseAppleSupport(html);
+                if (parsed.isEmpty()) throw new IllegalStateException("未解析到 AirPods 固件条目");
+                JSONObject o = new JSONObject();
+                for (Map.Entry<String, String> e : parsed.entrySet()) o.put(e.getKey(), e.getValue());
+                prefs.edit().putString(KEY_FW_APPLE, o.toString()).apply();
+                appleCatalog = parsed;
+                appleOk = true;
+            } catch (Throwable t) {
+                appleErr = shortError(t);
+            }
+            try {
+                String md = fetchFirmwareText(XIAOMI_FW_URL, 256 * 1024);
+                List<Firmware.XiaomiEntry> parsed = Firmware.parseXiaomiReadme(md);
+                if (parsed.isEmpty()) throw new IllegalStateException("未解析到小米固件条目");
+                JSONArray arr = new JSONArray();
+                for (Firmware.XiaomiEntry e : parsed) {
+                    JSONObject o = new JSONObject();
+                    o.put("model", e.model);
+                    o.put("vid", e.vendor);
+                    o.put("pid", e.product);
+                    o.put("version", e.version);
+                    arr.put(o);
+                }
+                prefs.edit().putString(KEY_FW_XIAOMI, arr.toString()).apply();
+                xiaomiCatalog = parsed;
+                xiaomiOk = true;
+            } catch (Throwable t) {
+                xiaomiErr = shortError(t);
+            }
+            firmwareCheckedAt = System.currentTimeMillis();
+            prefs.edit().putString(KEY_FW_AT, String.valueOf(firmwareCheckedAt)).apply();
+            if (appleOk && xiaomiOk) {
+                firmwareMessage = "固件目录已更新（Apple 官方支持页 + 小米 MiBudsM8 固件库）";
+            } else if (appleOk) {
+                firmwareMessage = "Apple 官方目录已更新；小米源失败（" + xiaomiErr + "），继续使用缓存/内置基线";
+            } else if (xiaomiOk) {
+                firmwareMessage = "小米固件库已更新；Apple 源失败（" + appleErr + "），继续使用缓存/内置基线";
+            } else {
+                firmwareMessage = "检查失败（Apple：" + appleErr + "；小米：" + xiaomiErr + "），继续使用缓存/内置基线";
+            }
+            firmwareBusy = false;
+            notifyChanged();
+        });
+    }
+
+    private static String shortError(Throwable t) {
+        String m = t == null ? "未知错误" : (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+        return m.length() > 80 ? m.substring(0, 80) : m;
+    }
+
+    private static String fetchFirmwareText(String url, int maxBytes) throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            URL u = new URL(url);
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(12000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "PodBridge/0.7 (Android)");
+            conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
+            int code = conn.getResponseCode();
+            if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
+            try (InputStream in = conn.getInputStream()) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    bos.write(buf, 0, n);
+                    if (bos.size() > maxBytes) throw new IllegalStateException("响应过大");
+                }
+                return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+            }
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     // ---- settings ----------------------------------------------------------
     private boolean prefBool(String key, boolean def) {
         try {
@@ -1129,6 +1753,14 @@ public final class PodRuntime {
     public void connectAfterBond(String addr, android.bluetooth.BluetoothDevice device) {
         if (addr == null || addr.isEmpty()) return;
         try {
+            String n = device == null ? null : device.getName();
+            if (XiaomiProtocol.isXiaomiName(n)) {
+                prefs.edit().putString(KEY_NAME, n).apply();
+                rememberProfile(addr, n, null, null);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
             HiddenApi.connectProfiles(app, device);
         } catch (Throwable ignored) {
         }
@@ -1207,6 +1839,31 @@ public final class PodRuntime {
         try {
             Session.State st = state;
             JSONObject o = new JSONObject();
+            if (xiaomiMode) {
+                XiaomiState xs = xiaomiSnap;
+                o.put("name", xs.displayName());
+                o.put("connected", connection == Connection.CONNECTED);
+                o.put("connecting", connection == Connection.CONNECTING);
+                int mapped = xs.noiseMode == XiaomiProtocol.NOISE_OFF ? 1
+                        : xs.noiseMode == XiaomiProtocol.NOISE_ANC ? 2
+                        : xs.noiseMode == XiaomiProtocol.NOISE_TRANSPARENCY ? 3 : 0;
+                o.put("mode", mapped);
+                String ear = "unknown";
+                if (xs.inEarRaw >= 0) {
+                    XiaomiProtocol.InEarState ie = XiaomiProtocol.parseInEar(xs.inEarRaw);
+                    if (ie.leftWorn && ie.rightWorn) ear = "bothIn";
+                    else if (ie.leftWorn || ie.rightWorn) ear = "oneIn";
+                    else if (ie.leftInCase || ie.rightInCase) ear = "noneIn";
+                }
+                o.put("ear", ear);
+                if (xs.left >= 0) { o.put("left", xs.left); o.put("leftChg", xs.leftCharging); }
+                if (xs.right >= 0) { o.put("right", xs.right); o.put("rightChg", xs.rightCharging); }
+                if (xs.caseLevel >= 0) { o.put("case", xs.caseLevel); o.put("caseChg", xs.caseCharging); }
+                o.put("at", System.currentTimeMillis());
+                prefs.edit().putString(KEY_WIDGET, o.toString()).apply();
+                PodWidgets.updateAll(app);
+                return;
+            }
             String name = st.name();
             if (name == null || name.isEmpty() || "AirPods".equals(name)) {
                 String saved = prefStr(KEY_NAME, null);
@@ -1291,12 +1948,26 @@ public final class PodRuntime {
             failConnect("缺少蓝牙连接权限");
             return;
         }
+        if (resolveXiaomi(target)) {
+            connectXiaomi(target, adapter);
+            return;
+        }
+        if (xiaomiMode) {
+            xiaomiMode = false;
+            cancelXiaomiPoll();
+            xiaomiClient.close();
+            synchronized (xiaomiLock) {
+                xRinging = false;
+                xError = null;
+                xiaomiSnap = buildXiaomiLocked();
+            }
+        }
         clearReconnect();
         userDisconnected = false;
         error = null;
         address = target;
         connection = Connection.CONNECTING;
-        prefs.edit().putString(KEY_ADDRESS, target).apply();
+        prefs.edit().putString(KEY_ADDRESS, target).putString(KEY_BRAND, BRAND_AIRPODS).apply();
         PodService.ensureRunning(app);
         updateNotification();
         persistWidgetSnapshot();
@@ -1335,6 +2006,13 @@ public final class PodRuntime {
         reconnectAttempt = 0;
         clearReconnect();
         clearBondRetry();
+        cancelXiaomiPoll();
+        xiaomiClient.close();
+        synchronized (xiaomiLock) {
+            xRinging = false;
+            xError = null;
+            xiaomiSnap = buildXiaomiLocked();
+        }
         gestureActive = false;
         gestureStatus = "";
         removeGestureTimeout();
@@ -1650,6 +2328,17 @@ public final class PodRuntime {
     }
 
     public void cycleListeningMode() {
+        if (xiaomiMode) {
+            int cur;
+            synchronized (xiaomiLock) {
+                cur = xNoise;
+            }
+            int next = cur == XiaomiProtocol.NOISE_ANC ? XiaomiProtocol.NOISE_TRANSPARENCY
+                    : cur == XiaomiProtocol.NOISE_TRANSPARENCY ? XiaomiProtocol.NOISE_OFF
+                    : XiaomiProtocol.NOISE_ANC;
+            xiaomiSetNoise(next);
+            return;
+        }
         if (demoMode) {
             Session.State st = state;
             setListeningMode(Controls.nextListeningMode(st.listeningMode(), st.listeningModeSet()));
@@ -1778,6 +2467,31 @@ public final class PodRuntime {
     private void updateNotification() {
         if (demoMode) return;
         Connection c = connection;
+        if (xiaomiMode) {
+            XiaomiState xs = xiaomiSnap;
+            if (c == Connection.CONNECTED) {
+                StringBuilder parts = new StringBuilder();
+                if (xs.left >= 0) parts.append("L ").append(xs.left).append("% ");
+                if (xs.right >= 0) parts.append("R ").append(xs.right).append("% ");
+                if (xs.caseLevel >= 0) parts.append("盒 ").append(xs.caseLevel).append('%');
+                String mode = xs.noiseMode >= 0 ? XiaomiProtocol.noiseName(xs.noiseMode) : "";
+                String text = parts.toString().trim();
+                if (!mode.isEmpty()) text = (text.isEmpty() ? "" : text + " · ") + mode;
+                if (text.isEmpty()) text = "已连接";
+                int minLevel = -1;
+                if (xs.left >= 0) minLevel = xs.left;
+                if (xs.right >= 0) minLevel = minLevel < 0 ? xs.right : Math.min(minLevel, xs.right);
+                if (minLevel < 0) minLevel = xs.caseLevel;
+                PodNotify.show(app, xs.displayName(), text, minLevel);
+            } else if (c == Connection.CONNECTING) {
+                PodNotify.show(app, "PodBridge", "正在连接小米耳机…");
+            } else if (error != null && error.contains("重连")) {
+                PodNotify.show(app, "PodBridge", error);
+            } else {
+                PodNotify.clear(app);
+            }
+            return;
+        }
         if (c == Connection.CONNECTED) {
             Session.State st = state;
             StringBuilder parts = new StringBuilder();
@@ -1949,7 +2663,11 @@ public final class PodRuntime {
     public List<DeviceEntry> bondedDevices() {
         List<DeviceEntry> out = new ArrayList<>();
         if (demoMode) {
-            out.add(new DeviceEntry("AirPods Pro（演示）", address == null ? "DEMO" : address, true, Boolean.TRUE));
+            if (xiaomiMode) {
+                out.add(new DeviceEntry("Redmi Buds 6（演示）", address == null ? "DEMO-XIAOMI" : address, false, Boolean.TRUE, true));
+            } else {
+                out.add(new DeviceEntry("AirPods Pro（演示）", address == null ? "DEMO" : address, true, Boolean.TRUE, false));
+            }
             return out;
         }
         BluetoothAdapter a = adapter();
@@ -1960,19 +2678,20 @@ public final class PodRuntime {
             final java.util.Map<String, Boolean> connStates = new java.util.HashMap<>();
             for (BluetoothDevice d : devices) connStates.put(d.getAddress(), systemConnected(d));
             devices.sort((x, y) -> {
-                boolean px = isAirpods(x.getName());
-                boolean py = isAirpods(y.getName());
-                if (px != py) return px ? -1 : 1;
+                String nx = x.getName() == null ? "" : x.getName();
+                String ny = y.getName() == null ? "" : y.getName();
+                int rx = isAirpods(nx) ? 2 : XiaomiProtocol.isXiaomiName(nx) ? 1 : 0;
+                int ry = isAirpods(ny) ? 2 : XiaomiProtocol.isXiaomiName(ny) ? 1 : 0;
+                if (rx != ry) return ry - rx;
                 boolean cx = Boolean.TRUE.equals(connStates.get(x.getAddress()));
                 boolean cy = Boolean.TRUE.equals(connStates.get(y.getAddress()));
                 if (cx != cy) return cx ? -1 : 1;
-                String nx = x.getName() == null ? "" : x.getName();
-                String ny = y.getName() == null ? "" : y.getName();
                 return nx.compareToIgnoreCase(ny);
             });
             for (BluetoothDevice d : devices) {
                 String name = d.getName() == null ? d.getAddress() : d.getName();
-                out.add(new DeviceEntry(name, d.getAddress(), isAirpods(name), connStates.get(d.getAddress())));
+                out.add(new DeviceEntry(name, d.getAddress(), isAirpods(name), connStates.get(d.getAddress()),
+                        XiaomiProtocol.isXiaomiName(name)));
             }
         } catch (Throwable e) {
             Log.w(TAG, "bondedDevices: " + e);
@@ -1994,8 +2713,9 @@ public final class PodRuntime {
     }
 
     private void updateScanOnMain() {
-        if (demoMode) {
+        if (demoMode || xiaomiMode) {
             scanner.stop();
+            lidOpen = false;
             return;
         }
         boolean want = (popup() && hasPopupIdentity()) || finding;
@@ -2181,6 +2901,48 @@ public final class PodRuntime {
         });
     }
 
+    /** Debug builds only: synthetic Redmi Buds 6 state to preview the Xiaomi UI. */
+    public void enableXiaomiDemoState() {
+        demoMode = true;
+        userDisconnected = false;
+        finding = false;
+        scanRssi = 0;
+        scanRssiAt = 0;
+        error = null;
+        address = "DEMO-XIAOMI";
+        xiaomiMode = true;
+        state = new Session.State();
+        cancelPoll();
+        cancelXiaomiPoll();
+        xiaomiClient.close();
+        client.close();
+        session = null;
+        connection = Connection.CONNECTED;
+        synchronized (xiaomiLock) {
+            xName = "Redmi Buds 6";
+            xVersion = "1.1.2.6";
+            xSerial = "DEMO-XM-0001";
+            xVendor = 0x2717;
+            xProduct = 0x509F;
+            xLeft = 88;
+            xRight = 86;
+            xCase = 54;
+            xLeftCharging = false;
+            xRightCharging = true;
+            xCaseCharging = false;
+            xNoise = XiaomiProtocol.NOISE_ANC;
+            xNoiseLevel = 0;
+            xEqPreset = 0;
+            xInEar = 0x0C;
+            xRinging = false;
+            xError = null;
+            xUpdatedAt = System.currentTimeMillis();
+            xiaomiSnap = buildXiaomiLocked();
+        }
+        persistWidgetSnapshot();
+        notifyChanged();
+    }
+
     /**
      * Debug builds only: populates a realistic connected state so every
      * connected-only page can be inspected on an emulator without AirPods.
@@ -2188,6 +2950,9 @@ public final class PodRuntime {
      */
     public void enableDemoState() {
         demoMode = true;
+        xiaomiMode = false;
+        cancelXiaomiPoll();
+        xiaomiClient.close();
         stopDemoHr();
         hrEnabled = false;
         synchronized (hrLock) {
@@ -2210,6 +2975,26 @@ public final class PodRuntime {
 
     private void clearDemo() {
         demoMode = false;
+        cancelXiaomiPoll();
+        xiaomiClient.close();
+        xiaomiMode = BRAND_XIAOMI.equals(prefStr(KEY_BRAND, ""));
+        synchronized (xiaomiLock) {
+            xName = prefStr(KEY_NAME, "小米耳机");
+            xVersion = null;
+            xSerial = null;
+            xVendor = -1;
+            xProduct = -1;
+            xLeft = xRight = xCase = -1;
+            xLeftCharging = xRightCharging = xCaseCharging = false;
+            xNoise = -1;
+            xNoiseLevel = 0;
+            xEqPreset = -1;
+            xInEar = -1;
+            xRinging = false;
+            xError = null;
+            xUpdatedAt = 0;
+            xiaomiSnap = buildXiaomiLocked();
+        }
         stopDemoHr();
         hrEnabled = prefBool(KEY_HEART_RATE, false);
         synchronized (hrLock) {
