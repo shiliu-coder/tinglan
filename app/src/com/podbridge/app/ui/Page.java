@@ -180,6 +180,14 @@ public abstract class Page {
 
     protected boolean hasNotificationAccess() {
         try {
+            android.app.NotificationManager nm = ctx.getSystemService(android.app.NotificationManager.class);
+            if (nm != null) {
+                return nm.isNotificationListenerAccessGranted(
+                        new android.content.ComponentName(ctx, com.podbridge.app.PodNotificationListener.class));
+            }
+        } catch (Exception ignored) {
+        }
+        try {
             String enabled = android.provider.Settings.Secure.getString(ctx.getContentResolver(), "enabled_notification_listeners");
             return enabled != null && enabled.contains(ctx.getPackageName());
         } catch (Exception e) {

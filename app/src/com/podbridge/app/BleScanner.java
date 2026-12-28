@@ -22,10 +22,15 @@ final class BleScanner {
 
     private ScanCallback callback;
     private BluetoothLeScanner scanner;
+    private boolean fast;
 
     @SuppressLint("MissingPermission")
-    void start(BluetoothAdapter adapter, final Listener listener) {
-        if (callback != null) return;
+    void start(BluetoothAdapter adapter, boolean fastMode, final Listener listener) {
+        if (callback != null) {
+            if (fast == fastMode) return;
+            stop();
+        }
+        fast = fastMode;
         if (adapter == null || !adapter.isEnabled()) return;
         try {
             scanner = adapter.getBluetoothLeScanner();
@@ -41,7 +46,7 @@ final class BleScanner {
                         new byte[]{(byte) 0xFF, (byte) 0xFF})
                 .build();
         ScanSettings settings = new ScanSettings.Builder()
-                .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+                .setScanMode(fastMode ? ScanSettings.SCAN_MODE_LOW_LATENCY : ScanSettings.SCAN_MODE_BALANCED)
                 .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
                 .setReportDelay(0)
                 .build();

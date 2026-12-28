@@ -41,7 +41,9 @@ final class PodNotify {
     }
 
     static Notification build(Context ctx) {
-        Intent open = new Intent(ctx, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        Intent open = new Intent(ctx, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra("tab", 0);
         PendingIntent content = PendingIntent.getActivity(ctx, 0, open, PendingIntent.FLAG_IMMUTABLE);
         PendingIntent cycle = PendingIntent.getService(ctx, 1,
                 new Intent(ctx, PodService.class).setAction(PodService.ACTION_CYCLE), PendingIntent.FLAG_IMMUTABLE);
@@ -116,7 +118,9 @@ final class PodNotify {
             NotificationChannel ch = new NotificationChannel(ALERT_CHANNEL, ctx.getString(R.string.notification_channel), NotificationManager.IMPORTANCE_HIGH);
             ch.setDescription("低电量提醒");
             nm.createNotificationChannel(ch);
-            Intent open = new Intent(ctx, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            Intent open = new Intent(ctx, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .putExtra("tab", 0);
             PendingIntent pi = PendingIntent.getActivity(ctx, 0, open, PendingIntent.FLAG_IMMUTABLE);
             Notification n = new Notification.Builder(ctx, ALERT_CHANNEL)
                     .setSmallIcon(R.drawable.ic_notification)

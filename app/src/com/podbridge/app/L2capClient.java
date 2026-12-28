@@ -35,6 +35,7 @@ final class L2capClient {
 
     private final Object writeLock = new Object();
     private volatile BluetoothSocket socket;
+    private volatile BluetoothSocket connectingSocket;
     private volatile OutputStream output;
     private volatile boolean closed;
     private volatile boolean announced;
@@ -46,12 +47,18 @@ final class L2capClient {
         final long id = ++openId;
         new Thread(() -> {
             BluetoothSocket s = null;
+            Thread watchdog = null;
             final boolean[] timedOut = {false};
             try {
                 BluetoothDevice device = adapter.getRemoteDevice(address);
                 s = device.createInsecureL2capChannel(PSM);
+                if (openId != id || closed) {
+                    closeQuietly(s);
+                    return;
+                }
+                connectingSocket = s;
                 final BluetoothSocket connecting = s;
-                Thread watchdog = new Thread(() -> {
+                watchdog = new Thread(() -> {
                     try {
                         Thread.sleep(CONNECT_TIMEOUT_MS);
                     } catch (InterruptedException e) {
@@ -66,6 +73,7 @@ final class L2capClient {
                 watchdog.start();
                 s.connect();
                 watchdog.interrupt();
+                if (connectingSocket == s) connectingSocket = null;
                 if (openId != id || closed) {
                     closeQuietly(s);
                     return;
@@ -90,6 +98,8 @@ final class L2capClient {
                 }
             } catch (Exception e) {
                 Log.w(TAG, "l2cap failed: " + e);
+                if (watchdog != null) watchdog.interrupt();
+                if (connectingSocket == s) connectingSocket = null;
                 closeQuietly(s);
                 if (openId == id && !closed) {
                     announced = false;
@@ -121,9 +131,12 @@ final class L2capClient {
         openId++;
         closed = true;
         announced = false;
+        BluetoothSocket c = connectingSocket;
+        connectingSocket = null;
         BluetoothSocket s = socket;
         socket = null;
         output = null;
+        closeQuietly(c);
         closeQuietly(s);
     }
 

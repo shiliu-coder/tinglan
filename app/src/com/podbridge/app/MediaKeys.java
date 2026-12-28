@@ -1,41 +1,134 @@
 package com.podbridge.app;
 
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.media.AudioManager;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 
-/** Media transport (ear detection / stem presses) and conversation-awareness volume ducking. */
+import java.util.List;
+
+/**
+ * Media transport (ear detection / stem presses) and conversation-awareness
+ * volume ducking.
+ *
+ * On modern Android a plain app cannot inject global media keys
+ * (AudioManager.dispatchMediaKeyEvent is restricted to system UIDs /
+ * MEDIA_CONTENT_CONTROL). The supported route is a NotificationListenerService:
+ * once the user grants notification access, MediaSessionManager lets us grab
+ * the active MediaController and call transportControls directly. Legacy key
+ * injection stays as a best-effort fallback when access is not granted.
+ */
 final class MediaKeys {
     private static final String PREFS = PodRuntime.PREFS;
     private static final String KEY_SAVED_VOLUME = "duck_saved";
     private static final float DUCK_FRACTION = 0.4f;
 
+    private enum Action {PLAY, PAUSE, PLAY_PAUSE, NEXT, PREVIOUS}
+
     private MediaKeys() {
     }
 
     static void play(Context c) {
-        send(c, KeyEvent.KEYCODE_MEDIA_PLAY);
+        send(c, Action.PLAY);
     }
 
     static void pause(Context c) {
-        send(c, KeyEvent.KEYCODE_MEDIA_PAUSE);
+        send(c, Action.PAUSE);
     }
 
     static void playPause(Context c) {
-        send(c, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+        send(c, Action.PLAY_PAUSE);
     }
 
     static void next(Context c) {
-        send(c, KeyEvent.KEYCODE_MEDIA_NEXT);
+        send(c, Action.NEXT);
     }
 
     static void previous(Context c) {
-        send(c, KeyEvent.KEYCODE_MEDIA_PREVIOUS);
+        send(c, Action.PREVIOUS);
     }
 
-    private static void send(Context ctx, int keyCode) {
+    private static void send(Context ctx, Action action) {
+        if (sendViaSession(ctx, action)) return;
+        int keyCode;
+        switch (action) {
+            case PLAY: keyCode = KeyEvent.KEYCODE_MEDIA_PLAY; break;
+            case PAUSE: keyCode = KeyEvent.KEYCODE_MEDIA_PAUSE; break;
+            case NEXT: keyCode = KeyEvent.KEYCODE_MEDIA_NEXT; break;
+            case PREVIOUS: keyCode = KeyEvent.KEYCODE_MEDIA_PREVIOUS; break;
+            case PLAY_PAUSE:
+            default: keyCode = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE; break;
+        }
+        dispatchLegacy(ctx, keyCode);
+    }
+
+    /** Preferred path: control the active media session through notification-access trust. */
+    private static boolean sendViaSession(Context ctx, Action action) {
+        try {
+            MediaSessionManager msm = (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (msm == null) return false;
+            ComponentName listener = new ComponentName(ctx, PodNotificationListener.class);
+            List<MediaController> sessions = msm.getActiveSessions(listener);
+            MediaController controller = pickController(sessions);
+            if (controller == null) return false;
+            MediaController.TransportControls tc = controller.getTransportControls();
+            if (tc == null) return false;
+            PlaybackState ps = controller.getPlaybackState();
+            int state = ps == null ? PlaybackState.STATE_NONE : ps.getState();
+            boolean playing = state == PlaybackState.STATE_PLAYING
+                    || state == PlaybackState.STATE_BUFFERING
+                    || state == PlaybackState.STATE_CONNECTING;
+            switch (action) {
+                case PLAY:
+                    if (!playing) tc.play();
+                    return true;
+                case PAUSE:
+                    tc.pause();
+                    return true;
+                case PLAY_PAUSE:
+                    if (playing) tc.pause();
+                    else tc.play();
+                    return true;
+                case NEXT:
+                    tc.skipToNext();
+                    return true;
+                case PREVIOUS:
+                    tc.skipToPrevious();
+                    return true;
+                default:
+                    return false;
+            }
+        } catch (SecurityException e) {
+            // notification access not granted (or revoked)
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static MediaController pickController(List<MediaController> sessions) {
+        if (sessions == null || sessions.isEmpty()) return null;
+        MediaController fallback = null;
+        for (MediaController c : sessions) {
+            if (c == null || c.getTransportControls() == null) continue;
+            PlaybackState ps = c.getPlaybackState();
+            int state = ps == null ? PlaybackState.STATE_NONE : ps.getState();
+            if (state == PlaybackState.STATE_PLAYING
+                    || state == PlaybackState.STATE_BUFFERING
+                    || state == PlaybackState.STATE_CONNECTING) {
+                return c;
+            }
+            if (fallback == null) fallback = c;
+        }
+        return fallback;
+    }
+
+    private static void dispatchLegacy(Context ctx, int keyCode) {
         AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
         if (am == null) return;
         long now = SystemClock.uptimeMillis();
