@@ -138,12 +138,16 @@ public final class PodRuntime {
         public final int fitSupport, fitLeft, fitRight;
         public final boolean fitRunning;
         public final int cycleLeft, cycleRight;
+        public final int spatialAudioRaw; // config 29 bitfield, -1 unknown
+        public final int personalSpatialReady, personalSpatialOn; // configs 85/87, -1 unknown
+        public final int swimLength; // config 84: 1=25m, 2=50m, 255=custom, -1 unknown
 
         XiaomiAdvanced(int adaptiveSound, int promptSounds, int personalizedNoise, int smartNoise,
                        int audibilityAdapt, int sceneMode, int spatialMode, int immersion, int callAnswer,
                        int promptVolume, int promptVolumeMin, int promptVolumeMax,
                        int fitSupport, int fitLeft, int fitRight, boolean fitRunning,
-                       int cycleLeft, int cycleRight) {
+                       int cycleLeft, int cycleRight,
+                       int spatialAudioRaw, int personalSpatialReady, int personalSpatialOn, int swimLength) {
             this.adaptiveSound = adaptiveSound;
             this.promptSounds = promptSounds;
             this.personalizedNoise = personalizedNoise;
@@ -162,11 +166,15 @@ public final class PodRuntime {
             this.fitRunning = fitRunning;
             this.cycleLeft = cycleLeft;
             this.cycleRight = cycleRight;
+            this.spatialAudioRaw = spatialAudioRaw;
+            this.personalSpatialReady = personalSpatialReady;
+            this.personalSpatialOn = personalSpatialOn;
+            this.swimLength = swimLength;
         }
     }
 
     private static XiaomiAdvanced emptyAdvanced() {
-        return new XiaomiAdvanced(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, false, -1, -1);
+        return new XiaomiAdvanced(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, false, -1, -1, -1, -1, -1, -1);
     }
 
     /** Immutable snapshot of a connected (or last used) Xiaomi / Redmi / POCO earbud. */
@@ -409,6 +417,7 @@ public final class PodRuntime {
     private int xPromptVolume = -1, xPromptVolumeMin = -1, xPromptVolumeMax = -1;
     private int xFitSupport = -1, xFitLeft = -1, xFitRight = -1;
     private int xCycleLeft = -1, xCycleRight = -1;
+    private int xSpatialRaw = -1, xPersonalSpatialReady = -1, xPersonalSpatialOn = -1, xSwimLength = -1;
     private volatile boolean xFitRunning;
     private final FitTone fitTone = new FitTone();
     private Runnable fitTimeout;
@@ -1874,6 +1883,102 @@ public final class PodRuntime {
         });
     }
 
+    // ---- Xiaomi spatial audio bitfield (29), personal HRTF (85/87), swim length (84) ----
+
+    public void xiaomiSetSpatialAudio(boolean on) {
+        xiaomiSetSpatialField(0, on ? 1 : 0);
+    }
+
+    public void xiaomiSetHeadTracking(boolean on) {
+        xiaomiSetSpatialField(1, on ? 1 : 0);
+    }
+
+    public void xiaomiSetSpatialPreference(int pref) {
+        if (pref < 0 || pref > 1) return;
+        xiaomiSetSpatialField(2, pref);
+    }
+
+    private void xiaomiSetSpatialField(int field, int value) {
+        int raw;
+        synchronized (xiaomiLock) {
+            raw = xSpatialRaw;
+        }
+        if (raw < 0) return;
+        boolean spatial = XiaomiProtocol.spatialAudioEnabled(raw);
+        boolean head = XiaomiProtocol.spatialHeadTracking(raw);
+        int pref = XiaomiProtocol.spatialAudioPreference(raw);
+        String label;
+        if (field == 0) {
+            spatial = value != 0;
+            label = "空间音频开关";
+        } else if (field == 1) {
+            head = value != 0;
+            label = "头部追踪开关";
+        } else {
+            pref = value;
+            label = "空间音频音质偏好";
+        }
+        final byte[] payload = XiaomiProtocol.encodeSpatialAudio(raw, spatial, head, pref);
+        if (payload == null) return;
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                xSpatialRaw = payload[0] & 0xFF;
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        final int expected = payload[0] & 0xFF;
+        xiaomiWriteConfigChecked(XiaomiProtocol.CONFIG_SPATIAL_AUDIO, payload, expected, label,
+                v -> XiaomiProtocol.parseSpatialAudioRaw(v), v -> xSpatialRaw = v);
+    }
+
+    public void xiaomiSetPersonalSpatial(boolean on) {
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                if (xPersonalSpatialReady != 1) return;
+                xPersonalSpatialOn = on ? 1 : 0;
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        int ready;
+        synchronized (xiaomiLock) {
+            ready = xPersonalSpatialReady;
+        }
+        if (ready != 1) {
+            setXiaomiError("尚未创建个性化空间音频配置，无法开启（测量需小米官方音频算法，本应用不支持）");
+            xiaomiPublish();
+            return;
+        }
+        xiaomiWriteConfigChecked(XiaomiProtocol.CONFIG_PERSONAL_SPATIAL_ON, new byte[]{(byte) (on ? 1 : 0)},
+                on ? 1 : 0, "个性化空间音频",
+                v -> XiaomiProtocol.parsePersonalSpatialFlag(v), v -> xPersonalSpatialOn = v);
+    }
+
+    public void xiaomiSetSwimLength(int code) {
+        final byte[] payload = XiaomiProtocol.swimLengthValue(code);
+        if (payload == null) return;
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                if (xSwimLength < 0) return;
+                xSwimLength = code;
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiWriteConfigChecked(XiaomiProtocol.CONFIG_SWIM_LENGTH, payload, code, "设置泳池长度",
+                v -> XiaomiProtocol.parseSwimLength(v), v -> xSwimLength = v);
+    }
+
     /** Shared write + readback + rollback-to-device-value helper for Xiaomi config items. */
     private void xiaomiWriteConfigChecked(final int configId, final byte[] payload, final int expected,
                                          final String label,
@@ -2064,6 +2169,7 @@ public final class PodRuntime {
         xPromptVolume = xPromptVolumeMin = xPromptVolumeMax = -1;
         xFitSupport = xFitLeft = xFitRight = -1;
         xCycleLeft = xCycleRight = -1;
+        xSpatialRaw = xPersonalSpatialReady = xPersonalSpatialOn = xSwimLength = -1;
         xFitRunning = false;
     }
 
@@ -2077,7 +2183,8 @@ public final class PodRuntime {
         XiaomiAdvanced adv = new XiaomiAdvanced(xAdaptiveSound, xPromptSounds, xPersonalizedNoise, xSmartNoise,
                 xAudibilityAdapt, xSceneMode, xSpatialMode, xImmersion, xCallAnswer,
                 xPromptVolume, xPromptVolumeMin, xPromptVolumeMax,
-                xFitSupport, xFitLeft, xFitRight, xFitRunning, xCycleLeft, xCycleRight);
+                xFitSupport, xFitLeft, xFitRight, xFitRunning, xCycleLeft, xCycleRight,
+                xSpatialRaw, xPersonalSpatialReady, xPersonalSpatialOn, xSwimLength);
         return new XiaomiState(xName, xVersion, xSerial, xError, xVendor, xProduct,
                 xLeft, xRight, xCase, xLeftCharging, xRightCharging, xCaseCharging,
                 xNoise, xNoiseLevel, xEqPreset, xInEar,
@@ -2373,6 +2480,22 @@ public final class PodRuntime {
                     xCycleLeft = cyc[0];
                     xCycleRight = cyc[1];
                 }
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_SPATIAL_AUDIO)) {
+                int v = XiaomiProtocol.parseSpatialAudioRaw(config.get(XiaomiProtocol.CONFIG_SPATIAL_AUDIO));
+                if (v >= 0) xSpatialRaw = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_PERSONAL_SPATIAL_READY)) {
+                int v = XiaomiProtocol.parsePersonalSpatialFlag(config.get(XiaomiProtocol.CONFIG_PERSONAL_SPATIAL_READY));
+                if (v >= 0) xPersonalSpatialReady = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_PERSONAL_SPATIAL_ON)) {
+                int v = XiaomiProtocol.parsePersonalSpatialFlag(config.get(XiaomiProtocol.CONFIG_PERSONAL_SPATIAL_ON));
+                if (v >= 0) xPersonalSpatialOn = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_SWIM_LENGTH)) {
+                int v = XiaomiProtocol.parseSwimLength(config.get(XiaomiProtocol.CONFIG_SWIM_LENGTH));
+                if (v >= 0) xSwimLength = v;
             }
         }
         xUpdatedAt = System.currentTimeMillis();
@@ -2992,7 +3115,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "PodBridge/0.9.1 (Android)");
+            conn.setRequestProperty("User-Agent", "PodBridge/0.9.2 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -4391,6 +4514,10 @@ public final class PodRuntime {
             xFitRunning = false;
             xCycleLeft = 7;
             xCycleRight = 7;
+            xSpatialRaw = 0x01;
+            xPersonalSpatialReady = 1;
+            xPersonalSpatialOn = 0;
+            xSwimLength = 1;
             xError = null;
             xUpdatedAt = System.currentTimeMillis();
             xiaomiSnap = buildXiaomiLocked();
