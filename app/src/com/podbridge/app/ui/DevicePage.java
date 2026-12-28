@@ -120,6 +120,10 @@ public final class DevicePage extends Page {
 
     /** Expansion state for collapsible cards (survives page rebuilds). */
     private final Map<String, Boolean> foldState = new LinkedHashMap<>();
+    /** Internal per-brand category tab inside the device page (0 = control, …). */
+    private int deviceTab = 0;
+    private SegmentedControl deviceSeg;
+    private String lastDeviceContext = "";
 
     // OPPO / HUAWEI / vivo / generic third-party page
     private TextView tpStatus, tpName, tpSub, tpBattery, tpBatteryHint, tpError, tpRenameBtn, tpRefreshBtn, tpGuide, tpInfo;
@@ -138,14 +142,14 @@ public final class DevicePage extends Page {
     protected String key(Session.State st, PodRuntime.Connection conn) {
         if (rt.thirdPartyMode()) {
             PodRuntime.ThirdPartyState ts = rt.thirdParty();
-            return "T|" + conn.ordinal() + '|' + ts.brandKey + '|' + (ts.battery >= 0 ? 'b' : '-')
+            return "T" + deviceTab + "|" + conn.ordinal() + '|' + ts.brandKey + '|' + (ts.battery >= 0 ? 'b' : '-')
                     + '|' + ts.name + '\u0001' + ts.model + '\u0001' + ts.manufacturer + '\u0001'
                     + ts.firmware + '\u0001' + ts.serial + '\u0001' + ts.softwareRevision + '\u0001'
                     + ts.systemId + '\u0001' + ts.pnpId + '|' + (rt.heartRateEnabled() || rt.hasGenericBleHeartRate() ? 'h' : '-');
         }
         if (rt.xiaomiMode()) {
             PodRuntime.XiaomiState xs = rt.xiaomi();
-            StringBuilder x = new StringBuilder("X|");
+            StringBuilder x = new StringBuilder("X").append(deviceTab).append("|");
             x.append(conn.ordinal());
             x.append('|').append(xs.hasBattery() ? 'b' : '-');
             x.append('|').append(xs.noiseMode >= 0 && conn == PodRuntime.Connection.CONNECTED ? xs.noiseMode : '-');
@@ -185,7 +189,7 @@ public final class DevicePage extends Page {
             }
             return x.toString();
         }
-        StringBuilder k = new StringBuilder();
+        StringBuilder k = new StringBuilder("A").append(deviceTab).append('|');
         k.append(conn.ordinal());
         k.append('|').append(rt.hasGenericBleHeartRate() ? 'b' : '-');
         if (conn != PodRuntime.Connection.CONNECTED) {
@@ -309,7 +313,13 @@ public final class DevicePage extends Page {
         tpStatus = tpName = tpSub = tpBattery = tpBatteryHint = tpError = tpRenameBtn = tpRefreshBtn = tpGuide = tpInfo = null;
         tpBatteryIcon = null;
         fwStatus = fwDetail = fwMsg = fwButton = fwDetailsBtn = fwGuideBtn = fwOpenAppBtn = null;
+        deviceSeg = null;
 
+        String ctxMode = rt.thirdPartyMode() ? "T" : rt.xiaomiMode() ? "X" : "A";
+        if (!ctxMode.equals(lastDeviceContext)) {
+            lastDeviceContext = ctxMode;
+            deviceTab = 0;
+        }
         addLargeTitle("设备");
 
         if (rt.thirdPartyMode()) {
@@ -339,9 +349,10 @@ public final class DevicePage extends Page {
             lp.topMargin = Ui.dp(ctx, 12);
             col.addView(statusBtn, lp);
             addCard(null, col);
+            return;
         }
 
-        // hero device card (name, quick actions, battery, ear)
+        // hero device card (name, quick actions, battery, ear) — always visible for context
         LinearLayout dev = Ui.column(ctx);
         LinearLayout nameRow = Ui.row(ctx);
         LinearLayout nameCol = Ui.column(ctx);
@@ -356,23 +367,21 @@ public final class DevicePage extends Page {
         nameCol.addView(subView);
         nameRow.addView(nameCol, Ui.weight());
         dev.addView(nameRow);
-        if (conn == PodRuntime.Connection.CONNECTED) {
-            LinearLayout quickRow = Ui.row(ctx);
-            quickRow.setGravity(Gravity.END);
-            LinearLayout.LayoutParams qrlp = Ui.matchWrap();
-            qrlp.topMargin = Ui.dp(ctx, 6);
-            TextView refresh = Ui.button(ctx, "刷新状态", false);
-            refresh.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 6), Ui.dp(ctx, 12), Ui.dp(ctx, 6));
-            Ui.clickable(refresh, () -> rt.refresh());
-            quickRow.addView(refresh);
-            TextView rename = Ui.button(ctx, "重命名", false);
-            rename.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 6), Ui.dp(ctx, 12), Ui.dp(ctx, 6));
-            Ui.clickable(rename, () -> host.showRenameDialog(rt.state().name()));
-            LinearLayout.LayoutParams rlp = Ui.wrap();
-            rlp.setMarginStart(Ui.dp(ctx, 6));
-            quickRow.addView(rename, rlp);
-            dev.addView(quickRow, qrlp);
-        }
+        LinearLayout quickRow = Ui.row(ctx);
+        quickRow.setGravity(Gravity.END);
+        LinearLayout.LayoutParams qrlp = Ui.matchWrap();
+        qrlp.topMargin = Ui.dp(ctx, 6);
+        TextView refresh = Ui.button(ctx, "刷新状态", false);
+        refresh.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 6), Ui.dp(ctx, 12), Ui.dp(ctx, 6));
+        Ui.clickable(refresh, () -> rt.refresh());
+        quickRow.addView(refresh);
+        TextView rename = Ui.button(ctx, "重命名", false);
+        rename.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 6), Ui.dp(ctx, 12), Ui.dp(ctx, 6));
+        Ui.clickable(rename, () -> host.showRenameDialog(rt.state().name()));
+        LinearLayout.LayoutParams rlp = Ui.wrap();
+        rlp.setMarginStart(Ui.dp(ctx, 6));
+        quickRow.addView(rename, rlp);
+        dev.addView(quickRow, qrlp);
         dev.addView(Ui.divider(ctx));
         if (st.batterySingle != null) {
             LinearLayout batRow = Ui.row(ctx);
@@ -399,143 +408,160 @@ public final class DevicePage extends Page {
             dev.addView(er);
         }
         addCard(null, dev);
+        addDeviceTabs(new String[]{"控制", "健康", "信息"});
 
-        // 1) listening mode — the most frequent control, directly under the device card
-        if (hasListeningMode(st)) {
-            LinearLayout mc = Ui.column(ctx);
-            Controls.ListeningMode[] modes = Controls.ListeningMode.values();
-            String[] labels = new String[modes.length];
-            for (int i = 0; i < modes.length; i++) labels[i] = modes[i].label;
-            modeSeg = new SegmentedControl(ctx, labels, selectedModeIndex(st), i -> rt.setListeningMode(modes[i].value));
-            LinearLayout.LayoutParams segLp = Ui.matchWrap();
-            segLp.topMargin = Ui.dp(ctx, 6);
-            mc.addView(modeSeg, segLp);
-            if (st.byteValue(Controls.AUTO_ANC_STRENGTH) != null) {
-                strengthSlider = Ui.slider(ctx, "自适应强度", 0, 100, st.byteValue(Controls.AUTO_ANC_STRENGTH), v -> rt.apply(Controls.AUTO_ANC_STRENGTH, v));
-                mc.addView(strengthSlider.view);
+        if (deviceTab == 0) {
+            // 1) listening mode — the most frequent control
+            if (hasListeningMode(st)) {
+                LinearLayout mc = Ui.column(ctx);
+                Controls.ListeningMode[] modes = Controls.ListeningMode.values();
+                String[] labels = new String[modes.length];
+                for (int i = 0; i < modes.length; i++) labels[i] = modes[i].label;
+                modeSeg = new SegmentedControl(ctx, labels, selectedModeIndex(st), i -> rt.setListeningMode(modes[i].value));
+                LinearLayout.LayoutParams segLp = Ui.matchWrap();
+                segLp.topMargin = Ui.dp(ctx, 6);
+                mc.addView(modeSeg, segLp);
+                if (st.byteValue(Controls.AUTO_ANC_STRENGTH) != null) {
+                    strengthSlider = Ui.slider(ctx, "自适应强度", 0, 100, st.byteValue(Controls.AUTO_ANC_STRENGTH), v -> rt.apply(Controls.AUTO_ANC_STRENGTH, v));
+                    mc.addView(strengthSlider.view);
+                }
+                if (st.toggle(Controls.ALLOW_OFF_OPTION) != null) {
+                    mc.addView(Ui.divider(ctx));
+                    View row = Ui.switchItem(ctx, "允许完全关闭", "长按切换时可选择“关闭”", st.toggle(Controls.ALLOW_OFF_OPTION),
+                            on -> { if (!binding) rt.toggle(Controls.ALLOW_OFF_OPTION, on); });
+                    allowOffSwitch = lastSwitch(row);
+                    mc.addView(row);
+                }
+                addCard("降噪模式", mc);
             }
-            if (st.toggle(Controls.ALLOW_OFF_OPTION) != null) {
-                mc.addView(Ui.divider(ctx));
-                View row = Ui.switchItem(ctx, "允许完全关闭", "长按切换时可选择“关闭”", st.toggle(Controls.ALLOW_OFF_OPTION),
-                        on -> { if (!binding) rt.toggle(Controls.ALLOW_OFF_OPTION, on); });
-                allowOffSwitch = lastSwitch(row);
-                mc.addView(row);
+
+            // 2) frequently used device switches
+            LinearLayout toggleCol = Ui.column(ctx);
+            for (Object[] t : TOGGLE_DEFS) {
+                final int id = (Integer) t[2];
+                Boolean val = st.toggle(id);
+                if (val == null) continue;
+                View row = Ui.switchItem(ctx, (String) t[0], (String) t[1], val, on -> {
+                    if (!binding) rt.toggle(id, on);
+                });
+                toggleSwitches.put(id, lastSwitch(row));
+                addSeparated(toggleCol, row);
             }
-            addCard("降噪模式", mc);
-        }
+            if (toggleCol.getChildCount() > 0) addCard("功能开关", toggleCol);
 
-        // 2) frequently used device switches
-        LinearLayout toggleCol = Ui.column(ctx);
-        for (Object[] t : TOGGLE_DEFS) {
-            final int id = (Integer) t[2];
-            Boolean val = st.toggle(id);
-            if (val == null) continue;
-            View row = Ui.switchItem(ctx, (String) t[0], (String) t[1], val, on -> {
-                if (!binding) rt.toggle(id, on);
-            });
-            toggleSwitches.put(id, lastSwitch(row));
-            addSeparated(toggleCol, row);
-        }
-        if (toggleCol.getChildCount() > 0) addCard("功能开关", toggleCol);
-
-        // 3) firmware assistant — high-value info, previously buried at the bottom
-        buildFirmwareCard(false);
-
-        // 4) conditional advanced controls
-        if (st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG) != null) {
-            hpLevelSlider = Ui.slider(ctx, "保护等级上限", 0, 100, st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG), v -> rt.apply(Controls.PPE_CAP_LEVEL_CONFIG, v));
-            addCard("听力保护", hpLevelSlider.view);
-        }
-
-        if (conn == PodRuntime.Connection.CONNECTED && hasHeadGestures(st)) {
-            LinearLayout gc = Ui.column(ctx);
-            View row = Ui.switchItem(ctx, "点头 / 摇头控制来电", "来电时点头两下接听，摇头两下挂断（需通话权限）", rt.headGestures(), on -> {
-                if (!binding) rt.setHeadGestures(on);
-            });
-            headGestureSwitch = lastSwitch(row);
-            gc.addView(row);
-            headGestureStatus = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
-            headGestureStatus.setVisibility(View.GONE);
-            gc.addView(headGestureStatus);
-            addCard("头部手势", gc);
-        }
-
-        if (conn == PodRuntime.Connection.CONNECTED && (!st.connectedDevices.isEmpty() || st.audioSourceMac != null)) {
-            LinearLayout mc = Ui.column(ctx);
-            boolean any = false;
-            for (Messages.ConnectedDevice d : st.connectedDevices) {
-                addSeparated(mc, Ui.kv(ctx, "已连接设备", Bytes.macToString(d.mac)));
-                any = true;
+            if (st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG) != null) {
+                hpLevelSlider = Ui.slider(ctx, "保护等级上限", 0, 100, st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG), v -> rt.apply(Controls.PPE_CAP_LEVEL_CONFIG, v));
+                addCard("听力保护", hpLevelSlider.view);
             }
-            if (st.audioSourceMac != null) {
-                addSeparated(mc, Ui.kv(ctx, "当前音频源", Bytes.macToString(st.audioSourceMac)));
-                addSeparated(mc, Ui.kv(ctx, "音频状态", audioStatusLabel(st.audioSourceStatus)));
-                any = true;
+
+            if (hasHeadGestures(st)) {
+                LinearLayout gc = Ui.column(ctx);
+                View row = Ui.switchItem(ctx, "点头 / 摇头控制来电", "来电时点头两下接听，摇头两下挂断（需通话权限）", rt.headGestures(), on -> {
+                    if (!binding) rt.setHeadGestures(on);
+                });
+                headGestureSwitch = lastSwitch(row);
+                gc.addView(row);
+                headGestureStatus = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
+                headGestureStatus.setVisibility(View.GONE);
+                gc.addView(headGestureStatus);
+                addCard("头部手势", gc);
             }
-            if (any) addCard("多设备与音频源", mc);
-        }
 
-        // 5) device information
-        if (st.infoFields != null && st.infoFields.size() > 2) {
-            LinearLayout ic = Ui.column(ctx);
-            boolean any = false;
-            for (int i = 0; i < INFO_LABELS.length && i < st.infoFields.size(); i++) {
-                String v = st.infoFields.get(i);
-                if (v == null || v.isEmpty()) continue;
-                addSeparated(ic, Ui.kv(ctx, INFO_LABELS[i], v));
-                any = true;
+            LinearLayout fc = Ui.column(ctx);
+            if (rt.isFinding()) {
+                findActive = true;
+                LinearLayout sr = Ui.row(ctx);
+                sr.setPadding(0, Ui.dp(ctx, 6), 0, Ui.dp(ctx, 6));
+                LinearLayout left = Ui.column(ctx);
+                left.addView(Ui.text(ctx, "信号强度", 16, ctx.getColor(R.color.text), false));
+                findLabel = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
+                left.addView(findLabel);
+                sr.addView(left, Ui.weight());
+                signalBars = new SignalBarsView(ctx);
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(Ui.dp(ctx, 44), Ui.dp(ctx, 26));
+                blp.setMarginEnd(Ui.dp(ctx, 12));
+                sr.addView(signalBars, blp);
+                TextView stop = Ui.button(ctx, "停止", false);
+                Ui.clickable(stop, () -> rt.setFinding(false));
+                sr.addView(stop);
+                fc.addView(sr);
+            } else {
+                Ui.Row idle = Ui.itemRow(ctx, "信号探测", "用 BLE 信号强弱判断耳机远近（开盖或取出时更容易发现）", "开始", false, null);
+                Ui.clickable(idle.button, () -> {
+                    if (ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED
+                            || ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                        host.requestCorePermissions();
+                    } else {
+                        rt.setFinding(true);
+                    }
+                });
+                fc.addView(idle.view);
             }
-            if (any) addCard("设备信息", ic);
-        }
-
-        // 6) heart rate: collapsed by default when disabled, full card when enabled
-        buildHeartRateCard(st);
-
-        List<Float> recent = recentHistoryValues();
-        if (recent.size() >= 2) {
-            LinearLayout hc = Ui.column(ctx);
-            sparkView = new SparkView(ctx);
-            LinearLayout.LayoutParams splp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 68));
-            splp.topMargin = Ui.dp(ctx, 4);
-            hc.addView(sparkView, splp);
-            historySub = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
-            LinearLayout.LayoutParams hslp = Ui.matchWrap();
-            hslp.topMargin = Ui.dp(ctx, 4);
-            hc.addView(historySub, hslp);
-            addCard("电量历史（近 6 小时）", hc);
-        }
-
-        LinearLayout fc = Ui.column(ctx);
-        if (rt.isFinding()) {
-            findActive = true;
-            LinearLayout sr = Ui.row(ctx);
-            sr.setPadding(0, Ui.dp(ctx, 6), 0, Ui.dp(ctx, 6));
-            LinearLayout left = Ui.column(ctx);
-            left.addView(Ui.text(ctx, "信号强度", 16, ctx.getColor(R.color.text), false));
-            findLabel = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
-            left.addView(findLabel);
-            sr.addView(left, Ui.weight());
-            signalBars = new SignalBarsView(ctx);
-            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(Ui.dp(ctx, 44), Ui.dp(ctx, 26));
-            blp.setMarginEnd(Ui.dp(ctx, 12));
-            sr.addView(signalBars, blp);
-            TextView stop = Ui.button(ctx, "停止", false);
-            Ui.clickable(stop, () -> rt.setFinding(false));
-            sr.addView(stop);
-            fc.addView(sr);
+            addCard("查找耳机", fc);
+        } else if (deviceTab == 1) {
+            buildHeartRateCard(st);
         } else {
-            Ui.Row idle = Ui.itemRow(ctx, "信号探测", "用 BLE 信号强弱判断耳机远近（开盖或取出时更容易发现）", "开始", false, null);
-            Ui.clickable(idle.button, () -> {
-                if (ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED
-                        || ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                    host.requestCorePermissions();
-                } else {
-                    rt.setFinding(true);
+            buildFirmwareCard(false);
+
+            if (!st.connectedDevices.isEmpty() || st.audioSourceMac != null) {
+                LinearLayout mc = Ui.column(ctx);
+                boolean any = false;
+                for (Messages.ConnectedDevice d : st.connectedDevices) {
+                    addSeparated(mc, Ui.kv(ctx, "已连接设备", Bytes.macToString(d.mac)));
+                    any = true;
+                }
+                if (st.audioSourceMac != null) {
+                    addSeparated(mc, Ui.kv(ctx, "当前音频源", Bytes.macToString(st.audioSourceMac)));
+                    addSeparated(mc, Ui.kv(ctx, "音频状态", audioStatusLabel(st.audioSourceStatus)));
+                    any = true;
+                }
+                if (any) addCard("多设备与音频源", mc);
+            }
+
+            if (st.infoFields != null && st.infoFields.size() > 2) {
+                LinearLayout ic = Ui.column(ctx);
+                boolean any = false;
+                for (int i = 0; i < INFO_LABELS.length && i < st.infoFields.size(); i++) {
+                    String v = st.infoFields.get(i);
+                    if (v == null || v.isEmpty()) continue;
+                    addSeparated(ic, Ui.kv(ctx, INFO_LABELS[i], v));
+                    any = true;
+                }
+                if (any) addCard("设备信息", ic);
+            }
+
+            List<Float> recent = recentHistoryValues();
+            if (recent.size() >= 2) {
+                LinearLayout hc = Ui.column(ctx);
+                sparkView = new SparkView(ctx);
+                LinearLayout.LayoutParams splp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 68));
+                splp.topMargin = Ui.dp(ctx, 4);
+                hc.addView(sparkView, splp);
+                historySub = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
+                LinearLayout.LayoutParams hslp = Ui.matchWrap();
+                hslp.topMargin = Ui.dp(ctx, 4);
+                hc.addView(historySub, hslp);
+                addCard("电量历史（近 6 小时）", hc);
+            }
+        }
+    }
+
+    private void addDeviceTabs(String[] labels) {
+        if (deviceTab < 0 || deviceTab >= labels.length) deviceTab = 0;
+        deviceSeg = new SegmentedControl(ctx, labels, deviceTab, i -> {
+            if (i == deviceTab) return;
+            deviceTab = i;
+            themeChanged();
+            scroll.post(() -> {
+                try {
+                    scroll.scrollTo(0, 0);
+                } catch (Throwable ignored) {
                 }
             });
-            fc.addView(idle.view);
-        }
-        addCard("查找耳机", fc);
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(Ui.dp(ctx, 16), Ui.dp(ctx, 2), Ui.dp(ctx, 16), Ui.dp(ctx, 8));
+        container.addView(deviceSeg, lp);
     }
 
     private void buildHeartRateCard(Session.State st) {
@@ -701,7 +727,7 @@ public final class DevicePage extends Page {
         LinearLayout.LayoutParams hblp = Ui.wrap();
         hblp.topMargin = Ui.dp(ctx, 8);
         col.addView(hrHealthBtn, hblp);
-        addCollapsibleCard("心率监测", col, "hr", rt.heartRateEnabled(), foldState);
+        addCard("心率监测", col);
     }
 
     private GradientDrawable rounded(int color, float radiusDp) {
@@ -925,9 +951,14 @@ public final class DevicePage extends Page {
         elp.topMargin = Ui.dp(ctx, 4);
         dev.addView(tpError, elp);
         addCard(null, dev);
+        if (conn == PodRuntime.Connection.CONNECTED) {
+            addDeviceTabs(new String[]{"控制", "信息"});
+        }
+        boolean tpControl = conn == PodRuntime.Connection.CONNECTED && deviceTab == 0;
+        boolean tpInfoTab = conn == PodRuntime.Connection.CONNECTED && deviceTab == 1;
 
         // media transport (works through the system MediaSession; no vendor private protocol)
-        if (conn == PodRuntime.Connection.CONNECTED) {
+        if (tpControl) {
             LinearLayout mc = Ui.column(ctx);
             TextView note = Ui.text(ctx, "控制手机当前媒体播放（需通知使用权）；耳机自带触控仍由系统 AVRCP 处理。",
                     12, ctx.getColor(R.color.text3), false);
@@ -954,6 +985,7 @@ public final class DevicePage extends Page {
             addCard("媒体控制", mc);
         }
 
+        if (tpInfoTab) {
         // device information
         LinearLayout info = Ui.column(ctx);
         tpInfo = Ui.text(ctx, "", 14, ctx.getColor(R.color.text), false);
@@ -1023,8 +1055,9 @@ public final class DevicePage extends Page {
         capText.setLineSpacing(0f, 1.3f);
         caps.addView(capText);
         addCard("兼容范围与能力边界", caps);
+        }
 
-        if (rt.heartRateEnabled() || rt.hasGenericBleHeartRate()) {
+        if (tpControl && (rt.heartRateEnabled() || rt.hasGenericBleHeartRate())) {
             LinearLayout hr = Ui.column(ctx);
             String hrName = rt.genericBleHeartRateName();
             String hrAddr = rt.genericBleHeartRateAddress();
@@ -1189,8 +1222,15 @@ public final class DevicePage extends Page {
         elp.topMargin = Ui.dp(ctx, 8);
         dev.addView(xmError, elp);
         addCard("小米耳机（RCSP）", dev);
+        if (conn == PodRuntime.Connection.CONNECTED) {
+            addDeviceTabs(new String[]{"控制", "音效", "高级", "信息"});
+        }
+        boolean tabControl = conn == PodRuntime.Connection.CONNECTED && deviceTab == 0;
+        boolean tabAudio = conn == PodRuntime.Connection.CONNECTED && deviceTab == 1;
+        boolean tabAdv = conn == PodRuntime.Connection.CONNECTED && deviceTab == 2;
+        boolean tabInfo = conn == PodRuntime.Connection.CONNECTED && deviceTab == 3;
 
-        if (conn == PodRuntime.Connection.CONNECTED && xs.noiseMode >= 0) {
+        if (tabControl && xs.noiseMode >= 0) {
             LinearLayout nc = Ui.column(ctx);
             String[] labels = {"关闭", "降噪", "通透"};
             xmNoiseSeg = new SegmentedControl(ctx, labels, xs.noiseMode <= 2 ? xs.noiseMode : -1,
@@ -1218,7 +1258,7 @@ public final class DevicePage extends Page {
             addCard("降噪模式", nc);
         }
 
-        if (conn == PodRuntime.Connection.CONNECTED && xs.eqPreset >= 0) {
+        if (tabAudio && xs.eqPreset >= 0) {
             LinearLayout ec = Ui.column(ctx);
             int[] presets = XiaomiProtocol.COMMON_EQ_PRESETS;
             String[] labels = new String[presets.length];
@@ -1233,7 +1273,7 @@ public final class DevicePage extends Page {
             addCard("均衡器", ec);
         }
 
-        if (conn == PodRuntime.Connection.CONNECTED && xs.customEq != null && xs.customEq.bandCount > 0) {
+        if (tabAudio && xs.customEq != null && xs.customEq.bandCount > 0) {
             XiaomiProtocol.CustomEq ceq = xs.customEq;
             int lim = ceq.maxDb > 0 ? ceq.maxDb : 10;
             LinearLayout ce = Ui.column(ctx);
@@ -1274,11 +1314,12 @@ public final class DevicePage extends Page {
             LinearLayout.LayoutParams hlp = Ui.matchWrap();
             hlp.topMargin = Ui.dp(ctx, 6);
             ce.addView(hint, hlp);
-            addCollapsibleCard("自定义均衡器", ce, "xm_custom_eq", false, foldState);
+            addCard("自定义均衡器", ce);
         }
 
         LinearLayout audioGroup = Ui.column(ctx);
         LinearLayout callGroup = Ui.column(ctx);
+        LinearLayout miscGroup = Ui.column(ctx);
         if (conn == PodRuntime.Connection.CONNECTED) {
             PodRuntime.XiaomiAdvanced adv = xs.adv;
             if (adv.sceneMode >= 0) {
@@ -1359,7 +1400,7 @@ public final class DevicePage extends Page {
                 }
                 addSubGroup(audioGroup, "个性化空间音频", ps);
             }
-            if (adv.swimLength >= 1) {
+            if (tabAdv && adv.swimLength >= 1) {
                 LinearLayout sw = Ui.column(ctx);
                 xmSwimChoice = Ui.selectableChoices(ctx, "泳池长度", new String[]{"25 米", "50 米"},
                         adv.swimLength == 2 ? 1 : (adv.swimLength == 1 ? 0 : -1),
@@ -1373,7 +1414,7 @@ public final class DevicePage extends Page {
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 6);
                 sw.addView(hint, hlp);
-                addSubGroup(audioGroup, "泳池长度", sw);
+                addSubGroup(miscGroup, "泳池长度", sw);
             }
             if (adv.cycleLeft >= 0 && adv.cycleRight >= 0) {
                 LinearLayout cc = Ui.column(ctx);
@@ -1503,20 +1544,15 @@ public final class DevicePage extends Page {
                 xmAdvSwitches.put(id, lastSwitch(row));
                 addSeparated(adv, row);
             }
-            if (adv.getChildCount() > 0) addCard("常用开关（设备上报）", adv);
+            if (adv.getChildCount() > 0 && tabControl) addCard("常用开关（设备上报）", adv);
         }
 
-        // firmware assistant sits above the folded advanced sections so it is easy to find
-        buildFirmwareCard(true);
-        if (audioGroup.getChildCount() > 0) {
-            addCollapsibleCard("空间音频与音效", audioGroup, "xm_audio", false, foldState);
-        }
-        if (callGroup.getChildCount() > 0) {
-            addCollapsibleCard("通话与提示音", callGroup, "xm_call", false, foldState);
-        }
+        if (tabInfo) buildFirmwareCard(true);
+        if (tabAudio && audioGroup.getChildCount() > 0) addCard("空间音频与音效", audioGroup);
+        if (tabAdv && callGroup.getChildCount() > 0) addCard("通话与提示音", callGroup);
+        if (tabAdv && miscGroup.getChildCount() > 0) addCard("运动", miscGroup);
 
-        if (conn == PodRuntime.Connection.CONNECTED) {
-
+        if (tabAdv) {
             if (xs.hasTouch()) {
                 LinearLayout tc = Ui.column(ctx);
                 TextView hint = Ui.text(ctx, "点击左/右按钮循环切换动作（配置项 2，写入后读回校验）；不同机型可用动作不同。", 12, ctx.getColor(R.color.text3), false);
@@ -1556,11 +1592,11 @@ public final class DevicePage extends Page {
                     xmTouchRight[i] = rightBtn;
                     tc.addView(row, rlp);
                 }
-                addCollapsibleCard("触控设置", tc, "xm_touch", false, foldState);
+                addCard("触控设置", tc);
             }
         }
 
-        if (conn == PodRuntime.Connection.CONNECTED && xs.adv.fitSupport == 1) {
+        if (tabAdv && xs.adv.fitSupport == 1) {
             LinearLayout fit = Ui.column(ctx);
             TextView note = Ui.text(ctx, "点击开始后手机会播放约 80 Hz 的低频测试音并让耳机测量贴合度，请保持双耳佩戴；收到左右耳结果后自动结束（配置项 60/61/62）。",
                     13, ctx.getColor(R.color.sub), false);
@@ -1587,10 +1623,10 @@ public final class DevicePage extends Page {
             LinearLayout.LayoutParams blp = Ui.wrap();
             blp.topMargin = Ui.dp(ctx, 10);
             fit.addView(xmFitBtn, blp);
-            addCollapsibleCard("耳塞贴合度测试", fit, "xm_fit", false, foldState);
+            addCard("耳塞贴合度测试", fit);
         }
 
-        if (conn == PodRuntime.Connection.CONNECTED) {
+        if (tabControl) {
             LinearLayout fc = Ui.column(ctx);
             TextView note = Ui.text(ctx, "通过配置项 9 让左/右/充电盒响铃，请先取出耳机；再次点击停止。", 13, ctx.getColor(R.color.sub), false);
             note.setLineSpacing(0f, 1.2f);
@@ -1601,6 +1637,21 @@ public final class DevicePage extends Page {
             blp.topMargin = Ui.dp(ctx, 10);
             fc.addView(xmFindBtn, blp);
             addCard("查找耳机", fc);
+        }
+        if (tabInfo) {
+            LinearLayout ic = Ui.column(ctx);
+            addSeparated(ic, Ui.kv(ctx, "名称", xs.displayName()));
+            addSeparated(ic, Ui.kv(ctx, "协议", "小米 / Redmi / POCO（RCSP RFCOMM / BLE GATT 回退）"));
+            addSeparated(ic, Ui.kv(ctx, "VID / PID", String.format(Locale.ROOT, "%04X / %04X", xs.vendor, xs.product)));
+            addSeparated(ic, Ui.kv(ctx, "固件版本", xs.version == null || xs.version.isEmpty() ? "未上报" : xs.version));
+            addSeparated(ic, Ui.kv(ctx, "序列号", xs.serial == null || xs.serial.isEmpty() ? "未上报" : xs.serial));
+            addSeparated(ic, Ui.kv(ctx, "蓝牙地址", rt.address() == null ? "未知" : rt.address()));
+            TextView note = Ui.text(ctx, "耳机数据只保存在本机；小米配置写入均读回校验，固件升级仅提供官方 App 指引。", 12, ctx.getColor(R.color.text3), false);
+            note.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams nlp = Ui.matchWrap();
+            nlp.topMargin = Ui.dp(ctx, 6);
+            ic.addView(note, nlp);
+            addCard("设备信息", ic);
         }
     }
 

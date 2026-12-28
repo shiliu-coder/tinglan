@@ -74,6 +74,9 @@ public final class SettingsPage extends Page {
     private AppleSwitch swAutoCheckUpdate, swAutoDownloadUpdate, swWifiOnlyUpdate;
     private TextView updStatus, updDetail, updMsg, updCheckBtn, updActionBtn;
     private AppleSwitch swDevMode;
+    /** 0 general, 1 headphones (AirPods controls), 2 permissions. */
+    private int settingsCategory = 0;
+    private SegmentedControl settingsSeg;
     private final AppUpdater updater;
     private final AppUpdater.Listener updateListener = this::refresh;
 
@@ -93,7 +96,7 @@ public final class SettingsPage extends Page {
     @Override
     protected String key(Session.State st, PodRuntime.Connection conn) {
         StringBuilder k = new StringBuilder();
-        k.append(conn.ordinal());
+        k.append(conn.ordinal()).append('|').append(settingsCategory);
         k.append('|').append(rt.developerMode() ? 'D' : '-');
         if (conn != PodRuntime.Connection.CONNECTED || rt.xiaomiMode() || rt.thirdPartyMode()) {
             return k.append('|').append(rt.xiaomiMode() ? 'x' : rt.thirdPartyMode() ? 't' : '-').toString();
@@ -147,10 +150,30 @@ public final class SettingsPage extends Page {
         swAutoCheckUpdate = swAutoDownloadUpdate = swWifiOnlyUpdate = null;
         updStatus = updDetail = updMsg = updCheckBtn = updActionBtn = null;
         swDevMode = null;
+        settingsSeg = null;
 
         addLargeTitle("设置");
+        boolean airpodsConnected = conn == PodRuntime.Connection.CONNECTED && !rt.xiaomiMode() && !rt.thirdPartyMode();
+        if (settingsCategory == 1 && !airpodsConnected) settingsCategory = 0;
+        String[] catLabels = airpodsConnected ? new String[]{"通用", "耳机", "权限"} : new String[]{"通用", "权限"};
+        int catSel = settingsCategory == 1 ? 1 : settingsCategory == 2 ? (airpodsConnected ? 2 : 1) : 0;
+        settingsSeg = new SegmentedControl(ctx, catLabels, catSel, i -> {
+            int cat = i == 0 ? 0 : (airpodsConnected && i == 1) ? 1 : 2;
+            if (cat == settingsCategory) return;
+            settingsCategory = cat;
+            themeChanged();
+            scroll.post(() -> {
+                try {
+                    scroll.scrollTo(0, 0);
+                } catch (Throwable ignored) {
+                }
+            });
+        });
+        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        segLp.setMargins(Ui.dp(ctx, 16), Ui.dp(ctx, 2), Ui.dp(ctx, 16), Ui.dp(ctx, 8));
+        container.addView(settingsSeg, segLp);
 
-
+        if (settingsCategory == 0) {
         // appearance
         LinearLayout ac = Ui.column(ctx);
         String[] lookLabels = {"跟随系统", "浅色", "深色"};
@@ -212,11 +235,13 @@ public final class SettingsPage extends Page {
         addSeparated(ab, lowBatterySlider.view);
         addSeparated(ab, Ui.item(ctx, "桌面小组件", "电量 / 设备卡 / 状态条，添加到桌面", "添加", false, true, host::requestPinWidget));
         addCard("本应用行为", ab);
+        }
 
-        if (conn == PodRuntime.Connection.CONNECTED && !rt.xiaomiMode() && !rt.thirdPartyMode()) {
+        if (settingsCategory == 1 && airpodsConnected) {
             buildConnectedSections(st);
         }
 
+        if (settingsCategory == 2) {
         // Vendor permission center (HyperOS / ColorOS / HarmonyOS / OriginOS)
         LinearLayout pc = Ui.column(ctx);
         boolean hyperOs = PodRuntime.isHyperOs();
@@ -256,7 +281,9 @@ public final class SettingsPage extends Page {
         hlp.topMargin = Ui.dp(ctx, 8);
         pc.addView(hint, hlp);
         addCard(PodRuntime.phoneOsLabel() + " 权限与保活", pc);
+        }
 
+        if (settingsCategory == 0) {
         // GitHub release update card
         LinearLayout up = Ui.column(ctx);
         updStatus = Ui.text(ctx, "", 15, ctx.getColor(R.color.text), true);
@@ -342,6 +369,7 @@ public final class SettingsPage extends Page {
         desc.setLineSpacing(0f, 1.2f);
         about.addView(desc);
         addCard("关于", about);
+        }
     }
 
     private void buildConnectedSections(Session.State st) {
@@ -986,9 +1014,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "1.0.2" : v;
+            return v == null ? "1.0.3" : v;
         } catch (Throwable e) {
-            return "1.0.2";
+            return "1.0.3";
         }
     }
 

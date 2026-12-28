@@ -628,6 +628,24 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         PodRuntime.Connection c = rt.connection();
         String label = c == PodRuntime.Connection.CONNECTED ? "已连接"
                 : c == PodRuntime.Connection.CONNECTING ? "连接中…" : "未连接";
+        if (c == PodRuntime.Connection.CONNECTED) {
+            int batt = -1;
+            try {
+                if (rt.thirdPartyMode()) {
+                    batt = rt.thirdParty().battery;
+                } else if (rt.xiaomiMode()) {
+                    PodRuntime.XiaomiState xs = rt.xiaomi();
+                    if (xs.left >= 0) batt = xs.left;
+                    if (xs.right >= 0) batt = batt < 0 ? xs.right : Math.min(batt, xs.right);
+                    if (xs.caseLevel >= 0) batt = batt < 0 ? xs.caseLevel : Math.min(batt, xs.caseLevel);
+                } else {
+                    batt = rt.state().headlineBattery();
+                }
+            } catch (Throwable ignored) {
+            }
+            if (batt < 0) batt = 0;
+            if (batt > 0) label = "已连接 · " + batt + "%";
+        }
         if (!label.contentEquals(statusPill.getText())) statusPill.setText(label);
         if (c == PodRuntime.Connection.CONNECTED) {
             Ui.stylePill(statusPill, getColor(R.color.green), getColor(R.color.greenSoft));
