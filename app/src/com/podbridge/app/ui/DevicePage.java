@@ -140,7 +140,8 @@ public final class DevicePage extends Page {
             PodRuntime.ThirdPartyState ts = rt.thirdParty();
             return "T|" + conn.ordinal() + '|' + ts.brandKey + '|' + (ts.battery >= 0 ? 'b' : '-')
                     + '|' + ts.name + '\u0001' + ts.model + '\u0001' + ts.manufacturer + '\u0001'
-                    + ts.firmware + '\u0001' + ts.serial + '|' + (rt.heartRateEnabled() || rt.hasGenericBleHeartRate() ? 'h' : '-');
+                    + ts.firmware + '\u0001' + ts.serial + '\u0001' + ts.softwareRevision + '\u0001'
+                    + ts.systemId + '\u0001' + ts.pnpId + '|' + (rt.heartRateEnabled() || rt.hasGenericBleHeartRate() ? 'h' : '-');
         }
         if (rt.xiaomiMode()) {
             PodRuntime.XiaomiState xs = rt.xiaomi();
@@ -957,14 +958,19 @@ public final class DevicePage extends Page {
         LinearLayout info = Ui.column(ctx);
         tpInfo = Ui.text(ctx, "", 14, ctx.getColor(R.color.text), false);
         tpInfo.setLineSpacing(0f, 1.35f);
-        tpInfo.setText("品牌：" + Brands.label(brand)
-                + "\n型号：" + emptyDash(ts.model)
-                + "\n制造商：" + emptyDash(ts.manufacturer)
-                + "\n固件版本：" + emptyDash(ts.firmware)
-                + "\n序列号：" + emptyDash(ts.serial)
-                + "\n蓝牙地址：" + emptyDash(ts.address)
-                + "\nBLE 数据通道：" + (ts.gattConnected ? "已连接" : "未连接")
-                + (ts.updatedAt > 0 ? "\n更新时间：" + formatCheckedAt(ts.updatedAt) : ""));
+        StringBuilder infoText = new StringBuilder();
+        infoText.append("品牌：").append(Brands.label(brand))
+                .append("\n型号：").append(emptyDash(ts.model))
+                .append("\n制造商：").append(emptyDash(ts.manufacturer))
+                .append("\n固件版本：").append(emptyDash(ts.firmware));
+        if (!ts.softwareRevision.isEmpty()) infoText.append("\n软件版本：").append(ts.softwareRevision);
+        infoText.append("\n序列号：").append(emptyDash(ts.serial));
+        if (!ts.systemId.isEmpty()) infoText.append("\nSystem ID：").append(ts.systemId);
+        if (!ts.pnpId.isEmpty()) infoText.append("\nPnP ID：").append(ts.pnpId);
+        infoText.append("\n蓝牙地址：").append(emptyDash(ts.address))
+                .append("\nBLE 数据通道：").append(ts.gattConnected ? "已连接" : "未连接");
+        if (ts.updatedAt > 0) infoText.append("\n更新时间：").append(formatCheckedAt(ts.updatedAt));
+        tpInfo.setText(infoText.toString());
         info.addView(tpInfo);
         LinearLayout actRow = Ui.row(ctx);
         actRow.setPadding(0, Ui.dp(ctx, 8), 0, 0);

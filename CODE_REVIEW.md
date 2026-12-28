@@ -159,3 +159,10 @@ AirPods/Xiaomi/第三方/ATT/心率/固件/更新状态、最近事件、崩溃�
 - `Page.addCollapsibleCard` 改为折叠整张 Card（无残留空白条），展开状态 Map 持久化于页面实例。
 
 **验证**：`./test.sh` 通过；模拟器截图核对 AirPods/小米/第三方/连接/设置新布局，验证小米折叠展开、第三方页媒体按钮无崩溃；版本 1.0.1（versionCode 101）release 构建并发布。
+
+## 7. 1.0.2 耳机模块细化与设备中枢铺垫审查
+
+- **需求聚焦**：只迭代蓝牙耳机管理；手表/手环仅做分类、隔离和占位，不增加新页面，避免 1.0.1 清理后的信息架构再次膨胀。
+- **防误连**：`DeviceProfiles.kindOf` 让 watch/band 优先于品牌匹配；`resolveXiaomi` / `resolveThirdPartyBrand` / `connect` 三处拦截，防止 “Xiaomi Watch S3 / HUAWEI WATCH / Mi Band” 被当成小米/华为耳机走 RCSP/标准 BLE 路径；`bondedDevices` 同步清空其耳机标记。
+- **第三方 BLE 扩展**：新增 0x2A28/0x2A23/0x2A50 可选读取，保持原 CCCD/超时/代次逻辑；`reading` 改 volatile 支撑 60s 周期刷新；轮询在 gatt 连接/电量回调时确保启动，在关闭/断开/切换/清空演示时停止，避免切换小米/AirPods 后残留回调。
+- **测试**：DeviceProfiles 单测覆盖耳机/手表/手环/自有硬件/未知与提示文案；Java 67 + Rust 86+1 通过；模拟器验证扩展字段与页面无崩溃。
