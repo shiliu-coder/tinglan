@@ -4,8 +4,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
-import android.widget.SeekBar;
-import android.widget.Switch;
 import android.widget.TextView;
 
 import com.podbridge.app.PodRuntime;
@@ -15,6 +13,7 @@ import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Session;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,19 +37,20 @@ public final class DevicePage extends Page {
             {"语音唤醒", null, Controls.VOICE_TRIGGER},
     };
 
-    private static final String INFO_LABELS[] = {"名称", "型号", "制造商", "序列号", "固件版本", "待更新固件", "硬件版本", "更新器", "左耳序列号", "右耳序列号", "版本"};
+    private static final String[] INFO_LABELS = {"名称", "型号", "制造商", "序列号", "固件版本", "待更新固件", "硬件版本", "更新器", "左耳序列号", "右耳序列号", "版本"};
 
     // retained widgets (reassigned on rebuild)
-    private TextView statusMsg, statusBtn;
+    private TextView statusMsg, statusSub, statusBtn;
     private TextView nameView, subView, earView;
     private final TextView[] batteryVal = new TextView[3];
     private final TextView[] batteryHint = new TextView[3];
-    private Ui.Choices modeChoices;
+    private final BatteryIconView[] batteryIcons = new BatteryIconView[3];
+    private SegmentedControl modeSeg;
     private Ui.Slider strengthSlider;
-    private Switch allowOffSwitch;
-    private final Map<Integer, Switch> toggleSwitches = new LinkedHashMap<>();
+    private AppleSwitch allowOffSwitch;
+    private final Map<Integer, AppleSwitch> toggleSwitches = new LinkedHashMap<>();
     private Ui.Slider hpLevelSlider;
-    private Switch headGestureSwitch;
+    private AppleSwitch headGestureSwitch;
     private TextView headGestureStatus;
     private SparkView sparkView;
     private TextView historySub;
@@ -58,7 +58,7 @@ public final class DevicePage extends Page {
     private boolean findActive;
     private TextView findLabel;
     private SignalBarsView signalBars;
-    private Switch earAutoSwitch;
+    private AppleSwitch earAutoSwitch;
 
     public DevicePage(Host host) {
         super(host);
@@ -112,6 +112,7 @@ public final class DevicePage extends Page {
     @Override
     protected void rebuild(Session.State st, PodRuntime.Connection conn) {
         statusMsg = null;
+        statusSub = null;
         statusBtn = null;
         nameView = null;
         subView = null;
@@ -119,8 +120,9 @@ public final class DevicePage extends Page {
         for (int i = 0; i < 3; i++) {
             batteryVal[i] = null;
             batteryHint[i] = null;
+            batteryIcons[i] = null;
         }
-        modeChoices = null;
+        modeSeg = null;
         strengthSlider = null;
         allowOffSwitch = null;
         toggleSwitches.clear();
@@ -135,71 +137,86 @@ public final class DevicePage extends Page {
         signalBars = null;
         earAutoSwitch = null;
 
+        addLargeTitle("设备");
+
         if (conn != PodRuntime.Connection.CONNECTED) {
             LinearLayout col = Ui.column(ctx);
-            statusMsg = Ui.text(ctx, "未连接", 15, ctx.getColor(R.color.text), false);
+            statusMsg = Ui.text(ctx, "未连接", 20, ctx.getColor(R.color.text), true);
             col.addView(statusMsg);
-            col.addView(Ui.text(ctx, "请在“连接”页选择已配对的 AirPods；首次使用需先在系统蓝牙里配对。", 12, ctx.getColor(R.color.sub), false));
+            statusSub = Ui.text(ctx, "请在“连接”页选择已配对的 AirPods；首次使用需先在系统蓝牙里配对。", 14, ctx.getColor(R.color.sub), false);
+            statusSub.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams slp = Ui.matchWrap();
+            slp.topMargin = Ui.dp(ctx, 4);
+            col.addView(statusSub, slp);
             statusBtn = Ui.button(ctx, "去连接页", true);
             Ui.clickable(statusBtn, () -> {
                 if (rt.connection() == PodRuntime.Connection.CONNECTING) rt.disconnect();
                 else host.switchTab(2);
             });
             LinearLayout.LayoutParams lp = Ui.wrap();
-            lp.topMargin = Ui.dp(ctx, 8);
+            lp.topMargin = Ui.dp(ctx, 12);
             col.addView(statusBtn, lp);
-            addCard("状态", col);
+            addCard(null, col);
         }
 
-        // device card
+        // hero device card
         LinearLayout dev = Ui.column(ctx);
         LinearLayout nameRow = Ui.row(ctx);
         LinearLayout nameCol = Ui.column(ctx);
-        nameView = Ui.text(ctx, st.name(), 16, ctx.getColor(R.color.text), true);
+        nameView = Ui.text(ctx, st.name(), 22, ctx.getColor(R.color.text), true);
         nameCol.addView(nameView);
         String subline = join(" · ", st.model() != null ? st.model().name : st.modelNumber(),
                 st.firmwareVersion() != null && !st.firmwareVersion().isEmpty() ? "固件 " + st.firmwareVersion() : null,
                 st.serialNumber() != null && !st.serialNumber().isEmpty() ? "序列号 " + st.serialNumber() : null);
-        subView = Ui.text(ctx, subline, 12, ctx.getColor(R.color.sub), false);
+        subView = Ui.text(ctx, subline, 13, ctx.getColor(R.color.sub), false);
+        subView.setLineSpacing(0f, 1.15f);
         if (subline.isEmpty()) subView.setVisibility(View.GONE);
         nameCol.addView(subView);
         nameRow.addView(nameCol, Ui.weight());
         if (conn == PodRuntime.Connection.CONNECTED) {
             TextView rename = Ui.button(ctx, "重命名", false);
             Ui.clickable(rename, () -> host.showRenameDialog(rt.state().name()));
-            nameRow.addView(rename);
+            LinearLayout.LayoutParams rlp = Ui.wrap();
+            rlp.setMarginStart(Ui.dp(ctx, 10));
+            nameRow.addView(rename, rlp);
         }
         dev.addView(nameRow);
         dev.addView(Ui.divider(ctx));
         if (st.batterySingle != null) {
             LinearLayout batRow = Ui.row(ctx);
+            batRow.setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 6));
             batRow.addView(batteryCol(0, "电量"));
-            batRow.setPadding(0, Ui.dp(ctx, 4), 0, Ui.dp(ctx, 4));
             dev.addView(batRow);
         } else if (st.hasBattery()) {
             LinearLayout batRow = Ui.row(ctx);
+            batRow.setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 6));
             batRow.addView(batteryCol(0, "左耳"));
             batRow.addView(batteryCol(1, "右耳"));
             batRow.addView(batteryCol(2, "充电盒"));
-            batRow.setPadding(0, Ui.dp(ctx, 4), 0, Ui.dp(ctx, 4));
             dev.addView(batRow);
         } else {
-            dev.addView(Ui.text(ctx, "暂无电量数据", 13, ctx.getColor(R.color.sub), false));
+            dev.addView(Ui.text(ctx, "暂无电量数据", 14, ctx.getColor(R.color.sub), false));
         }
         if (st.hasEar) {
             dev.addView(Ui.divider(ctx));
-            earView = Ui.text(ctx, "", 14, ctx.getColor(R.color.text), false);
-            dev.addView(earView);
+            LinearLayout er = Ui.row(ctx);
+            er.setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 4));
+            er.addView(Ui.text(ctx, "入耳状态", 15, ctx.getColor(R.color.sub), false), Ui.weight());
+            earView = Ui.text(ctx, "", 15, ctx.getColor(R.color.text), false);
+            er.addView(earView);
+            dev.addView(er);
         }
-        addCard("设备", dev);
+        addCard(null, dev);
 
         if (hasListeningMode(st)) {
             LinearLayout mc = Ui.column(ctx);
             Controls.ListeningMode[] modes = Controls.ListeningMode.values();
             String[] labels = new String[modes.length];
             for (int i = 0; i < modes.length; i++) labels[i] = modes[i].label;
-            modeChoices = Ui.selectableChoices(ctx, null, labels, selectedModeIndex(st), i -> rt.setListeningMode(modes[i].value));
-            mc.addView(modeChoices.view);
+            modeSeg = new SegmentedControl(ctx, labels, selectedModeIndex(st), i -> rt.setListeningMode(modes[i].value));
+            LinearLayout.LayoutParams segLp = Ui.matchWrap();
+            segLp.topMargin = Ui.dp(ctx, 6);
+            mc.addView(modeSeg, segLp);
             if (st.byteValue(Controls.AUTO_ANC_STRENGTH) != null) {
                 strengthSlider = Ui.slider(ctx, "自适应强度", 0, 100, st.byteValue(Controls.AUTO_ANC_STRENGTH), v -> rt.apply(Controls.AUTO_ANC_STRENGTH, v));
                 mc.addView(strengthSlider.view);
@@ -239,7 +256,7 @@ public final class DevicePage extends Page {
             });
             headGestureSwitch = lastSwitch(row);
             gc.addView(row);
-            headGestureStatus = Ui.text(ctx, "", 12, ctx.getColor(R.color.sub), false);
+            headGestureStatus = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
             headGestureStatus.setVisibility(View.GONE);
             gc.addView(headGestureStatus);
             addCard("头部手势", gc);
@@ -261,9 +278,13 @@ public final class DevicePage extends Page {
         if (recent.size() >= 2) {
             LinearLayout hc = Ui.column(ctx);
             sparkView = new SparkView(ctx);
-            hc.addView(sparkView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 52)));
-            historySub = Ui.text(ctx, "", 12, ctx.getColor(R.color.sub), false);
-            hc.addView(historySub);
+            LinearLayout.LayoutParams splp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 68));
+            splp.topMargin = Ui.dp(ctx, 4);
+            hc.addView(sparkView, splp);
+            historySub = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
+            LinearLayout.LayoutParams hslp = Ui.matchWrap();
+            hslp.topMargin = Ui.dp(ctx, 4);
+            hc.addView(historySub, hslp);
             addCard("电量历史（近 6 小时）", hc);
         }
 
@@ -271,21 +292,24 @@ public final class DevicePage extends Page {
         if (rt.isFinding()) {
             findActive = true;
             LinearLayout sr = Ui.row(ctx);
+            sr.setPadding(0, Ui.dp(ctx, 6), 0, Ui.dp(ctx, 6));
             LinearLayout left = Ui.column(ctx);
-            left.addView(Ui.text(ctx, "信号强度", 15, ctx.getColor(R.color.text), false));
-            findLabel = Ui.text(ctx, "", 12, ctx.getColor(R.color.sub), false);
+            left.addView(Ui.text(ctx, "信号强度", 16, ctx.getColor(R.color.text), false));
+            findLabel = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
             left.addView(findLabel);
             sr.addView(left, Ui.weight());
             signalBars = new SignalBarsView(ctx);
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(Ui.dp(ctx, 44), Ui.dp(ctx, 26));
-            blp.setMarginEnd(Ui.dp(ctx, 10));
+            blp.setMarginEnd(Ui.dp(ctx, 12));
             sr.addView(signalBars, blp);
             TextView stop = Ui.button(ctx, "停止", false);
             Ui.clickable(stop, () -> rt.setFinding(false));
             sr.addView(stop);
             fc.addView(sr);
         } else {
-            addFindIdleRow(fc);
+            Ui.Row idle = Ui.itemRow(ctx, "信号探测", "用 BLE 信号强弱判断耳机远近（开盖或取出时更容易发现）", "开始", false, null);
+            Ui.clickable(idle.button, () -> rt.setFinding(true));
+            fc.addView(idle.view);
         }
         addCard("查找耳机", fc);
 
@@ -300,31 +324,22 @@ public final class DevicePage extends Page {
         addCard("本应用行为", ab);
     }
 
-    private void addFindIdleRow(LinearLayout fc) {
-        LinearLayout r = Ui.row(ctx);
-        r.setPadding(0, Ui.dp(ctx, 8), 0, Ui.dp(ctx, 8));
-        LinearLayout left = Ui.column(ctx);
-        left.addView(Ui.text(ctx, "信号探测", 15, ctx.getColor(R.color.text), false));
-        TextView sub = Ui.text(ctx, "用 BLE 信号强弱判断耳机远近（开盖或取出时更容易发现）", 12, ctx.getColor(R.color.sub), false);
-        sub.setLineSpacing(0f, 1.15f);
-        left.addView(sub);
-        r.addView(left, Ui.weight());
-        TextView start = Ui.button(ctx, "开始", false);
-        Ui.clickable(start, () -> rt.setFinding(true));
-        LinearLayout.LayoutParams lp = Ui.wrap();
-        lp.setMarginStart(Ui.dp(ctx, 10));
-        r.addView(start, lp);
-        fc.addView(r);
-    }
-
     private LinearLayout batteryCol(int index, String label) {
         LinearLayout col = Ui.column(ctx);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         col.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         col.addView(Ui.text(ctx, label, 12, ctx.getColor(R.color.sub), false));
-        batteryVal[index] = Ui.text(ctx, "--", 22, ctx.getColor(R.color.text), true);
-        col.addView(batteryVal[index]);
-        batteryHint[index] = Ui.text(ctx, "", 10, ctx.getColor(R.color.accent), false);
+        LinearLayout valueRow = Ui.row(ctx);
+        valueRow.setGravity(Gravity.CENTER);
+        batteryVal[index] = Ui.text(ctx, "--", 28, ctx.getColor(R.color.text), true);
+        batteryVal[index].setTypeface(Ui.font(600));
+        valueRow.addView(batteryVal[index]);
+        batteryIcons[index] = new BatteryIconView(ctx);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(ctx, 27), Ui.dp(ctx, 14));
+        ilp.setMarginStart(Ui.dp(ctx, 5));
+        valueRow.addView(batteryIcons[index], ilp);
+        col.addView(valueRow);
+        batteryHint[index] = Ui.text(ctx, "", 11, ctx.getColor(R.color.green), true);
         col.addView(batteryHint[index]);
         return col;
     }
@@ -363,21 +378,21 @@ public final class DevicePage extends Page {
             bindBattery(1, st.batteryRight != null ? st.batteryRight.level : -1, st.batteryRight != null && st.batteryRight.status == 1);
             bindBattery(2, st.batteryCase != null ? st.batteryCase.level : -1, st.batteryCase != null && st.batteryCase.status == 1);
         }
-        if (earView != null) syncText(earView, "入耳状态：" + earLabel(st.earSummary()));
+        if (earView != null) syncText(earView, earLabel(st.earSummary()));
 
-        if (modeChoices != null) {
+        if (modeSeg != null) {
             int mask = st.listeningModeSet();
-            for (int i = 0; i < modeChoices.chips.length; i++) {
+            for (int i = 0; i < 4; i++) {
                 int bit = 1 << i;
                 boolean allowed = mask == 0 || (mask & bit) != 0;
-                modeChoices.chips[i].setEnabled(allowed);
-                modeChoices.chips[i].setAlpha(allowed ? 1f : 0.35f);
+                modeSeg.setSegmentEnabled(i, allowed);
             }
-            modeChoices.setSelected(selectedModeIndex(st));
+            int idx = selectedModeIndex(st);
+            if (idx >= 0) modeSeg.select(idx);
         }
         if (strengthSlider != null) strengthSlider.bind(st.byteValue(Controls.AUTO_ANC_STRENGTH));
         if (allowOffSwitch != null) syncSwitch(allowOffSwitch, Boolean.TRUE.equals(st.toggle(Controls.ALLOW_OFF_OPTION)));
-        for (Map.Entry<Integer, Switch> e : toggleSwitches.entrySet()) {
+        for (Map.Entry<Integer, AppleSwitch> e : toggleSwitches.entrySet()) {
             Boolean v = st.toggle(e.getKey());
             if (v != null) syncSwitch(e.getValue(), v);
         }
@@ -398,7 +413,7 @@ public final class DevicePage extends Page {
                 min = Math.min(min, values[i]);
                 max = Math.max(max, values[i]);
             }
-            if (historyValues == null || java.util.Arrays.equals(historyValues, values) == false) {
+            if (historyValues == null || !Arrays.equals(historyValues, values)) {
                 historyValues = values;
                 sparkView.setValues(values);
             }
@@ -414,6 +429,7 @@ public final class DevicePage extends Page {
     private void bindBattery(int index, int level, boolean charging) {
         if (batteryVal[index] != null) syncText(batteryVal[index], level >= 0 ? level + "%" : "--");
         if (batteryHint[index] != null) syncText(batteryHint[index], charging ? "充电中" : "");
+        if (batteryIcons[index] != null) batteryIcons[index].set(level, charging);
     }
 
     private static int signalBars(int rssi, long at) {

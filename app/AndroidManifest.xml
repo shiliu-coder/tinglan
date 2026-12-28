@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.podbridge.app"
-    android:versionCode="1"
-    android:versionName="0.1.0">
+    android:versionCode="2"
+    android:versionName="0.2.0">
 
     <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="34"/>
 
@@ -21,6 +21,9 @@
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS"/>
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <!-- Android 16+ promoted ongoing notifications (HyperOS 4 Live Updates); harmless on older releases. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true"/>
 
@@ -59,6 +62,17 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice"/>
 
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".PodTileService"
             android:exported="true"
@@ -72,5 +86,41 @@
                 android:name="android.service.quicksettings.ACTIVE_TILE"
                 android:value="true"/>
         </service>
+
+        <receiver
+            android:name=".WidgetBatteryProvider"
+            android:exported="true"
+            android:label="PodBridge 电量">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_battery_info"/>
+        </receiver>
+
+        <receiver
+            android:name=".WidgetDeviceProvider"
+            android:exported="true"
+            android:label="PodBridge 设备卡">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_device_info"/>
+        </receiver>
+
+        <receiver
+            android:name=".WidgetStatusProvider"
+            android:exported="true"
+            android:label="PodBridge 状态条">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_status_info"/>
+        </receiver>
     </application>
 </manifest>

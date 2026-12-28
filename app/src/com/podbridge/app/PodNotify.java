@@ -7,8 +7,14 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.drawable.Icon;
+import android.os.Build;
 
-/** Ongoing status notification (battery + mode, with quick actions) and one-shot alerts. */
+/**
+ * Ongoing status notification (battery + mode, with quick actions) and one-shot
+ * alerts. On Android 16+ it requests a promoted ongoing Live Update
+ * (Notification.ProgressStyle via reflection, since we compile against API 35);
+ * HyperOS 4 renders these as its status-bar capsule without any Xiaomi review.
+ */
 final class PodNotify {
     static final int ID = 0x0B01;
     private static final int ALERT_ID = 0x0B02;
@@ -17,6 +23,7 @@ final class PodNotify {
 
     private static volatile String lastTitle = "PodBridge";
     private static volatile String lastText = "未连接";
+    private static volatile int lastLevel = -1;
 
     private PodNotify() {
     }
@@ -27,6 +34,7 @@ final class PodNotify {
             if (nm == null) return;
             NotificationChannel ch = new NotificationChannel(CHANNEL, ctx.getString(R.string.notification_channel), NotificationManager.IMPORTANCE_LOW);
             ch.setShowBadge(false);
+            ch.setDescription("AirPods 连接状态、电量与降噪模式");
             nm.createNotificationChannel(ch);
         } catch (Exception ignored) {
         }
@@ -40,21 +48,58 @@ final class PodNotify {
         PendingIntent disconnect = PendingIntent.getService(ctx, 2,
                 new Intent(ctx, PodService.class).setAction(PodService.ACTION_DISCONNECT), PendingIntent.FLAG_IMMUTABLE);
         Icon actionIcon = Icon.createWithResource(ctx, R.drawable.ic_notification);
-        return new Notification.Builder(ctx, CHANNEL)
+        Notification.Builder b = new Notification.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(lastTitle)
                 .setContentText(lastText)
                 .setContentIntent(content)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setCategory(Notification.CATEGORY_STATUS)
                 .addAction(new Notification.Action.Builder(actionIcon, "切换模式", cycle).build())
-                .addAction(new Notification.Action.Builder(actionIcon, "断开", disconnect).build())
-                .build();
+                .addAction(new Notification.Action.Builder(actionIcon, "断开", disconnect).build());
+        if (Build.VERSION.SDK_INT >= 36) applyLiveUpdate(ctx, b);
+        Notification n = b.build();
+        if (Build.VERSION.SDK_INT >= 36) {
+            try {
+                n.extras.putBoolean("android.requestPromotedOngoing", true);
+            } catch (Exception ignored) {
+            }
+        }
+        return n;
+    }
+
+    /** Best-effort Android 16+ promoted ongoing (Live Updates) styling via reflection. */
+    private static void applyLiveUpdate(Context ctx, Notification.Builder b) {
+        try {
+            Class<?> psClass = Class.forName("android.app.Notification$ProgressStyle");
+            Object ps = psClass.getConstructor().newInstance();
+            psClass.getMethod("setStyledByProgress", boolean.class).invoke(ps, false);
+            int lvl = lastLevel >= 0 ? Math.max(0, Math.min(100, lastLevel)) : 0;
+            psClass.getMethod("setProgress", int.class).invoke(ps, lvl);
+            try {
+                psClass.getMethod("setProgressTrackerIcon", Icon.class).invoke(ps, Icon.createWithResource(ctx, R.drawable.ic_notification));
+            } catch (Throwable ignored) {
+            }
+            Class<?> styleClass = Class.forName("android.app.Notification$Style");
+            b.getClass().getMethod("setStyle", styleClass).invoke(b, ps);
+            b.getClass().getMethod("setRequestPromotedOngoing", boolean.class).invoke(b, true);
+            // HyperOS 4 expects non-colorized promoted notifications.
+            b.getClass().getMethod("setColorized", boolean.class).invoke(b, false);
+        } catch (Throwable ignored) {
+            // keep the plain ongoing notification
+        }
     }
 
     static void show(Context ctx, String title, String text) {
+        show(ctx, title, text, -1);
+    }
+
+    static void show(Context ctx, String title, String text, int level) {
         lastTitle = title == null ? "PodBridge" : title;
         lastText = text == null ? "" : text;
+        lastLevel = level;
         try {
             NotificationManager nm = ctx.getSystemService(NotificationManager.class);
             if (nm == null) return;
@@ -68,7 +113,8 @@ final class PodNotify {
         try {
             NotificationManager nm = ctx.getSystemService(NotificationManager.class);
             if (nm == null) return;
-            NotificationChannel ch = new NotificationChannel(ALERT_CHANNEL, ctx.getString(R.string.notification_channel), NotificationManager.IMPORTANCE_DEFAULT);
+            NotificationChannel ch = new NotificationChannel(ALERT_CHANNEL, ctx.getString(R.string.notification_channel), NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription("低电量提醒");
             nm.createNotificationChannel(ch);
             Intent open = new Intent(ctx, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
             PendingIntent pi = PendingIntent.getActivity(ctx, 0, open, PendingIntent.FLAG_IMMUTABLE);
@@ -78,6 +124,7 @@ final class PodNotify {
                     .setContentText(text == null ? "" : text)
                     .setContentIntent(pi)
                     .setAutoCancel(true)
+                    .setCategory(Notification.CATEGORY_STATUS)
                     .build();
             nm.notify(ALERT_ID, n);
         } catch (Exception ignored) {

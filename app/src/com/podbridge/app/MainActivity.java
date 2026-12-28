@@ -9,6 +9,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -20,6 +21,7 @@ import android.view.Window;
 import android.view.WindowInsetsController;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -35,15 +37,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Native three-tab UI: device status, settings, connect.
- *
  * Hosts three long-lived [Page] instances (each owns its ScrollView), switching
  * tabs with visibility so scroll positions survive, and refreshing the visible
- * page in place on runtime state changes. Pages only rebuild when their
- * structural key changes (see [Page]).
+ * page in place on runtime state changes. Apple-style chrome: large titles that
+ * collapse into a compact bar, floating glass tab capsule.
  */
 public final class MainActivity extends Activity implements PodRuntime.Listener, Page.Host {
     private static final int REQ_PERMISSIONS = 41;
+    private static final String[] TAB_LABELS = {"设备", "设置", "连接"};
+    private static final int[] TAB_ICONS = {R.drawable.ic_tab_device, R.drawable.ic_tab_settings, R.drawable.ic_tab_connect};
     private static final String[] REQUEST_PERMISSIONS = {
             Manifest.permission.BLUETOOTH_CONNECT,
             Manifest.permission.BLUETOOTH_SCAN,
@@ -55,13 +57,15 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
 
     private PodRuntime rt;
     private int tab = 0;
+    private FrameLayout rootView;
     private FrameLayout pageHost;
     private Page[] pages;
-    private LinearLayout rootView;
     private LinearLayout topBar;
     private LinearLayout navBar;
     private View navLine;
+    private TextView compactTitle;
     private TextView statusPill;
+    private ImageView[] navIcons;
     private TextView[] navItems;
 
     // ---- lifecycle ---------------------------------------------------------
@@ -75,6 +79,20 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         boolean demoRequested = intent != null && intent.getBooleanExtra("demo", false);
         boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         if (demoRequested && debuggable) rt.enableDemoState();
+        if (debuggable && intent != null && "widgets".equals(intent.getStringExtra("preview"))) {
+            setContentView(buildWidgetPreview());
+            return;
+        }
+        if (debuggable && intent != null && "popup".equals(intent.getStringExtra("preview"))) {
+            startActivity(new Intent(this, PopupActivity.class)
+                    .putExtra("name", "AirPods Pro")
+                    .putExtra("subtitle", "AirPods Pro (3rd generation)")
+                    .putExtra("left", 92).putExtra("right", 88)
+                    .putExtra("case", 45).putExtra("caseCharging", true)
+                    .putExtra("precise", true));
+            finish();
+            return;
+        }
         setContentView(buildRoot());
         applySystemBars();
         rt.addListener(this);
@@ -82,17 +100,21 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         rt.onPermissionsChanged();
         refreshChrome();
         for (int i = 0; i < pages.length; i++) pages[i].view().setVisibility(i == tab ? View.VISIBLE : View.GONE);
-        pages[tab].refresh();
+        showTab(tab, false);
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent != null && intent.getBooleanExtra("demo", false)
-                && (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+        if (intent == null) return;
+        boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        if (intent.getBooleanExtra("demo", false) && debuggable) {
             rt.enableDemoState();
             refreshCurrent();
+        }
+        if (intent.hasExtra("tab")) {
+            showTab(intent.getIntExtra("tab", 0), true);
         }
     }
 
@@ -100,6 +122,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     protected void onResume() {
         super.onResume();
         rt.addListener(this);
+        rt.setAppForeground(true);
         rt.onPermissionsChanged();
         refreshChrome();
         refreshCurrent();
@@ -108,6 +131,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     @Override
     protected void onPause() {
         rt.removeListener(this);
+        rt.setAppForeground(false);
         super.onPause();
     }
 
@@ -126,15 +150,17 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        if (pages == null) return;
         applySystemBars();
         refreshChrome();
         for (Page p : pages) p.themeChanged();
+        updateHeader(pages[tab].scrollView().getScrollY());
     }
 
     @Override
     public void onBackPressed() {
         if (tab != 0) {
-            showTab(0);
+            showTab(0, true);
             return;
         }
         if (PodService.isRunning() || rt.connection() != PodRuntime.Connection.DISCONNECTED) {
@@ -159,6 +185,35 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         runOnUiThread(this::refreshCurrent);
     }
 
+    /** Debug-only preview of the three widget layouts (adb --es preview widgets). */
+    private View buildWidgetPreview() {
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(getColor(R.color.bg));
+        sv.setFitsSystemWindows(true);
+        LinearLayout col = Ui.column(this);
+        col.setPadding(Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 32));
+        TextView title = Ui.largeTitle(this, "小组件预览");
+        col.addView(title);
+        String[] labels = {"2×2 电量", "4×2 设备卡", "4×1 状态条"};
+        for (int kind = 0; kind < 3; kind++) {
+            col.addView(Ui.sectionHeader(this, labels[kind]));
+            try {
+                View v = PodWidgets.preview(this, kind).apply(this, null);
+                int width = kind == 0 ? Ui.dp(this, 180) : ViewGroup.LayoutParams.MATCH_PARENT;
+                FrameLayout box = new FrameLayout(this);
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(width, kind == 2 ? Ui.dp(this, 64) : Ui.dp(this, kind == 0 ? 180 : 176));
+                box.addView(v, lp);
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                blp.setMargins(kind == 0 ? Ui.dp(this, 20) : 0, 0, 0, 0);
+                col.addView(box, blp);
+            } catch (Exception e) {
+                col.addView(Ui.text(this, "预览失败: " + e, 12, getColor(R.color.danger), false));
+            }
+        }
+        sv.addView(col);
+        return sv;
+    }
+
     // ---- window & root layout ---------------------------------------------
     private void applySystemBars() {
         Window w = getWindow();
@@ -177,58 +232,96 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     }
 
     private View buildRoot() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(getColor(R.color.bg));
         root.setFitsSystemWindows(true);
         rootView = root;
 
+        LinearLayout column = Ui.column(this);
+
+        // Compact top bar (fades in once the page scrolls past its large title)
         LinearLayout top = new LinearLayout(this);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 10));
-        top.addView(Ui.text(this, "PodBridge", 18, getColor(R.color.text), true), Ui.weight());
+        top.setOrientation(LinearLayout.VERTICAL);
+        top.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
+        FrameLayout topInner = new FrameLayout(this);
+        compactTitle = Ui.text(this, "", 17, getColor(R.color.text), true);
+        compactTitle.setAlpha(0f);
+        FrameLayout.LayoutParams ctLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        topInner.addView(compactTitle, ctLp);
         statusPill = Ui.text(this, "未连接", 12, getColor(R.color.sub), true);
         Ui.stylePill(statusPill, getColor(R.color.sub), getColor(R.color.line));
-        top.addView(statusPill);
-        root.addView(top);
+        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL);
+        topInner.addView(statusPill, pillLp);
+        top.addView(topInner, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 44)));
+        column.addView(top);
         topBar = top;
+
+        View line = new View(this);
+        line.setBackgroundColor(getColor(R.color.line));
+        line.setAlpha(0f);
+        column.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 0.5f))));
+        navLine = line;
 
         pageHost = new FrameLayout(this);
         pages = new Page[]{new DevicePage(this), new SettingsPage(this), new ConnectPage(this)};
         for (int i = 0; i < pages.length; i++) {
+            final int idx = i;
             View v = pages[i].view();
             v.setVisibility(i == tab ? View.VISIBLE : View.GONE);
             pageHost.addView(v, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            pages[i].scrollView().setOnScrollChangeListener((view, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+                if (tab == idx) updateHeader(scrollY);
+            });
         }
-        root.addView(pageHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        column.addView(pageHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(column, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        View line = new View(this);
-        line.setBackgroundColor(getColor(R.color.line));
-        root.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)));
-        navLine = line;
-
+        // Floating glass tab capsule
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setBackgroundColor(getColor(R.color.bg));
-        navBar = nav;
+        nav.setBackgroundResource(R.drawable.shape_tab_bar);
+        nav.setElevation(Ui.dp(this, 10));
+        nav.setPadding(Ui.dp(this, 6), Ui.dp(this, 5), Ui.dp(this, 6), Ui.dp(this, 5));
         navItems = new TextView[3];
-        String[] labels = {"设备", "设置", "连接"};
+        navIcons = new ImageView[3];
         for (int i = 0; i < 3; i++) {
             final int index = i;
-            TextView t = Ui.text(this, labels[i], 12, getColor(i == tab ? R.color.accent : R.color.sub), true);
-            t.setGravity(Gravity.CENTER);
-            t.setPadding(0, Ui.dp(this, 13), 0, Ui.dp(this, 13));
-            Ui.clickable(t, () -> showTab(index));
-            nav.addView(t, Ui.weight());
-            navItems[i] = t;
+            boolean selected = i == tab;
+            int color = getColor(selected ? R.color.accent : R.color.sub);
+            LinearLayout item = Ui.column(this);
+            item.setGravity(Gravity.CENTER_HORIZONTAL);
+            item.setPadding(Ui.dp(this, 18), Ui.dp(this, 6), Ui.dp(this, 18), Ui.dp(this, 6));
+            item.setMinimumWidth(Ui.dp(this, 76));
+            item.setBackgroundResource(R.drawable.ripple_tab);
+            ImageView icon = Ui.icon(this, TAB_ICONS[i], 23, color);
+            icon.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(this, 23), Ui.dp(this, 23)));
+            item.addView(icon);
+            TextView label = Ui.text(this, TAB_LABELS[i], 10.5f, color, selected);
+            label.setPadding(0, Ui.dp(this, 2), 0, 0);
+            item.addView(label);
+            Ui.clickable(item, () -> showTab(index, true));
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            ilp.setMarginStart(i == 0 ? 0 : Ui.dp(this, 2));
+            ilp.setMarginEnd(i == 2 ? 0 : Ui.dp(this, 2));
+            nav.addView(item, ilp);
+            navIcons[i] = icon;
+            navItems[i] = label;
         }
-        root.addView(nav);
+        navBar = nav;
+        FrameLayout.LayoutParams navLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        navLp.bottomMargin = Ui.dp(this, 10);
+        root.addView(nav, navLp);
         return root;
     }
 
+    private void updateHeader(int scrollY) {
+        float t = Math.max(0f, Math.min(1f, scrollY / 42f));
+        if (compactTitle != null) compactTitle.setAlpha(t);
+        if (navLine != null) navLine.setAlpha(t);
+    }
+
     // ---- tab & chrome ------------------------------------------------------
-    private void showTab(int index) {
+    private void showTab(int index, boolean scrollTop) {
         if (index < 0 || index > 2) return;
         tab = index;
         for (int i = 0; i < pages.length; i++) {
@@ -237,30 +330,44 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         refreshChrome();
         if (index == 2) rt.onPermissionsChanged();
         pages[index].refresh();
+        if (scrollTop) {
+            pages[index].scrollView().scrollTo(0, 0);
+        }
+        updateHeader(pages[index].scrollView().getScrollY());
     }
 
-    /** Updates window-level colors and the header pill (cheap, no page work). */
+    /** Updates window-level colors, the header pill and tab bar tints. */
     private void refreshChrome() {
         if (rootView == null) return;
         int bg = getColor(R.color.bg);
         rootView.setBackgroundColor(bg);
         topBar.setBackgroundColor(bg);
-        navBar.setBackgroundColor(bg);
         navLine.setBackgroundColor(getColor(R.color.line));
+        GradientDrawable navBg = new GradientDrawable();
+        navBg.setColor(getColor(R.color.tabBg));
+        navBg.setCornerRadius(Ui.dp(this, 32));
+        navBg.setStroke(Math.max(1, Ui.dp(this, 0.5f)), getColor(R.color.glassStroke));
+        navBar.setBackground(navBg);
         fitSystemBarsColors();
         PodRuntime.Connection c = rt.connection();
         String label = c == PodRuntime.Connection.CONNECTED ? "已连接"
                 : c == PodRuntime.Connection.CONNECTING ? "连接中…" : "未连接";
-        if (!label.equals(statusPill.getText().toString())) statusPill.setText(label);
+        if (!label.contentEquals(statusPill.getText())) statusPill.setText(label);
         if (c == PodRuntime.Connection.CONNECTED) {
-            Ui.stylePill(statusPill, getColor(R.color.accent), getColor(R.color.accentSoft));
+            Ui.stylePill(statusPill, getColor(R.color.green), getColor(R.color.greenSoft));
         } else if (c == PodRuntime.Connection.CONNECTING) {
             Ui.stylePill(statusPill, getColor(R.color.warn), getColor(R.color.warnSoft));
         } else {
             Ui.stylePill(statusPill, getColor(R.color.sub), getColor(R.color.line));
         }
+        compactTitle.setText(TAB_LABELS[tab]);
+        compactTitle.setTextColor(getColor(R.color.text));
         for (int i = 0; i < navItems.length; i++) {
-            navItems[i].setTextColor(getColor(i == tab ? R.color.accent : R.color.sub));
+            boolean sel = i == tab;
+            int color = getColor(sel ? R.color.accent : R.color.sub);
+            navItems[i].setTextColor(color);
+            navItems[i].setTypeface(Ui.font(sel ? 600 : 400));
+            navIcons[i].setColorFilter(color);
         }
     }
 
@@ -276,6 +383,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         if (pages == null || tab < 0 || tab >= pages.length) return;
         refreshChrome();
         pages[tab].refresh();
+        updateHeader(pages[tab].scrollView().getScrollY());
     }
 
     // ---- Page.Host ---------------------------------------------------------
@@ -291,7 +399,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
 
     @Override
     public void switchTab(int index) {
-        showTab(index);
+        showTab(index, true);
     }
 
     // ---- permissions & system pages ---------------------------------------
@@ -362,6 +470,12 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             }
             return;
         }
+        if ("appnotify".equals(w)) {
+            Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            if (!tryStart(i)) openDetails();
+            return;
+        }
         if ("battery".equals(w)) {
             Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", getPackageName(), null));
             if (!tryStart(i)) tryStart(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
@@ -373,6 +487,20 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         openDetails();
     }
 
+    @Override
+    public void requestPinWidget() {
+        boolean ok = PodWidgets.requestPin(this);
+        if (!ok) toast("当前桌面不支持一键添加小组件，请长按桌面手动添加");
+    }
+
+    @Override
+    public void toast(String msg) {
+        try {
+            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show();
+        } catch (Exception ignored) {
+        }
+    }
+
     // ---- dialogs -----------------------------------------------------------
     @Override
     public void showRenameDialog(String current) {
@@ -381,16 +509,27 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         input.setSingleLine(true);
         input.setText(current == null ? "" : current);
         input.setSelection(input.getText().length());
-        int pad = Ui.dp(this, 16);
+        int pad = Ui.dp(this, 20);
         FrameLayout wrap = new FrameLayout(this);
         wrap.setPadding(pad, pad / 2, pad, 0);
         wrap.addView(input);
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("重命名耳机")
                 .setView(wrap)
                 .setPositiveButton("保存", (d, w) -> rt.rename(input.getText().toString().trim()))
                 .setNegativeButton("取消", null)
-                .show();
+                .create();
+        dialog.show();
+        styleDialog(dialog);
+    }
+
+    private void styleDialog(AlertDialog dialog) {
+        try {
+            if (dialog.getWindow() != null) {
+                dialog.getWindow().setBackgroundDrawableResource(R.drawable.shape_dialog);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -404,16 +543,18 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             TextView tv = Ui.text(this, sb.length() == 0 ? "暂无日志" : sb.toString(), 11, getColor(R.color.sub), false);
             tv.setTypeface(Typeface.MONOSPACE);
             tv.setTextIsSelectable(true);
-            int pad = Ui.dp(this, 16);
+            int pad = Ui.dp(this, 20);
             ScrollView sv = new ScrollView(this);
             sv.setPadding(pad, pad / 2, pad, 0);
             sv.addView(tv);
             try {
-                new AlertDialog.Builder(this)
+                AlertDialog dialog = new AlertDialog.Builder(this)
                         .setTitle("数据包日志")
                         .setView(sv)
                         .setPositiveButton("关闭", null)
-                        .show();
+                        .create();
+                dialog.show();
+                styleDialog(dialog);
             } catch (Exception ignored) {
                 // activity went away before the log arrived
             }
