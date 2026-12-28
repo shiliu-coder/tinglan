@@ -1343,6 +1343,12 @@ public final class CoreTests {
             eq(BleHeartRate.parse(hex("06 0A"), 1), null, "bpm too low rejected");
             eq(BleHeartRate.parse(hex("07 2C 01"), 1), null, "bpm too high rejected");
             eq(BleHeartRate.parse(hex("06"), 1), null, "truncated rejected");
+            ok(BleHeartRate.isPowerbeatsIdentity("Powerbeats Pro 2", null), "powerbeats name");
+            ok(BleHeartRate.isPowerbeatsIdentity("My Gym Buds", "A3157"), "renamed powerbeats by model number");
+            ok(BleHeartRate.isPowerbeatsIdentity(null, "a3157"), "model number case-insensitive");
+            ok(BleHeartRate.isPowerbeatsIdentity(null, "a3158"), "powerbeats sibling model number");
+            ok(!BleHeartRate.isPowerbeatsIdentity("AirPods Pro", "A3063"), "airpods not powerbeats");
+            ok(!BleHeartRate.isPowerbeatsIdentity("Beats Studio Buds", null), "other beats not powerbeats");
             BleHeartRate.Sample contactNot = BleHeartRate.parse(hex("04 4B"), 1);
             eq(contactNot.contactSupported, true, "contact supported only");
             eq(contactNot.contactDetected, false, "contact not detected");

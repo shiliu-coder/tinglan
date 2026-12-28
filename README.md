@@ -8,6 +8,19 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.8.2 真机回归前第二轮静态审计修复
+
+针对 0.8.0/0.8.1 新增真机链路做并发与协议复核，修复以下会影响实测的问题：
+
+- **Powerbeats BLE 心率扫描被旧 GATT 断连误杀**：跳过无 `0x180D` 的 Beats 音频 BLE 接口时，关闭旧 GATT 触发的 `STATE_DISCONNECTED` 回调会被当成当前连接断开，从而终止重新扫描；现在按当前 GATT 句柄过滤陈旧回调，并忽略已淘汰/已关闭句柄的服务、描述符与通知事件。
+- **Powerbeats 身份识别与路径切换**：`heartRateBleDevice` 改为同时识别型号 `A3157`/`A315x` 与名称（用户重命名后仍走 BLE 心率）；`InfoEvent` 到达并确认是 Powerbeats 时，若第一次尝试已进入 AACP/RTBuddy 路径会自动停掉并切到 BLE 心率广播路径。BLE 演示模式也不再显示光学校准进度，直接进入实时 BPM。
+- **小米 BLE GATT 初始化竞态**：1.6 秒 MTU 兜底定时器在 Service Discovery 尚未完成时不再提前占用一次性通知订阅标记；发现完成后按“跳过 MTU 请求、直接以 23 字节分片订阅 AF06”继续，避免冷连接较慢时必然卡到 12 秒超时。
+- **小米 RFCOMM watchdog 竞态**：连接完成与 6 秒看门狗关闭 socket 改为同一把锁串行化，消除 `connect()` 刚返回瞬间 socket 被误关的窗口；超时按失败处理并继续尝试下一个 UUID。
+- **设备主动 NOTIFY_DEVICE_CONFIG (0xF4)**：耳机端按键修改降噪/EQ/触控/查找等状态时，客户端解析变更项并回复成功应答，同时把新配置写入运行时状态、刷新设备页/通知/组件；设备发起的 AUTH_CHECK 在应答后补发 `0x51 01 00` 确认（与协议笔记一致）。
+- **降噪等级显示修正**：仅在降噪/通透模式下显示等级（关闭模式隐藏，避免向关闭状态写入等级），并按模式显示 均衡/轻度/深度 与 标准/增强人声/增强环境音。
+- 测试与回归：Java 60 项 + Rust 86+1 全部通过；模拟器复验小米演示（降噪三档切换、等级随模式显示/隐藏、通透等级标签、EQ、触控/高级卡片）、Powerbeats BLE 心率演示（直接实时 80 BPM）、AirPods 演示设置页 ATT 分区、无崩溃。**真机逐项回归仍待连接 AirPods Pro 3 / 小米或 Redmi / Powerbeats Pro 2 硬件**（当前环境 `adb devices` 为空）。
+- 版本 0.8.2（versionCode 17）。
+
 ## 0.8.1 真机回归前静态审查修复
 
 - **ATT 启动时机**：`InfoEvent` 到达时 `state` 副本尚未发布，立即判断机型能力会读到旧状态导致 ATT 通道不启动；改为排队到 `handlePacket` 发布新状态后再检查（另有启动 settle 后的定时兜底）。
@@ -362,15 +375,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.8.1.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.8.2.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.8.1.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.8.1-debug.apk）
+                  # 产物：dist/PodBridge-v0.8.2.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.8.2-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -482,7 +495,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 - AirPods ATT 高级音频（响度保护、通透自定义、助听器微调）依赖 L2CAP PSM 31 与系统把手机识别为 Apple 设备（Apple DID /
   Android 17 系统支持）；普通未适配系统会拒绝通道，应用会显示原因并保留重试，不会伪造成功；听力测试/听力图生成、以及需要
   系统级 DID 欺骗/Xposed 的路径未实现；未接入 CompanionDeviceManager 与 MediaSession。
-- 心率监测当前仅面向 AirPods Pro 3 的 AACP/RTBuddy 通道（其他 AirPods 无硬件传感器）；真机上实际 BPM 上报、校准时长与多固件兼容仍需真机验证；暂未实现 BLE 心率外设广播（GATT Heart Rate Service）、Health Connect 导出与运动历史持久化，数据仅供运动参考，不能用于医疗诊断。
+- 心率监测支持两条通道：AirPods Pro 3 的 AACP/RTBuddy 通道与 Powerbeats Pro 2 的标准 BLE Heart Rate Service（`0x180D/0x2A37`，“Powerbeats HR”广播，需在耳机上开启心率共享）；两条通道的真实 BPM 上报、校准时长与多固件兼容仍需真机验证；暂未实现通用 BLE 心率外设选择、Health Connect 导出与运动历史持久化，数据仅供运动参考，不能用于医疗诊断。
 
 ## 实现来源与原创性（避免版权 / 开源协议风险）
 
@@ -500,6 +513,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.8.2** — 真机前第二轮静态审计修复：Powerbeats 旧 GATT 断连误杀扫描、型号识别与 InfoEvent 切换 BLE 路径；小米 GATT 1.6 秒 MTU 兜底与通知订阅竞态、RFCOMM watchdog 竞态、设备主动 NOTIFY_DEVICE_CONFIG 应答与状态刷新、设备端 AUTH_CHECK 补发 0x51；降噪等级按模式显示；Java 60 项 + Rust 86+1；模拟器复验，真机回归待硬件连接。
 - **0.8.1** — 真机回归前修复：ATT 启动时机（InfoEvent 后置检查）、Powerbeats HR 扫描跳过无心率服务的 Beats BLE 接口；Java 60 项 + Rust 86+1；真机回归待硬件连接。
 - **0.8.0** — 完整能力补齐：小米 BLE GATT AF00 回退、小米高级控制/降噪等级/触控自定义、AirPods ATT 响度保护/通透自定义/助听器微调、Powerbeats Pro 2 BLE 心率；Java 60 项 + Rust 86+1；模拟器验证，ATT/小米/Beats 真机待实测。
 - **0.7.1** — 最终稳定版：全量回归修复（弹窗不透明、XiaomiClient 读线程竞态、小米低电量/扫描清理/固件刷新兜底、权限行去重、崩溃页状态栏）；Java 57 项 + Rust 86+1 测试；模拟器完整回归与 0.7.1 APK。

@@ -45,6 +45,9 @@ final class XiaomiClient {
     interface Listener {
         void onReady(XiaomiProtocol.TargetInfo info, Map<Integer, byte[]> config);
 
+        /** Unsolicited NOTIFY_DEVICE_CONFIG (e.g. noise/EQ changed from the earbud's own controls). */
+        void onConfigNotified(Map<Integer, byte[]> config);
+
         void onClosed(String reason);
     }
 
@@ -107,6 +110,9 @@ final class XiaomiClient {
             if (closed || openId != id) throw new IOException("连接已取消");
             BluetoothSocket s = null;
             Thread watchdog = null;
+            final Object attemptLock = new Object();
+            final boolean[] settled = {false};
+            final boolean[] timedOut = {false};
             try {
                 s = device.createRfcommSocketToServiceRecord(uuid);
                 connectingSocket = s;
@@ -117,14 +123,28 @@ final class XiaomiClient {
                     } catch (InterruptedException e) {
                         return;
                     }
-                    if (openId == id && socket == null && !closed) {
-                        closeQuietly(connecting);
+                    synchronized (attemptLock) {
+                        // Only close while connect() is still in flight; never race a completed connect.
+                        if (!settled[0] && openId == id && socket == null && !closed) {
+                            timedOut[0] = true;
+                            closeQuietly(connecting);
+                        }
                     }
                 }, "xiaomi-connect-watchdog");
                 watchdog.setDaemon(true);
                 watchdog.start();
                 s.connect();
+                synchronized (attemptLock) {
+                    settled[0] = true;
+                }
                 watchdog.interrupt();
+                if (timedOut[0]) {
+                    lastError = new IOException("RFCOMM 连接超时");
+                    connectingSocket = null;
+                    closeQuietly(s);
+                    if (closed || openId != id) throw new IOException("连接已取消");
+                    continue;
+                }
                 connectingSocket = null;
                 if (closed || openId != id) {
                     closeQuietly(s);
@@ -136,12 +156,18 @@ final class XiaomiClient {
                 break;
             } catch (IOException e) {
                 lastError = e;
+                synchronized (attemptLock) {
+                    settled[0] = true;
+                }
                 if (watchdog != null) watchdog.interrupt();
                 if (connectingSocket == s) connectingSocket = null;
                 closeQuietly(s);
                 if (closed || openId != id) throw new IOException("连接已取消");
             } catch (Throwable t) {
                 lastError = new IOException("RFCOMM 连接失败：" + t.getMessage());
+                synchronized (attemptLock) {
+                    settled[0] = true;
+                }
                 if (watchdog != null) watchdog.interrupt();
                 if (connectingSocket == s) connectingSocket = null;
                 closeQuietly(s);
@@ -245,10 +271,7 @@ final class XiaomiClient {
                     int n = in.read(buf);
                     if (n <= 0) break;
                     for (XiaomiProtocol.Frame f : parser.feed(Arrays.copyOf(buf, n))) {
-                        if (f.isCommand() && f.opcode == XiaomiProtocol.OP_AUTH_CHECK && f.payload.length >= 18) {
-                            replyToDeviceChallenge(f);
-                            continue;
-                        }
+                        if (handleDeviceCommand(f, listener)) continue;
                         inbox.offer(f);
                     }
                 }
@@ -270,6 +293,37 @@ final class XiaomiClient {
         t.start();
     }
 
+    /**
+     * Handles unsolicited commands initiated by the earbuds; returns true when
+     * consumed (caller must not queue it for request/response correlation).
+     */
+    private boolean handleDeviceCommand(XiaomiProtocol.Frame f, Listener listener) {
+        if (f == null || !f.isCommand()) return false;
+        if (f.opcode == XiaomiProtocol.OP_AUTH_CHECK && f.payload.length >= 18) {
+            replyToDeviceChallenge(f);
+            return true;
+        }
+        if (f.opcode == XiaomiProtocol.OP_NOTIFY_CONFIG) {
+            Map<Integer, byte[]> changed = new LinkedHashMap<>();
+            for (XiaomiProtocol.ConfigItem item : XiaomiProtocol.parseConfig(f.body())) {
+                changed.put(item.id, item.value);
+            }
+            try {
+                writeFrame(XiaomiProtocol.Frame.answer(f, null, XiaomiProtocol.STATUS_OK));
+            } catch (Throwable e) {
+                Log.w(TAG, "xiaomi notify-config ack failed: " + e);
+            }
+            if (!changed.isEmpty() && listener != null) {
+                try {
+                    listener.onConfigNotified(changed);
+                } catch (Throwable ignored) {
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
     private void replyToDeviceChallenge(XiaomiProtocol.Frame f) {
         try {
             byte[] challenge = Arrays.copyOfRange(f.payload, 2, 18);
@@ -280,6 +334,9 @@ final class XiaomiClient {
             payload[2] = 0x01;
             System.arraycopy(resp, 0, payload, 3, resp.length);
             writeFrame(new XiaomiProtocol.Frame(XiaomiProtocol.APP_AUTH, XiaomiProtocol.OP_AUTH_CHECK, payload));
+            // A device-initiated AUTH_CHECK is followed by the 0x51 confirmation, as in the app's handshake.
+            writeFrame(XiaomiProtocol.Frame.command(XiaomiProtocol.APP_AUTH, XiaomiProtocol.OP_AUTH_RESULT,
+                    takeSeq(), new byte[]{0x01, 0x00}));
         } catch (Throwable e) {
             Log.w(TAG, "xiaomi device challenge reply failed: " + e);
         }
@@ -427,6 +484,7 @@ final class XiaomiClient {
         private boolean setupDone = false;
         private boolean failed = false;
         private boolean notifyRequested = false;
+        private boolean mtuFallback = false;
         private boolean writing = false;
         private boolean lastNoResponse = false;
         private String error;
@@ -453,9 +511,12 @@ final class XiaomiClient {
             handler.postDelayed(() -> {
                 boolean doNotify = false;
                 synchronized (lock) {
-                    if (!setupDone && !failed && !linkClosed && !notifyRequested) {
+                    if (!setupDone && !failed && !linkClosed && !notifyRequested && !mtuFallback) {
+                        // MTU callback did not arrive in time: keep 23-byte chunks and subscribe.
+                        // If service discovery has not finished yet, enableNotification() returns
+                        // without marking notifyRequested so onServicesDiscovered can retry.
                         mtu = 23;
-                        notifyRequested = true;
+                        mtuFallback = true;
                         doNotify = true;
                     }
                 }
@@ -514,9 +575,15 @@ final class XiaomiClient {
                 fail("AF00 服务缺少 AF05/AF06 特征");
                 return;
             }
+            boolean fallback;
             synchronized (lock) {
                 writeChar = wc;
                 notifyChar = nc;
+                fallback = mtuFallback;
+            }
+            if (fallback) {
+                enableNotification(g);
+                return;
             }
             boolean requested = false;
             try {
@@ -538,10 +605,10 @@ final class XiaomiClient {
             BluetoothGattCharacteristic nc;
             synchronized (lock) {
                 if (closed || failed || linkClosed || setupDone || notifyRequested) return;
-                notifyRequested = true;
                 nc = notifyChar;
+                if (nc == null) return; // discovery not finished yet; do not consume the one-shot request
+                notifyRequested = true;
             }
-            if (nc == null) return;
             try {
                 if (!g.setCharacteristicNotification(nc, true)) {
                     fail("无法开启 AF06 通知");
@@ -590,10 +657,7 @@ final class XiaomiClient {
                 frames = parser.feed(data);
             }
             for (XiaomiProtocol.Frame f : frames) {
-                if (f.isCommand() && f.opcode == XiaomiProtocol.OP_AUTH_CHECK && f.payload.length >= 18) {
-                    replyToDeviceChallenge(f);
-                    continue;
-                }
+                if (handleDeviceCommand(f, listener)) continue;
                 inbox.offer(f);
             }
         }

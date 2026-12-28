@@ -52,7 +52,7 @@ final class BleHeartRateClient {
     private final java.util.Set<String> rejected = new java.util.HashSet<>();
     private BluetoothLeScanner scanner;
     private ScanCallback scanCallback;
-    private BluetoothGatt gatt;
+    private volatile BluetoothGatt gatt;
     private Listener listener;
     private volatile boolean running;
     private volatile long sessionId;
@@ -156,13 +156,26 @@ final class BleHeartRateClient {
             BluetoothGattCallback cb = new BluetoothGattCallback() {
                 @Override
                 public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
+                    BluetoothGatt current = gatt;
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
+                        // connectGatt() may not have stored the handle yet when the first callback lands.
+                        if (current != null && current != g) {
+                            closeGattQuietly(g);
+                            return;
+                        }
+                        if (gatt == null) gatt = g;
                         try {
                             g.discoverServices();
                         } catch (Throwable t) {
                             failAndClose(id, "服务发现调用失败：" + t.getMessage());
                         }
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                        // Ignore the teardown callback of a GATT we already rejected/closed (e.g. the
+                        // audio-mode Beats interface without 0x180D) so it cannot abort the rescan.
+                        if (current != g) {
+                            closeGattQuietly(g);
+                            return;
+                        }
                         if (running && id == sessionId) {
                             failAndClose(id, "Powerbeats HR BLE 连接已断开");
                         } else {
@@ -173,6 +186,7 @@ final class BleHeartRateClient {
 
                 @Override
                 public void onServicesDiscovered(BluetoothGatt g, int status) {
+                    if (gatt != g) return;
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         failAndClose(id, "BLE 服务发现失败（状态 " + status + "）");
                         return;
@@ -188,7 +202,7 @@ final class BleHeartRateClient {
                         }
                         final String rejectedAddr = addr;
                         try {
-                            gatt = null;
+                            if (gatt == g) gatt = null;
                             closeGattQuietly(g);
                         } catch (Throwable ignored) {
                         }
@@ -219,6 +233,7 @@ final class BleHeartRateClient {
 
                 @Override
                 public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor descriptor, int status) {
+                    if (gatt != g) return;
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         failAndClose(id, "心率通知订阅被拒绝（状态 " + status + "）");
                         return;
@@ -236,11 +251,13 @@ final class BleHeartRateClient {
 
                 @Override
                 public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic ch) {
+                    if (gatt != g) return;
                     handleValue(ch == null ? null : ch.getValue());
                 }
 
                 @Override
                 public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic ch, byte[] value) {
+                    if (gatt != g) return;
                     handleValue(value);
                 }
 
@@ -260,7 +277,7 @@ final class BleHeartRateClient {
             BluetoothGatt g = device.connectGatt(app, false, cb, BluetoothDevice.TRANSPORT_LE);
             if (g == null) {
                 failAndClose(id, "BLE 连接失败（connectGatt 返回空）");
-            } else {
+            } else if (gatt == null) {
                 gatt = g;
             }
         } catch (Throwable t) {

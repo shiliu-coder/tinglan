@@ -610,8 +610,7 @@ public final class PodRuntime {
     /** Powerbeats Pro 2 broadcasts standard BLE heart rate under "Powerbeats HR". */
     public static boolean heartRateBleDevice(Session.State st) {
         if (st == null) return false;
-        String n = st.name();
-        return n != null && n.toLowerCase(Locale.ROOT).contains("powerbeats");
+        return BleHeartRate.isPowerbeatsIdentity(st.name(), st.modelNumber());
     }
 
     /** False only for a known model without a heart-rate sensor (e.g. AirPods Pro 2). */
@@ -744,7 +743,8 @@ public final class PodRuntime {
     private void startDemoHr() {
         stopDemoHr();
         demoHrIndex = 0;
-        demoHrWarmupLeft = HR_WARMUP_SAMPLES;
+        // BLE heart-rate broadcast streams live samples immediately (no optical warm-up).
+        demoHrWarmupLeft = heartRateBleDevice(state) ? 0 : HR_WARMUP_SAMPLES;
         demoHrRunning = true;
         main.removeCallbacks(demoHrTick);
         main.postDelayed(demoHrTick, 650);
@@ -856,6 +856,26 @@ public final class PodRuntime {
         } else {
             hrSendInitFrames(gen, 0);
         }
+    }
+
+    /**
+     * The first HR attempt fires before device info necessarily arrives, so a
+     * Powerbeats Pro 2 can briefly enter the AACP/RTBuddy path. Once InfoEvent
+     * identifies it, switch the in-flight attempt to the BLE heart-rate path.
+     */
+    private void maybeSwitchHrToBle() {
+        if (demoMode || !hrEnabled || connection != Connection.CONNECTED || session == null) return;
+        if (hrBleMode || !heartRateBleDevice(state)) return;
+        HrStatus status;
+        synchronized (hrLock) {
+            status = hrStatus;
+        }
+        if (status != HrStatus.STARTING && status != HrStatus.CALIBRATING && status != HrStatus.RECONNECTING) return;
+        hrStopStream(true);
+        hrRetryCount = 0;
+        hrAutoRecoveryUsed = false;
+        hrLocalRecovering = false;
+        hrBeginAttempt();
     }
 
     private void hrSendBleStart(final long gen) {
@@ -1403,6 +1423,11 @@ public final class PodRuntime {
                 xiaomiPublish();
                 return;
             }
+            if (mode == XiaomiProtocol.NOISE_OFF) {
+                setXiaomiError("请先切换到降噪或通透模式，再调整等级");
+                xiaomiPublish();
+                return;
+            }
             String err = null;
             try {
                 XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(XiaomiProtocol.CONFIG_NOISE_STATE,
@@ -1732,6 +1757,10 @@ public final class PodRuntime {
                         xiaomiExec.execute(() -> handleXiaomiReady(gen, info, config));
                     }
 
+                    @Override public void onConfigNotified(final Map<Integer, byte[]> config) {
+                        xiaomiExec.execute(() -> handleXiaomiNotified(gen, config));
+                    }
+
                     @Override public void onClosed(final String reason) {
                         xiaomiExec.execute(() -> handleXiaomiClosed(gen, reason));
                     }
@@ -1741,6 +1770,18 @@ public final class PodRuntime {
                 xiaomiExec.execute(() -> handleXiaomiClosed(gen, reason));
             }
         });
+    }
+
+    private void handleXiaomiNotified(long gen, Map<Integer, byte[]> config) {
+        if (gen != connectGeneration || !xiaomiMode || connection != Connection.CONNECTED || config == null) return;
+        synchronized (xiaomiLock) {
+            xError = null;
+            applyXiaomiLocked(null, config);
+            byte[] find = config.get(XiaomiProtocol.CONFIG_FIND_DEVICE);
+            if (find != null && find.length > 0) xRinging = (find[0] & 0xFF) != 0;
+            xiaomiSnap = buildXiaomiLocked();
+        }
+        xiaomiPublish();
     }
 
     private void handleXiaomiReady(long gen, XiaomiProtocol.TargetInfo info, Map<Integer, byte[]> config) {
@@ -2431,7 +2472,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "PodBridge/0.7.1 (Android)");
+            conn.setRequestProperty("User-Agent", "PodBridge/0.8.2 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -3047,6 +3088,7 @@ public final class PodRuntime {
             if (e instanceof Session.InfoEvent) {
                 // state is refreshed at the end of handlePacket; check eligibility after that copy lands.
                 postSession(this::maybeStartAppleAtt);
+                postSession(this::maybeSwitchHrToBle);
             }
         } else if (e instanceof Session.LinkEvent) {
             if ("disconnect".equals(((Session.LinkEvent) e).kind)) handleClosed("设备已断开");
