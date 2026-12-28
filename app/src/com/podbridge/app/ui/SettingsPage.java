@@ -9,6 +9,7 @@ import android.widget.TextView;
 
 import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
+import com.podbridge.app.core.AppleAtt;
 import com.podbridge.app.core.Controls;
 import com.podbridge.app.core.Session;
 
@@ -51,6 +52,14 @@ public final class SettingsPage extends Page {
     private final int[] eqVals = {50, 50, 50};
     private String lastEqSig;
     private AppleSwitch tonePhoneSwitch, toneMediaSwitch;
+    // AirPods ATT advanced audio
+    private AppleSwitch attLoudSwitch, attTransEnabledSwitch, attTransConvSwitch, attHearConvSwitch;
+    private Ui.Slider attTransNetSlider, attTransBalanceSlider, attTransAmbientSlider, attTransOwnVoiceSlider;
+    private Ui.Slider attHearNetSlider, attHearBalanceSlider, attHearToneSlider, attHearAmbientSlider, attHearOwnVoiceSlider;
+    private AppleAtt.TransparencySettings attTransDraft;
+    private AppleAtt.HearingAidSettings attHearDraft;
+    private TextView attStatus, attErrorView, attRetryBtn;
+    private String lastAttValSig = "";
 
     public SettingsPage(Host host) {
         super(host);
@@ -75,6 +84,7 @@ public final class SettingsPage extends Page {
         k.append('|').append(st.control(Controls.HEARING_AID) != null ? 'h' : '-');
         k.append('|').append(st.hasPme ? 't' : '-');
         k.append('|').append(st.hasEq ? 'e' : '-');
+        k.append('|').append(attSignature(st));
         k.append('|').append(unknownControlSignature(st));
         return k.toString();
     }
@@ -101,6 +111,13 @@ public final class SettingsPage extends Page {
         eqLowSlider = eqMidSlider = eqHighSlider = null;
         lastEqSig = null;
         tonePhoneSwitch = toneMediaSwitch = null;
+        attLoudSwitch = attTransEnabledSwitch = attTransConvSwitch = attHearConvSwitch = null;
+        attTransNetSlider = attTransBalanceSlider = attTransAmbientSlider = attTransOwnVoiceSlider = null;
+        attHearNetSlider = attHearBalanceSlider = attHearToneSlider = attHearAmbientSlider = attHearOwnVoiceSlider = null;
+        attTransDraft = null;
+        attHearDraft = null;
+        attStatus = attErrorView = attRetryBtn = null;
+        lastAttValSig = "";
 
         addLargeTitle("设置");
 
@@ -336,6 +353,8 @@ public final class SettingsPage extends Page {
             addCard("助听与听力", hc);
         }
 
+        buildAppleAttSection(st);
+
         // Custom EQ is only exposed when the accessory reports 0x63 EQ state;
         // most AirPods firmwares never advertise it, so we must not show a dead control.
         if (st.hasEq) {
@@ -440,6 +459,252 @@ public final class SettingsPage extends Page {
         addCard("调试", lc);
     }
 
+    // ---- AirPods ATT advanced audio ----------------------------------------
+    private String attSignature(Session.State st) {
+        if (!PodRuntime.appleAttSupported(st)) return "-";
+        if (rt.attChecking()) return "C";
+        if (!rt.attAvailable()) return rt.attError() == null ? "N" : "E";
+        StringBuilder sb = new StringBuilder("A");
+        sb.append(rt.attHasLoud() ? 'l' : '-');
+        AppleAtt.TransparencySettings ts = rt.attTransparency();
+        if (rt.attHasTransparency() && ts != null) {
+            sb.append('t');
+            sb.append(ts.ownVoiceAmplification != null ? 'v' : '-');
+        }
+        if (rt.attHasHearing() && rt.attHearingAid() != null) sb.append('h');
+        return sb.toString();
+    }
+
+    private void buildAppleAttSection(Session.State st) {
+        if (!PodRuntime.appleAttSupported(st)) return;
+        attTransDraft = rt.attTransparency();
+        attHearDraft = rt.attHearingAid();
+        LinearLayout col = Ui.column(ctx);
+        TextView intro = Ui.text(ctx, "通过 AirPods 的 Apple ATT 通道（L2CAP PSM 31）读写响度保护、通透自定义与助听器微调；需要系统将手机识别为 Apple 设备（Android 17 / HyperOS 4 适配），否则会被系统拒绝。", 12, ctx.getColor(R.color.text3), false);
+        intro.setLineSpacing(0f, 1.2f);
+        col.addView(intro);
+        if (rt.attChecking()) {
+            attStatus = Ui.text(ctx, "正在检测 AirPods ATT 高级音频通道…", 13, ctx.getColor(R.color.sub), false);
+            LinearLayout.LayoutParams lp = Ui.matchWrap();
+            lp.topMargin = Ui.dp(ctx, 8);
+            col.addView(attStatus, lp);
+            addCard("AirPods 高级音频（ATT）", col);
+            return;
+        }
+        if (!rt.attAvailable()) {
+            String err = rt.attError();
+            attStatus = Ui.text(ctx, err != null && !err.isEmpty() ? err : "尚未检测到 ATT 高级音频通道", 13, ctx.getColor(err != null && !err.isEmpty() ? R.color.danger : R.color.sub), false);
+            attStatus.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams lp = Ui.matchWrap();
+            lp.topMargin = Ui.dp(ctx, 8);
+            col.addView(attStatus, lp);
+            attRetryBtn = Ui.button(ctx, "重试检测", false);
+            Ui.clickable(attRetryBtn, () -> rt.attRetry());
+            LinearLayout.LayoutParams blp = Ui.wrap();
+            blp.topMargin = Ui.dp(ctx, 8);
+            col.addView(attRetryBtn, blp);
+            addCard("AirPods 高级音频（ATT）", col);
+            return;
+        }
+
+        if (rt.attHasLoud()) {
+            col.addView(Ui.divider(ctx));
+            View loudRow = Ui.switchItem(ctx, "响度保护",
+                    "Loud Sound Reduction：降低突发大音量（ATT 0x1B）", rt.attLoudEnabled(),
+                    on -> { if (!binding) rt.attSetLoud(on); });
+            attLoudSwitch = lastSwitch(loudRow);
+            col.addView(loudRow);
+        }
+
+        if (rt.attHasTransparency() && attTransDraft != null) {
+            final AppleAtt.TransparencySettings ts = attTransDraft;
+            col.addView(Ui.divider(ctx));
+            LinearLayout.LayoutParams slp = Ui.matchWrap();
+            slp.topMargin = Ui.dp(ctx, 8);
+            col.addView(Ui.text(ctx, "通透模式自定义（ATT 0x18）", 14, ctx.getColor(R.color.text), true), slp);
+            View enRow = Ui.switchItem(ctx, "启用通透自定义参数", "关闭时使用耳机默认通透曲线",
+                    ts.enabled, on -> { if (!binding) ts.enabled = on; });
+            attTransEnabledSwitch = lastSwitch(enRow);
+            col.addView(enRow);
+            attTransNetSlider = Ui.slider(ctx, "整体放大（-100 ~ 100）", -100, 100,
+                    Math.round(ts.netAmplification() * 100f), v -> ts.setNetAmplification(v / 100f));
+            col.addView(attTransNetSlider.view);
+            attTransBalanceSlider = Ui.slider(ctx, "左右平衡（-100 左 / +100 右）", -100, 100,
+                    Math.round(ts.balance() * 100f), v -> ts.setBalance(v / 100f));
+            col.addView(attTransBalanceSlider.view);
+            View convRow = Ui.switchItem(ctx, "对话增强", "同时增强左右耳对话语音",
+                    ts.leftConversationBoost || ts.rightConversationBoost,
+                    on -> { if (!binding) ts.setConversationBoost(on); });
+            attTransConvSwitch = lastSwitch(convRow);
+            col.addView(convRow);
+            attTransAmbientSlider = Ui.slider(ctx, "环境噪声降低（-100 ~ 100）", -100, 100,
+                    Math.round(ts.netAmbientNoiseReduction() * 100f), v -> ts.setNetAmbientNoiseReduction(v / 100f));
+            col.addView(attTransAmbientSlider.view);
+            if (ts.ownVoiceAmplification != null) {
+                attTransOwnVoiceSlider = Ui.slider(ctx, "自身语音放大（-100 ~ 100）", -100, 100,
+                        Math.round(ts.ownVoiceAmplification * 100f), v -> ts.ownVoiceAmplification = v / 100f);
+                col.addView(attTransOwnVoiceSlider.view);
+            }
+            TextView applyTrans = Ui.button(ctx, "应用通透设置", true);
+            Ui.clickable(applyTrans, () -> {
+                if (attTransDraft != null) rt.attSetTransparency(attTransDraft);
+            });
+            LinearLayout.LayoutParams atlp = Ui.wrap();
+            atlp.topMargin = Ui.dp(ctx, 8);
+            col.addView(applyTrans, atlp);
+        }
+
+        if (rt.attHasHearing() && attHearDraft != null) {
+            final AppleAtt.HearingAidSettings hs = attHearDraft;
+            col.addView(Ui.divider(ctx));
+            LinearLayout.LayoutParams hlp = Ui.matchWrap();
+            hlp.topMargin = Ui.dp(ctx, 8);
+            col.addView(Ui.text(ctx, "助听器微调（ATT 0x2A）", 14, ctx.getColor(R.color.text), true), hlp);
+            TextView hint = Ui.text(ctx, "需先在“助听与听力”中开启助听器模式；微调会保留设备原始 EQ 与曲线。", 12, ctx.getColor(R.color.text3), false);
+            hint.setLineSpacing(0f, 1.2f);
+            col.addView(hint);
+            attHearNetSlider = Ui.slider(ctx, "整体增益（-100 ~ 100）", -100, 100,
+                    Math.round(hs.netAmplification() * 100f), v -> hs.setNetAmplification(v / 100f));
+            col.addView(attHearNetSlider.view);
+            attHearBalanceSlider = Ui.slider(ctx, "左右平衡（-100 左 / +100 右）", -100, 100,
+                    Math.round(hs.balance() * 100f), v -> hs.setBalance(v / 100f));
+            col.addView(attHearBalanceSlider.view);
+            attHearToneSlider = Ui.slider(ctx, "音调（-100 ~ 100）", -100, 100,
+                    Math.round(hs.netTone() * 100f), v -> hs.setNetTone(v / 100f));
+            col.addView(attHearToneSlider.view);
+            View convRow = Ui.switchItem(ctx, "对话增强", "同时增强左右耳对话语音",
+                    hs.leftConversationBoost || hs.rightConversationBoost,
+                    on -> { if (!binding) hs.setConversationBoost(on); });
+            attHearConvSwitch = lastSwitch(convRow);
+            col.addView(convRow);
+            attHearAmbientSlider = Ui.slider(ctx, "环境噪声降低（-100 ~ 100）", -100, 100,
+                    Math.round(hs.netAmbientNoiseReduction() * 100f), v -> hs.setNetAmbientNoiseReduction(v / 100f));
+            col.addView(attHearAmbientSlider.view);
+            attHearOwnVoiceSlider = Ui.slider(ctx, "自身语音放大（-100 ~ 100）", -100, 100,
+                    Math.round(hs.ownVoiceAmplification * 100f), v -> hs.ownVoiceAmplification = v / 100f);
+            col.addView(attHearOwnVoiceSlider.view);
+            TextView applyHear = Ui.button(ctx, "应用助听器微调", true);
+            Ui.clickable(applyHear, () -> {
+                if (attHearDraft != null) rt.attSetHearingAid(attHearDraft);
+            });
+            LinearLayout.LayoutParams ahlp = Ui.wrap();
+            ahlp.topMargin = Ui.dp(ctx, 8);
+            col.addView(applyHear, ahlp);
+        }
+
+        attErrorView = Ui.text(ctx, "", 13, ctx.getColor(R.color.danger), false);
+        attErrorView.setLineSpacing(0f, 1.2f);
+        attErrorView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams elp = Ui.matchWrap();
+        elp.topMargin = Ui.dp(ctx, 8);
+        col.addView(attErrorView, elp);
+        lastAttValSig = attValueSignature(rt.attTransparency(), rt.attHearingAid());
+        addCard("AirPods 高级音频（ATT）", col);
+    }
+
+    private static String attValueSignature(AppleAtt.TransparencySettings ts, AppleAtt.HearingAidSettings hs) {
+        StringBuilder sb = new StringBuilder();
+        if (ts != null) {
+            sb.append(ts.enabled).append('|').append(Math.round(ts.leftAmplification * 100))
+                    .append('|').append(Math.round(ts.rightAmplification * 100))
+                    .append('|').append(Math.round(ts.leftTone * 100)).append('|').append(Math.round(ts.rightTone * 100))
+                    .append('|').append(ts.leftConversationBoost).append(ts.rightConversationBoost)
+                    .append('|').append(Math.round(ts.leftAmbientNoiseReduction * 100))
+                    .append('|').append(Math.round(ts.rightAmbientNoiseReduction * 100))
+                    .append('|').append(ts.ownVoiceAmplification == null ? "n" : Math.round(ts.ownVoiceAmplification * 100));
+        }
+        sb.append('#');
+        if (hs != null) {
+            sb.append(Math.round(hs.leftAmplification * 100)).append('|').append(Math.round(hs.rightAmplification * 100))
+                    .append('|').append(Math.round(hs.leftTone * 100)).append('|').append(Math.round(hs.rightTone * 100))
+                    .append('|').append(hs.leftConversationBoost).append(hs.rightConversationBoost)
+                    .append('|').append(Math.round(hs.leftAmbientNoiseReduction * 100))
+                    .append('|').append(Math.round(hs.rightAmbientNoiseReduction * 100))
+                    .append('|').append(Math.round(hs.ownVoiceAmplification * 100));
+        }
+        return sb.toString();
+    }
+
+    private static void copyTransparency(AppleAtt.TransparencySettings dst, AppleAtt.TransparencySettings src) {
+        dst.enabled = src.enabled;
+        System.arraycopy(src.leftEq, 0, dst.leftEq, 0, 8);
+        System.arraycopy(src.rightEq, 0, dst.rightEq, 0, 8);
+        dst.leftAmplification = src.leftAmplification;
+        dst.rightAmplification = src.rightAmplification;
+        dst.leftTone = src.leftTone;
+        dst.rightTone = src.rightTone;
+        dst.leftConversationBoost = src.leftConversationBoost;
+        dst.rightConversationBoost = src.rightConversationBoost;
+        dst.leftAmbientNoiseReduction = src.leftAmbientNoiseReduction;
+        dst.rightAmbientNoiseReduction = src.rightAmbientNoiseReduction;
+        dst.ownVoiceAmplification = src.ownVoiceAmplification;
+    }
+
+    private static void copyHearing(AppleAtt.HearingAidSettings dst, AppleAtt.HearingAidSettings src) {
+        System.arraycopy(src.leftEq, 0, dst.leftEq, 0, 8);
+        System.arraycopy(src.rightEq, 0, dst.rightEq, 0, 8);
+        dst.leftAmplification = src.leftAmplification;
+        dst.rightAmplification = src.rightAmplification;
+        dst.leftTone = src.leftTone;
+        dst.rightTone = src.rightTone;
+        dst.leftConversationBoost = src.leftConversationBoost;
+        dst.rightConversationBoost = src.rightConversationBoost;
+        dst.leftAmbientNoiseReduction = src.leftAmbientNoiseReduction;
+        dst.rightAmbientNoiseReduction = src.rightAmbientNoiseReduction;
+        dst.ownVoiceAmplification = src.ownVoiceAmplification;
+    }
+
+    private boolean attSlidersDragging() {
+        return (attTransNetSlider != null && attTransNetSlider.isDragging())
+                || (attTransBalanceSlider != null && attTransBalanceSlider.isDragging())
+                || (attTransAmbientSlider != null && attTransAmbientSlider.isDragging())
+                || (attTransOwnVoiceSlider != null && attTransOwnVoiceSlider.isDragging())
+                || (attHearNetSlider != null && attHearNetSlider.isDragging())
+                || (attHearBalanceSlider != null && attHearBalanceSlider.isDragging())
+                || (attHearToneSlider != null && attHearToneSlider.isDragging())
+                || (attHearAmbientSlider != null && attHearAmbientSlider.isDragging())
+                || (attHearOwnVoiceSlider != null && attHearOwnVoiceSlider.isDragging());
+    }
+
+    private void bindAppleAtt() {
+        if (attLoudSwitch != null) syncSwitch(attLoudSwitch, rt.attLoudEnabled());
+        AppleAtt.TransparencySettings tsNow = rt.attTransparency();
+        AppleAtt.HearingAidSettings hsNow = rt.attHearingAid();
+        String sig = attValueSignature(tsNow, hsNow);
+        if (!sig.equals(lastAttValSig) && !attSlidersDragging()) {
+            lastAttValSig = sig;
+            if (tsNow != null) {
+                if (attTransDraft == null) attTransDraft = tsNow;
+                else copyTransparency(attTransDraft, tsNow);
+                AppleAtt.TransparencySettings ts = attTransDraft;
+                if (attTransEnabledSwitch != null) syncSwitch(attTransEnabledSwitch, ts.enabled);
+                if (attTransNetSlider != null) attTransNetSlider.bind(Math.round(ts.netAmplification() * 100f));
+                if (attTransBalanceSlider != null) attTransBalanceSlider.bind(Math.round(ts.balance() * 100f));
+                if (attTransConvSwitch != null) syncSwitch(attTransConvSwitch, ts.leftConversationBoost || ts.rightConversationBoost);
+                if (attTransAmbientSlider != null) attTransAmbientSlider.bind(Math.round(ts.netAmbientNoiseReduction() * 100f));
+                if (attTransOwnVoiceSlider != null && ts.ownVoiceAmplification != null) {
+                    attTransOwnVoiceSlider.bind(Math.round(ts.ownVoiceAmplification * 100f));
+                }
+            }
+            if (hsNow != null) {
+                if (attHearDraft == null) attHearDraft = hsNow;
+                else copyHearing(attHearDraft, hsNow);
+                AppleAtt.HearingAidSettings hs = attHearDraft;
+                if (attHearNetSlider != null) attHearNetSlider.bind(Math.round(hs.netAmplification() * 100f));
+                if (attHearBalanceSlider != null) attHearBalanceSlider.bind(Math.round(hs.balance() * 100f));
+                if (attHearToneSlider != null) attHearToneSlider.bind(Math.round(hs.netTone() * 100f));
+                if (attHearConvSwitch != null) syncSwitch(attHearConvSwitch, hs.leftConversationBoost || hs.rightConversationBoost);
+                if (attHearAmbientSlider != null) attHearAmbientSlider.bind(Math.round(hs.netAmbientNoiseReduction() * 100f));
+                if (attHearOwnVoiceSlider != null) attHearOwnVoiceSlider.bind(Math.round(hs.ownVoiceAmplification * 100f));
+            }
+        }
+        if (attErrorView != null) {
+            String err = rt.attError();
+            syncText(attErrorView, err == null ? "" : err);
+            attErrorView.setVisibility(err == null || err.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+    }
+
     private static final Set<Integer> KNOWN_CONTROLS = new HashSet<>();
 
     static {
@@ -521,9 +786,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.7.1" : v;
+            return v == null ? "0.8.0" : v;
         } catch (Throwable e) {
-            return "0.7.1";
+            return "0.8.0";
         }
     }
 
@@ -614,6 +879,7 @@ public final class SettingsPage extends Page {
 
         if (tonePhoneSwitch != null) syncSwitch(tonePhoneSwitch, st.pmePhone);
         if (toneMediaSwitch != null) syncSwitch(toneMediaSwitch, st.pmeMedia);
+        bindAppleAtt();
         for (Map.Entry<Integer, AppleSwitch> e : unknownSwitches.entrySet()) {
             byte[] raw = st.control(e.getKey());
             if (raw != null && raw.length > 0) syncSwitch(e.getValue(), (raw[0] & 0xFF) == 1);

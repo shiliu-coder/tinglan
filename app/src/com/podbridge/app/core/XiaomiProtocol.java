@@ -41,6 +41,7 @@ public final class XiaomiProtocol {
     public static final int STATUS_PARAM_ERROR = 7;
     public static final int STATUS_NOT_SUPPORTED = 9;
 
+    public static final int CONFIG_TOUCH_CONTROLS = 2;
     public static final int CONFIG_AUTO_ANSWER = 3;
     public static final int CONFIG_DUAL_CONNECTION = 4;
     public static final int CONFIG_EQ_PRESET = 7;
@@ -48,10 +49,21 @@ public final class XiaomiProtocol {
     public static final int CONFIG_NOISE_CYCLE = 10;
     public static final int CONFIG_NOISE_STATE = 11;
     public static final int CONFIG_IN_EAR = 12;
+    public static final int CONFIG_VIRTUAL_SURROUND = 36;
+    public static final int CONFIG_AUTO_ANC = 37;
     public static final int CONFIG_SERIAL = 39;
     public static final int CONFIG_LOW_LATENCY = 47;
     public static final int CONFIG_CUSTOM_EQ = 55;
     public static final int CONFIG_ADAPTIVE_VOLUME = 72;
+
+    public static final int TOUCH_SLOT_DOUBLE = 1;
+    public static final int TOUCH_SLOT_TRIPLE = 2;
+    public static final int TOUCH_SLOT_LONG = 3;
+    public static final int TOUCH_SLOT_SINGLE = 4;
+    public static final int TOUCH_SLOT_SLIDE = 5;
+    public static final int TOUCH_UNCHANGED = 0xFF;
+    public static final int[] TOUCH_SLOTS = {TOUCH_SLOT_SINGLE, TOUCH_SLOT_DOUBLE, TOUCH_SLOT_TRIPLE, TOUCH_SLOT_LONG};
+    public static final int[] TOUCH_ACTIONS = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
 
     public static final int NOISE_OFF = 0;
     public static final int NOISE_ANC = 1;
@@ -452,6 +464,79 @@ public final class XiaomiProtocol {
     public static InEarState parseInEar(int value) {
         int v = value & 0xFF;
         return new InEarState((v & 0x01) != 0, (v & 0x02) != 0, (v & 0x04) != 0, (v & 0x08) != 0);
+    }
+
+    public static String touchSlotName(int slot) {
+        switch (slot) {
+            case TOUCH_SLOT_SINGLE: return "单击";
+            case TOUCH_SLOT_DOUBLE: return "双击";
+            case TOUCH_SLOT_TRIPLE: return "三击";
+            case TOUCH_SLOT_LONG: return "长按";
+            case TOUCH_SLOT_SLIDE: return "滑动";
+            default: return "槽位 " + slot;
+        }
+    }
+
+    public static String touchActionName(int action) {
+        switch (action) {
+            case 0: return "语音助手";
+            case 1: return "播放/暂停";
+            case 2: return "上一首";
+            case 3: return "下一首";
+            case 4: return "音量+";
+            case 5: return "音量-";
+            case 6: return "降噪切换";
+            case 7: return "游戏模式";
+            case 8: return "无";
+            case 9: return "拍照";
+            case 10: return "录音";
+            case 11: return "调节音量";
+            case 12: return "AI 字幕";
+            case 13: return "切歌";
+            default: return "动作 " + action;
+        }
+    }
+
+    public static String touchActionShort(int action) {
+        switch (action) {
+            case 0: return "语音";
+            case 1: return "播放/暂停";
+            case 2: return "上一首";
+            case 3: return "下一首";
+            case 4: return "音量+";
+            case 5: return "音量-";
+            case 6: return "降噪";
+            case 7: return "游戏";
+            case 8: return "无";
+            case 9: return "拍照";
+            case 10: return "录音";
+            case 11: return "调音量";
+            case 12: return "字幕";
+            case 13: return "切歌";
+            default: return "动作" + action;
+        }
+    }
+
+    /** Touch config (id 2) is repeated triples [slot, leftAction, rightAction]. Returns null if absent. */
+    public static int[] touchForSlot(byte[] value, int slot) {
+        if (value == null || value.length < 3) return null;
+        for (int i = 0; i + 2 < value.length; i += 3) {
+            int s = value[i] & 0xFF;
+            if (s == slot) return new int[]{value[i + 1] & 0xFF, value[i + 2] & 0xFF};
+            // Some firmwares treat slot 0 as an alias for single tap.
+            if (slot == TOUCH_SLOT_SINGLE && s == 0) return new int[]{value[i + 1] & 0xFF, value[i + 2] & 0xFF};
+        }
+        return null;
+    }
+
+    /** Config id 2 write: one triple; 0xFF leaves the other side untouched. */
+    public static byte[] encodeTouchSlot(int slot, int leftAction, int rightAction) {
+        return new byte[]{(byte) slot, (byte) leftAction, (byte) rightAction};
+    }
+
+    /** Config id 11 value: [noiseMode, level]. Mode is switched via SET_TARGET_INFO, level via this write. */
+    public static byte[] noiseLevelValue(int mode, int level) {
+        return new byte[]{(byte) mode, (byte) Math.max(0, Math.min(255, level))};
     }
 
     public static boolean isXiaomiName(String name) {

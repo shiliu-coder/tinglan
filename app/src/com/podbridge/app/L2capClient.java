@@ -55,6 +55,27 @@ final class L2capClient {
     private static final UUID AACP_SERVICE = UUID.fromString("74ec2172-0bad-4d01-8f77-997b2be0722a");
     private static final ParcelUuid AACP_PARCEL_UUID = new ParcelUuid(AACP_SERVICE);
 
+    private final int psm;
+    private final UUID serviceUuid;
+    private final ParcelUuid parcelUuid;
+    private final boolean allowPublicFallback;
+
+    L2capClient() {
+        this(PSM, AACP_SERVICE, true);
+    }
+
+    /** Generic classic L2CAP channel (e.g. PSM 31 for Apple's ATT attribute channel). */
+    L2capClient(int psm, UUID serviceUuid) {
+        this(psm, serviceUuid, false);
+    }
+
+    private L2capClient(int psm, UUID serviceUuid, boolean allowPublicFallback) {
+        this.psm = psm;
+        this.serviceUuid = serviceUuid == null ? AACP_SERVICE : serviceUuid;
+        this.parcelUuid = new ParcelUuid(this.serviceUuid);
+        this.allowPublicFallback = allowPublicFallback;
+    }
+
     private static boolean hiddenApiPrepared = false;
     private static boolean hiddenApiOk = false;
 
@@ -181,7 +202,7 @@ final class L2capClient {
         hiddenApiOk = HiddenApi.prepare();
     }
 
-    private static BluetoothSocket createSecureSocket(BluetoothAdapter adapter, BluetoothDevice device) throws IOException {
+    private BluetoothSocket createSecureSocket(BluetoothAdapter adapter, BluetoothDevice device) throws IOException {
         prepareHiddenApi();
         List<String> errors = new ArrayList<>();
         List<Candidate> candidates = findConstructors(adapter, device);
@@ -212,7 +233,7 @@ final class L2capClient {
         }
         // Hidden convenience method present on several Android releases.
         try {
-            Object obj = HiddenApiBypass.invoke(BluetoothDevice.class, device, "createL2capSocket", PSM);
+            Object obj = HiddenApiBypass.invoke(BluetoothDevice.class, device, "createL2capSocket", psm);
             if (obj instanceof BluetoothSocket) {
                 Log.i(TAG, "l2cap: secure socket via hidden createL2capSocket");
                 return (BluetoothSocket) obj;
@@ -221,17 +242,19 @@ final class L2capClient {
             errors.add("createL2capSocket: " + t);
             Log.w(TAG, "l2cap createL2capSocket failed: " + t);
         }
-        // Last resort: public API (LE-only; kept only so an exotic stack can still try).
-        try {
-            BluetoothSocket s = device.createInsecureL2capChannel(PSM);
-            Log.w(TAG, "l2cap: WARNING fell back to public LE createInsecureL2capChannel");
-            return s;
-        } catch (Throwable t) {
-            errors.add("public: " + t);
+        // Last resort for AACP only: public API (LE-only; kept only so an exotic stack can still try).
+        if (allowPublicFallback) {
+            try {
+                BluetoothSocket s = device.createInsecureL2capChannel(psm);
+                Log.w(TAG, "l2cap: WARNING fell back to public LE createInsecureL2capChannel");
+                return s;
+            } catch (Throwable t) {
+                errors.add("public: " + t);
+            }
         }
         String detail = errors.isEmpty() ? "unknown" : join(errors);
-        Log.w(TAG, "l2cap: secure socket creation failed: " + detail);
-        throw new IOException("无法建立 AirPods 安全 L2CAP 通道（Android " + android.os.Build.VERSION.RELEASE
+        Log.w(TAG, "l2cap: secure socket creation failed psm=" + psm + ": " + detail);
+        throw new IOException("无法建立安全 L2CAP 通道（PSM " + psm + "，Android " + android.os.Build.VERSION.RELEASE
                 + " / API " + android.os.Build.VERSION.SDK_INT + "）：" + detail);
     }
 
@@ -249,7 +272,7 @@ final class L2capClient {
         }
     }
 
-    private static List<Candidate> findConstructors(BluetoothAdapter adapter, BluetoothDevice device) {
+    private List<Candidate> findConstructors(BluetoothAdapter adapter, BluetoothDevice device) {
         List<Candidate> out = new ArrayList<>();
         List<Executable> executables = new ArrayList<>();
         try {
@@ -277,7 +300,7 @@ final class L2capClient {
         return out;
     }
 
-    private static Candidate matchTemplate(Class<?>[] p, BluetoothAdapter adapter, BluetoothDevice device) {
+    private Candidate matchTemplate(Class<?>[] p, BluetoothAdapter adapter, BluetoothDevice device) {
         final int n = p.length;
         // Android 17+: (BluetoothAdapter, BluetoothDevice, int type, boolean auth, boolean encrypt, int psm, ParcelUuid[, extras...])
         if (n >= 7 && p[0] == BluetoothAdapter.class && p[1] == BluetoothDevice.class && p[2] == int.class
@@ -288,7 +311,7 @@ final class L2capClient {
             a[2] = TYPE_L2CAP;
             a[3] = Boolean.TRUE;
             a[4] = Boolean.TRUE;
-            a[5] = PSM;
+            a[5] = psm;
             a[6] = uuidValue(p[6]);
             fillExtras(a, p, 7);
             return new Candidate(label(p), p, a, 1);
@@ -304,7 +327,7 @@ final class L2capClient {
             a[3] = -1;
             a[4] = Boolean.TRUE;
             a[5] = Boolean.TRUE;
-            a[6] = PSM;
+            a[6] = psm;
             a[7] = uuidValue(p[7]);
             fillExtras(a, p, 8);
             return new Candidate(label(p), p, a, 2);
@@ -317,7 +340,7 @@ final class L2capClient {
             a[1] = TYPE_L2CAP;
             a[2] = Boolean.TRUE;
             a[3] = Boolean.TRUE;
-            a[4] = PSM;
+            a[4] = psm;
             a[5] = uuidValue(p[5]);
             fillExtras(a, p, 6);
             return new Candidate(label(p), p, a, 3);
@@ -331,7 +354,7 @@ final class L2capClient {
             a[2] = -1;
             a[3] = Boolean.TRUE;
             a[4] = Boolean.TRUE;
-            a[5] = PSM;
+            a[5] = psm;
             a[6] = uuidValue(p[6]);
             fillExtras(a, p, 7);
             return new Candidate(label(p), p, a, 4);
@@ -345,7 +368,7 @@ final class L2capClient {
             a[2] = Boolean.TRUE;
             a[3] = Boolean.TRUE;
             a[4] = device;
-            a[5] = PSM;
+            a[5] = psm;
             a[6] = uuidValue(p[6]);
             fillExtras(a, p, 7);
             return new Candidate(label(p), p, a, 5);
@@ -358,7 +381,7 @@ final class L2capClient {
             a[1] = Boolean.TRUE;
             a[2] = Boolean.TRUE;
             a[3] = device;
-            a[4] = PSM;
+            a[4] = psm;
             a[5] = uuidValue(p[5]);
             fillExtras(a, p, 6);
             return new Candidate(label(p), p, a, 6);
@@ -370,7 +393,7 @@ final class L2capClient {
             a[0] = TYPE_L2CAP;
             a[1] = Boolean.TRUE;
             a[2] = Boolean.TRUE;
-            a[3] = PSM;
+            a[3] = psm;
             a[4] = uuidValue(p[4]);
             fillExtras(a, p, 5);
             return new Candidate(label(p), p, a, 7);
@@ -382,8 +405,8 @@ final class L2capClient {
         return c == ParcelUuid.class || c == UUID.class;
     }
 
-    private static Object uuidValue(Class<?> c) {
-        return c == UUID.class ? AACP_SERVICE : AACP_PARCEL_UUID;
+    private Object uuidValue(Class<?> c) {
+        return c == UUID.class ? serviceUuid : parcelUuid;
     }
 
     private static void fillExtras(Object[] a, Class<?>[] p, int from) {

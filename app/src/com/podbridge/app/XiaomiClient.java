@@ -2,7 +2,16 @@ package com.podbridge.app;
 
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCallback;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
+import android.bluetooth.BluetoothGattService;
+import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothSocket;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -14,6 +23,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -24,16 +34,17 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Xiaomi / Redmi / POCO earbuds control channel: RCSP over Bluetooth Classic
- * RFCOMM (Xiaomi MIUI UUID, XiaoAI UUID and plain SPP fallback), challenge-response
- * authentication, request/response correlation and unsolicited challenge replies.
+ * Xiaomi / Redmi / POCO earbuds control channel.
+ *
+ * Primary transport is RCSP over Bluetooth Classic RFCOMM (MIUI UUID FD2D,
+ * XiaoAI UUID then plain SPP). BLE-only variants expose the same RCSP frames
+ * over GATT service AF00 (write AF05, notify AF06); that path is used as a
+ * fallback with MTU 512 negotiation and MTU-sized chunking.
  */
 final class XiaomiClient {
     interface Listener {
-        /** Called on the worker thread once the channel is authenticated and initial data was read. */
         void onReady(XiaomiProtocol.TargetInfo info, Map<Integer, byte[]> config);
 
-        /** Called from the reader thread when an established channel closes unexpectedly. */
         void onClosed(String reason);
     }
 
@@ -43,7 +54,13 @@ final class XiaomiClient {
             UUID.fromString("00001101-0000-1000-8000-008584d01810"),
             UUID.fromString("00001101-0000-1000-8000-00805f9b34fb"),
     };
+    private static final UUID GATT_SERVICE = UUID.fromString("0000af00-0000-1000-8000-00805f9b34fb");
+    private static final UUID GATT_WRITE_CHAR = UUID.fromString("0000af05-0000-1000-8000-00805f9b34fb");
+    private static final UUID GATT_NOTIFY_CHAR = UUID.fromString("0000af06-0000-1000-8000-00805f9b34fb");
+    private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private static final int CONNECT_WATCHDOG_MS = 6000;
+    private static final int GATT_SETUP_TIMEOUT_MS = 12000;
+    private static final int GATT_PREFERRED_MTU = 512;
     private static final int AUTH_TIMEOUT_MS = 8000;
     private static final int REQUEST_TIMEOUT_MS = 5000;
 
@@ -54,6 +71,7 @@ final class XiaomiClient {
     private volatile BluetoothSocket socket;
     private volatile BluetoothSocket connectingSocket;
     private volatile OutputStream output;
+    private volatile GattLink gattLink;
     private volatile boolean closed = true;
     private volatile boolean ready = false;
     private volatile boolean announced = false;
@@ -65,11 +83,10 @@ final class XiaomiClient {
     }
 
     /**
-     * Blocks the calling worker thread until connected, authenticated and the initial
-     * target info + config snapshot have been read. Throws on failure; on success
-     * {@link Listener#onReady} is invoked before returning.
+     * Blocks the calling worker thread until a transport is connected,
+     * authenticated and the initial target info + config snapshot were read.
      */
-    void open(BluetoothAdapter adapter, String address, Listener listener) throws IOException {
+    void open(Context ctx, BluetoothAdapter adapter, String address, Listener listener) throws IOException {
         close();
         final long id = ++openId;
         closed = false;
@@ -83,6 +100,9 @@ final class XiaomiClient {
         } catch (Throwable t) {
             throw new IOException("无效的蓝牙地址：" + address);
         }
+
+        // 1) Classic RFCOMM (preferred; works for dual-mode models).
+        boolean usingGatt = false;
         for (UUID uuid : SERVICE_UUIDS) {
             if (closed || openId != id) throw new IOException("连接已取消");
             BluetoothSocket s = null;
@@ -97,7 +117,7 @@ final class XiaomiClient {
                     } catch (InterruptedException e) {
                         return;
                     }
-                    if (openId == id && !ready && !closed) {
+                    if (openId == id && socket == null && !closed) {
                         closeQuietly(connecting);
                     }
                 }, "xiaomi-connect-watchdog");
@@ -113,24 +133,7 @@ final class XiaomiClient {
                 socket = s;
                 output = s.getOutputStream();
                 startReader(s, id, listener);
-                try {
-                    authenticate();
-                    XiaomiProtocol.TargetInfo info = getTargetInfo();
-                    Map<Integer, byte[]> config = getConfig(
-                            XiaomiProtocol.CONFIG_EQ_PRESET,
-                            XiaomiProtocol.CONFIG_NOISE_STATE,
-                            XiaomiProtocol.CONFIG_IN_EAR,
-                            XiaomiProtocol.CONFIG_SERIAL);
-                    if (closed || openId != id) throw new IOException("连接已取消");
-                    ready = true;
-                    announced = true;
-                    listener.onReady(info, config);
-                    return;
-                } catch (IOException e) {
-                    // Setup failed after the socket opened: close quietly (do not announce onClosed).
-                    closeSocketOnly();
-                    throw e;
-                }
+                break;
             } catch (IOException e) {
                 lastError = e;
                 if (watchdog != null) watchdog.interrupt();
@@ -145,9 +148,68 @@ final class XiaomiClient {
                 if (closed || openId != id) throw new IOException("连接已取消");
             }
         }
-        closeSocketOnly();
-        String detail = lastError != null && lastError.getMessage() != null ? lastError.getMessage() : "设备未提供 RCSP 串口服务";
-        throw new IOException("无法建立小米/Redmi 控制通道（已尝试 FD2D / XiaoAI / SPP 串口）：" + detail);
+
+        // 2) BLE GATT fallback (service AF00, write AF05, notify AF06).
+        if (socket == null) {
+            try {
+                openGatt(ctx, device, id, listener);
+                usingGatt = true;
+            } catch (IOException e) {
+                closeSocketOnly();
+                String rf = lastError != null && lastError.getMessage() != null ? lastError.getMessage() : "无可用串口服务";
+                throw new IOException("无法建立小米/Redmi 控制通道（已尝试 RFCOMM FD2D/XiaoAI/SPP 与 BLE GATT AF00；RFCOMM："
+                        + rf + "；GATT：" + (e.getMessage() == null ? "未知错误" : e.getMessage()) + "）");
+            }
+        }
+
+        // 3) Protocol setup. If an RFCOMM socket connected but stayed silent
+        //    (e.g. a non-RCSP SPP channel), close it and try the BLE GATT path once.
+        XiaomiProtocol.TargetInfo info;
+        Map<Integer, byte[]> config;
+        try {
+            authenticate();
+            info = getTargetInfo();
+            config = getInitialConfig();
+        } catch (IOException e) {
+            if (usingGatt) {
+                closeSocketOnly();
+                throw e;
+            }
+            closeSocketOnly();
+            try {
+                openGatt(ctx, device, id, listener);
+                usingGatt = true;
+                authenticate();
+                info = getTargetInfo();
+                config = getInitialConfig();
+            } catch (IOException g) {
+                closeSocketOnly();
+                throw new IOException("RCSP 会话建立失败（RFCOMM：" + e.getMessage()
+                        + "；BLE GATT：" + g.getMessage() + "）");
+            }
+        }
+        if (closed || openId != id) {
+            closeSocketOnly();
+            throw new IOException("连接已取消");
+        }
+        ready = true;
+        announced = true;
+        listener.onReady(info, config);
+    }
+
+    private Map<Integer, byte[]> getInitialConfig() throws IOException {
+        return getConfig(
+                XiaomiProtocol.CONFIG_TOUCH_CONTROLS,
+                XiaomiProtocol.CONFIG_AUTO_ANSWER,
+                XiaomiProtocol.CONFIG_DUAL_CONNECTION,
+                XiaomiProtocol.CONFIG_EQ_PRESET,
+                XiaomiProtocol.CONFIG_NOISE_STATE,
+                XiaomiProtocol.CONFIG_IN_EAR,
+                XiaomiProtocol.CONFIG_VIRTUAL_SURROUND,
+                XiaomiProtocol.CONFIG_AUTO_ANC,
+                XiaomiProtocol.CONFIG_SERIAL,
+                XiaomiProtocol.CONFIG_LOW_LATENCY,
+                XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME);
     }
 
     void close() {
@@ -164,8 +226,11 @@ final class XiaomiClient {
         BluetoothSocket s = socket;
         socket = null;
         output = null;
+        GattLink g = gattLink;
+        gattLink = null;
         if (c != null && c != s) closeQuietly(c);
         closeQuietly(s);
+        if (g != null) g.closeQuietly();
         ready = false;
     }
 
@@ -181,19 +246,7 @@ final class XiaomiClient {
                     if (n <= 0) break;
                     for (XiaomiProtocol.Frame f : parser.feed(Arrays.copyOf(buf, n))) {
                         if (f.isCommand() && f.opcode == XiaomiProtocol.OP_AUTH_CHECK && f.payload.length >= 18) {
-                            // Earbuds initiated their own challenge: answer with the same transform.
-                            byte[] challenge = Arrays.copyOfRange(f.payload, 2, 18);
-                            byte[] resp = XiaomiAuth.respond(challenge);
-                            byte[] payload = new byte[3 + resp.length];
-                            payload[0] = 0x00;          // status ok
-                            payload[1] = f.payload[0];  // echo sequence
-                            payload[2] = 0x01;          // protocol version
-                            System.arraycopy(resp, 0, payload, 3, resp.length);
-                            try {
-                                writeFrame(new XiaomiProtocol.Frame(XiaomiProtocol.APP_AUTH, XiaomiProtocol.OP_AUTH_CHECK, payload));
-                            } catch (Throwable e) {
-                                Log.w(TAG, "xiaomi device challenge reply failed: " + e);
-                            }
+                            replyToDeviceChallenge(f);
                             continue;
                         }
                         inbox.offer(f);
@@ -202,10 +255,6 @@ final class XiaomiClient {
             } catch (Throwable e) {
                 if (!closed && openId == id) reason = "控制通道读取失败：" + e.getMessage();
             }
-            // Only the reader owning the current socket may report closure. A failed
-            // setup attempt (e.g. silent SPP channel) exits after closeSocketOnly()
-            // while a later UUID attempt may already be connected; without this guard
-            // it could mark the new connection unready or emit a spurious onClosed.
             if (!closed && openId == id && socket == s) {
                 ready = false;
                 if (announced) {
@@ -221,10 +270,30 @@ final class XiaomiClient {
         t.start();
     }
 
+    private void replyToDeviceChallenge(XiaomiProtocol.Frame f) {
+        try {
+            byte[] challenge = Arrays.copyOfRange(f.payload, 2, 18);
+            byte[] resp = XiaomiAuth.respond(challenge);
+            byte[] payload = new byte[3 + resp.length];
+            payload[0] = 0x00;
+            payload[1] = f.payload[0];
+            payload[2] = 0x01;
+            System.arraycopy(resp, 0, payload, 3, resp.length);
+            writeFrame(new XiaomiProtocol.Frame(XiaomiProtocol.APP_AUTH, XiaomiProtocol.OP_AUTH_CHECK, payload));
+        } catch (Throwable e) {
+            Log.w(TAG, "xiaomi device challenge reply failed: " + e);
+        }
+    }
+
     private void writeFrame(XiaomiProtocol.Frame frame) throws IOException {
+        byte[] bytes = frame.encode();
+        GattLink g = gattLink;
+        if (g != null && socket == null) {
+            g.write(bytes);
+            return;
+        }
         OutputStream out = output;
         if (out == null || closed) throw new IOException("控制通道未连接");
-        byte[] bytes = frame.encode();
         try {
             synchronized (writeLock) {
                 out.write(bytes);
@@ -242,7 +311,7 @@ final class XiaomiClient {
     }
 
     private XiaomiProtocol.Frame request(int opcode, byte[] params, int app, int timeoutMs) throws IOException {
-        if (socket == null || closed) throw new IOException("控制通道未连接");
+        if (closed || (socket == null && gattLink == null)) throw new IOException("控制通道未连接");
         inbox.clear();
         int sn = takeSeq();
         XiaomiProtocol.Frame cmd = XiaomiProtocol.Frame.command(app, opcode, sn, params);
@@ -320,6 +389,365 @@ final class XiaomiClient {
     XiaomiProtocol.Frame setNoiseMode(int mode) throws IOException {
         return request(XiaomiProtocol.OP_SET_TARGET_INFO, XiaomiProtocol.noiseSwitchParams(mode),
                 XiaomiProtocol.APP_SETTINGS, REQUEST_TIMEOUT_MS);
+    }
+
+    private void openGatt(Context ctx, BluetoothDevice device, long id, Listener listener) throws IOException {
+        GattLink link = new GattLink(ctx, device, id, listener);
+        gattLink = link;
+        try {
+            link.connectBlocking();
+        } catch (IOException e) {
+            if (gattLink == link) gattLink = null;
+            link.closeQuietly();
+            throw e;
+        }
+        if (closed || openId != id) {
+            if (gattLink == link) gattLink = null;
+            link.closeQuietly();
+            throw new IOException("连接已取消");
+        }
+    }
+
+    // ---- BLE GATT transport ------------------------------------------------
+
+    private final class GattLink extends BluetoothGattCallback {
+        private final Context ctx;
+        private final BluetoothDevice device;
+        private final long id;
+        private final Listener listener;
+        private final Object lock = new Object();
+        private final Handler handler = new Handler(Looper.getMainLooper());
+        private final XiaomiProtocol.Parser parser = new XiaomiProtocol.Parser();
+        private final ArrayDeque<byte[]> writeQueue = new ArrayDeque<>();
+        private BluetoothGatt gatt;
+        private BluetoothGattCharacteristic writeChar;
+        private BluetoothGattCharacteristic notifyChar;
+        private volatile int mtu = 23;
+        private volatile boolean linkClosed = false;
+        private boolean setupDone = false;
+        private boolean failed = false;
+        private boolean notifyRequested = false;
+        private boolean writing = false;
+        private boolean lastNoResponse = false;
+        private String error;
+
+        GattLink(Context ctx, BluetoothDevice device, long id, Listener listener) {
+            this.ctx = ctx;
+            this.device = device;
+            this.id = id;
+            this.listener = listener;
+        }
+
+        void connectBlocking() throws IOException {
+            BluetoothGatt g;
+            try {
+                g = device.connectGatt(ctx, false, this, BluetoothDevice.TRANSPORT_LE);
+            } catch (Throwable t) {
+                throw new IOException("BLE GATT 连接失败：" + t.getMessage());
+            }
+            if (g == null) throw new IOException("BLE GATT 连接失败：connectGatt 返回空");
+            synchronized (lock) {
+                if (gatt == null) gatt = g;
+            }
+            final BluetoothGatt fg = g;
+            handler.postDelayed(() -> {
+                boolean doNotify = false;
+                synchronized (lock) {
+                    if (!setupDone && !failed && !linkClosed && !notifyRequested) {
+                        mtu = 23;
+                        notifyRequested = true;
+                        doNotify = true;
+                    }
+                }
+                if (doNotify) enableNotification(fg);
+            }, 1600);
+            String failure = null;
+            long deadline = SystemClock.elapsedRealtime() + GATT_SETUP_TIMEOUT_MS;
+            synchronized (lock) {
+                while (!setupDone && !failed && !linkClosed) {
+                    long rem = deadline - SystemClock.elapsedRealtime();
+                    if (rem <= 0) break;
+                    try {
+                        lock.wait(rem);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                if (failed) failure = error != null ? error : "BLE GATT 连接失败";
+                else if (linkClosed) failure = "连接已取消";
+                else if (!setupDone) failure = "BLE GATT 初始化超时（未发现 AF00 服务或通知未开启）";
+            }
+            if (failure != null) throw new IOException(failure);
+        }
+
+        @Override
+        public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
+            synchronized (lock) {
+                gatt = g;
+            }
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                try {
+                    g.discoverServices();
+                } catch (Throwable t) {
+                    fail("BLE 服务发现调用失败：" + t.getMessage());
+                }
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                handleRemoteClose("BLE 连接已断开");
+            }
+        }
+
+        @Override
+        public void onServicesDiscovered(BluetoothGatt g, int status) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                fail("BLE 服务发现失败（状态 " + status + "）");
+                return;
+            }
+            BluetoothGattService svc = g.getService(GATT_SERVICE);
+            if (svc == null) {
+                fail("设备未提供小米 BLE 服务 AF00");
+                return;
+            }
+            BluetoothGattCharacteristic wc = svc.getCharacteristic(GATT_WRITE_CHAR);
+            BluetoothGattCharacteristic nc = svc.getCharacteristic(GATT_NOTIFY_CHAR);
+            if (wc == null || nc == null) {
+                fail("AF00 服务缺少 AF05/AF06 特征");
+                return;
+            }
+            synchronized (lock) {
+                writeChar = wc;
+                notifyChar = nc;
+            }
+            boolean requested = false;
+            try {
+                requested = g.requestMtu(GATT_PREFERRED_MTU);
+            } catch (Throwable ignored) {
+            }
+            if (!requested) enableNotification(g);
+        }
+
+        @Override
+        public void onMtuChanged(BluetoothGatt g, int newMtu, int status) {
+            synchronized (lock) {
+                mtu = status == BluetoothGatt.GATT_SUCCESS ? Math.max(23, newMtu) : 23;
+            }
+            enableNotification(g);
+        }
+
+        private void enableNotification(BluetoothGatt g) {
+            BluetoothGattCharacteristic nc;
+            synchronized (lock) {
+                if (closed || failed || linkClosed || setupDone || notifyRequested) return;
+                notifyRequested = true;
+                nc = notifyChar;
+            }
+            if (nc == null) return;
+            try {
+                if (!g.setCharacteristicNotification(nc, true)) {
+                    fail("无法开启 AF06 通知");
+                    return;
+                }
+                BluetoothGattDescriptor d = nc.getDescriptor(CCCD);
+                if (d == null) {
+                    fail("AF06 缺少通知描述符");
+                    return;
+                }
+                d.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                if (!g.writeDescriptor(d)) {
+                    fail("写入 AF06 通知描述符失败");
+                }
+            } catch (Throwable t) {
+                fail("开启 AF06 通知异常：" + t.getMessage());
+            }
+        }
+
+        @Override
+        public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor descriptor, int status) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                fail("开启 AF06 通知被拒绝（状态 " + status + "）");
+                return;
+            }
+            synchronized (lock) {
+                setupDone = true;
+                lock.notifyAll();
+            }
+        }
+
+        @Override
+        public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic ch) {
+            handleNotification(ch == null ? null : ch.getValue());
+        }
+
+        @Override
+        public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic ch, byte[] value) {
+            handleNotification(value);
+        }
+
+        private void handleNotification(byte[] data) {
+            if (data == null || data.length == 0 || linkClosed) return;
+            List<XiaomiProtocol.Frame> frames;
+            synchronized (parser) {
+                frames = parser.feed(data);
+            }
+            for (XiaomiProtocol.Frame f : frames) {
+                if (f.isCommand() && f.opcode == XiaomiProtocol.OP_AUTH_CHECK && f.payload.length >= 18) {
+                    replyToDeviceChallenge(f);
+                    continue;
+                }
+                inbox.offer(f);
+            }
+        }
+
+        @Override
+        public void onCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic ch, int status) {
+            if (lastNoResponse) return; // paced by timer instead of write responses
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                fail("BLE 写入被拒绝（状态 " + status + "）");
+                return;
+            }
+            synchronized (lock) {
+                writing = false;
+            }
+            handler.post(this::writeNextChunk);
+        }
+
+        void write(byte[] bytes) throws IOException {
+            synchronized (lock) {
+                if (linkClosed || failed || !setupDone || closed) throw new IOException("BLE 通道未就绪");
+                int max = Math.max(20, mtu - 3);
+                for (int off = 0; off < bytes.length; off += max) {
+                    int len = Math.min(max, bytes.length - off);
+                    writeQueue.add(Arrays.copyOfRange(bytes, off, off + len));
+                }
+                if (!writing && !writeQueue.isEmpty()) {
+                    writing = true;
+                    handler.post(this::writeNextChunk);
+                }
+            }
+        }
+
+        private void writeNextChunk() {
+            BluetoothGatt g;
+            BluetoothGattCharacteristic ch;
+            byte[] chunk;
+            int writeType;
+            synchronized (lock) {
+                if (linkClosed || failed) {
+                    writeQueue.clear();
+                    writing = false;
+                    return;
+                }
+                if (writeQueue.isEmpty()) {
+                    writing = false;
+                    return;
+                }
+                g = gatt;
+                ch = writeChar;
+                chunk = writeQueue.pollFirst();
+                if (g == null || ch == null) {
+                    writeQueue.clear();
+                    writing = false;
+                    return;
+                }
+                boolean noResponse = (ch.getProperties() & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0;
+                writeType = noResponse
+                        ? BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                        : BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT;
+                lastNoResponse = noResponse;
+                try {
+                    ch.setWriteType(writeType);
+                    ch.setValue(chunk);
+                    if (!g.writeCharacteristic(ch)) {
+                        writeQueue.clear();
+                        writing = false;
+                        fail("BLE 写入调用失败");
+                        return;
+                    }
+                } catch (Throwable t) {
+                    writeQueue.clear();
+                    writing = false;
+                    fail("BLE 写入异常：" + t.getMessage());
+                    return;
+                }
+            }
+            if (writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) {
+                handler.postDelayed(this::writeNextChunk, 20);
+            }
+        }
+
+        private void fail(String msg) {
+            boolean notify = false;
+            synchronized (lock) {
+                if (linkClosed) return;
+                failed = true;
+                setupDone = false;
+                error = msg;
+                writeQueue.clear();
+                writing = false;
+                lock.notifyAll();
+                notify = !closed && openId == id && announced;
+                if (notify) {
+                    announced = false;
+                    ready = false;
+                }
+            }
+            if (notify) {
+                try {
+                    listener.onClosed(msg);
+                } catch (Throwable ignored) {
+                }
+            }
+            handler.post(this::closeQuietly);
+        }
+
+        private void handleRemoteClose(String reason) {
+            boolean notify = false;
+            synchronized (lock) {
+                if (linkClosed) return;
+                linkClosed = true;
+                failed = true;
+                setupDone = false;
+                error = reason;
+                writeQueue.clear();
+                writing = false;
+                lock.notifyAll();
+                notify = !closed && openId == id && announced;
+                if (notify) {
+                    announced = false;
+                    ready = false;
+                }
+            }
+            if (notify) {
+                try {
+                    listener.onClosed(reason);
+                } catch (Throwable ignored) {
+                }
+            }
+            closeQuietly();
+        }
+
+        void closeQuietly() {
+            BluetoothGatt g;
+            synchronized (lock) {
+                linkClosed = true;
+                writeQueue.clear();
+                writing = false;
+                setupDone = false;
+                lock.notifyAll();
+                g = gatt;
+                gatt = null;
+            }
+            if (g != null) {
+                try {
+                    g.disconnect();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    g.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     private static void closeQuietly(BluetoothSocket s) {

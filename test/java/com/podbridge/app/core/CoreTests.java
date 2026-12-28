@@ -65,6 +65,8 @@ public final class CoreTests {
         testXiaomi();
         testFirmware();
         testMalformedXiaomiAndFirmware();
+        testAppleAttAndBleHeartRate();
+        testXiaomiAdvanced();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -1249,6 +1251,123 @@ public final class CoreTests {
         });
     }
 
+
+    static void testAppleAttAndBleHeartRate() {
+        check("Apple ATT PDU and transparency/hearing-aid/loud-sound codecs", () -> {
+            eqHex(AppleAtt.readRequest(0x18), "0A1800", "read request");
+            eqHex(AppleAtt.writeRequest(0x1B, new byte[]{1}), "121B0001", "write request");
+            AppleAtt.Notification n = AppleAtt.parseNotification(hex("1B 18 00 01 02 03"));
+            ok(n != null, "notification parsed");
+            eq(n.handle, 0x18, "notification handle");
+            eqHex(n.value, "010203", "notification value");
+            eq(AppleAtt.parseNotification(hex("0B 01")), null, "non-notification rejected");
+            eqHex(AppleAtt.readResponseValue(hex("0B 11 22")), "1122", "read response value");
+            ok(AppleAtt.isWriteResponse(hex("13")), "write response");
+            ok(!AppleAtt.isWriteResponse(hex("12")), "write request not response");
+            ok(AppleAtt.parseLoudSoundReduction(new byte[]{1}), "loud on");
+            ok(!AppleAtt.parseLoudSoundReduction(new byte[]{0}), "loud off");
+            eqHex(AppleAtt.loudSoundReductionValue(true), "01", "loud value on");
+
+            AppleAtt.TransparencySettings t = new AppleAtt.TransparencySettings();
+            t.enabled = true;
+            t.leftEq[0] = 0.25f; t.rightEq[7] = -0.5f;
+            t.leftAmplification = 0.2f; t.rightAmplification = 0.6f;
+            t.leftTone = -0.2f; t.rightTone = -0.2f;
+            t.leftConversationBoost = true; t.rightConversationBoost = false;
+            t.leftAmbientNoiseReduction = 0.4f; t.rightAmbientNoiseReduction = 0.4f;
+            eq(Math.round(t.netAmplification() * 100), 40, "net amplification");
+            eq(Math.round(t.balance() * 100), 40, "balance");
+            byte[] t100 = AppleAtt.encodeTransparency(t);
+            eq(t100.length, 100, "transparency 100");
+            AppleAtt.TransparencySettings t2 = AppleAtt.parseTransparency(t100);
+            ok(t2 != null && t2.enabled, "transparency parsed");
+            eq(Math.round(t2.leftAmplification * 100), 20, "left amp");
+            eq(Math.round(t2.rightAmplification * 100), 60, "right amp");
+            eq(t2.leftConversationBoost, true, "left conv");
+            eq(t2.rightConversationBoost, false, "right conv");
+            eq(t2.ownVoiceAmplification, null, "no own voice in 100-byte payload");
+            t2.setNetAmplification(-0.5f);
+            eq(Math.round(t2.leftAmplification * 100), -70, "net set keeps balance - left");
+            eq(Math.round(t2.rightAmplification * 100), -30, "net set keeps balance - right");
+            t2.ownVoiceAmplification = 0.3f;
+            byte[] t104 = AppleAtt.encodeTransparency(t2);
+            eq(t104.length, 104, "transparency 104");
+            eq(AppleAtt.parseTransparency(t104).ownVoiceAmplification, 0.3f, "own voice round trip");
+            eq(AppleAtt.parseTransparency(new byte[99]), null, "short transparency rejected");
+            byte[] badFloat = t100.clone();
+            badFloat[4] = (byte) 0xFF; badFloat[5] = (byte) 0xFF; badFloat[6] = (byte) 0xFF; badFloat[7] = (byte) 0x7F;
+            eq(AppleAtt.parseTransparency(badFloat), null, "NaN float rejected");
+
+            byte[] raw = new byte[104];
+            raw[0] = 0x02; raw[1] = 0x02; raw[2] = 0x60; raw[3] = 0x00;
+            AppleAtt.HearingAidSettings h = AppleAtt.parseHearingAid(raw);
+            ok(h != null, "hearing aid parsed");
+            eq(h.netAmplification(), 0f, "default gain");
+            h.setNetAmplification(0.5f);
+            h.setBalance(-0.2f);
+            h.setNetTone(0.1f);
+            h.setConversationBoost(true);
+            h.setNetAmbientNoiseReduction(0.25f);
+            h.ownVoiceAmplification = 0.4f;
+            byte[] patched = AppleAtt.patchHearingAid(raw, h);
+            ok(patched != null, "hearing aid patched");
+            eq((int) (patched[2] & 0xFF), 0x64, "magic byte updated");
+            AppleAtt.HearingAidSettings h2 = AppleAtt.parseHearingAid(patched);
+            eq(Math.round(h2.leftAmplification * 100), 60, "hearing left amp");
+            eq(Math.round(h2.rightAmplification * 100), 40, "hearing right amp");
+            eq(Math.round(h2.leftTone * 100), 10, "hearing tone");
+            eq(h2.leftConversationBoost, true, "hearing conv");
+            eq(Math.round(h2.leftAmbientNoiseReduction * 100), 25, "hearing ambient");
+            eq(Math.round(h2.ownVoiceAmplification * 100), 40, "hearing own voice");
+            eq(AppleAtt.parseHearingAid(new byte[103]), null, "short hearing rejected");
+        });
+        check("standard BLE Heart Rate Measurement decoding (Powerbeats Pro 2)", () -> {
+            BleHeartRate.Sample s8 = BleHeartRate.parse(hex("06 48"), 1000);
+            ok(s8 != null, "8-bit parsed");
+            eq(s8.bpm, 72, "8-bit bpm");
+            eq(s8.contactSupported, true, "contact supported");
+            eq(s8.contactDetected, true, "contact detected");
+            eq(s8.atMillis, 1000L, "timestamp");
+            BleHeartRate.Sample s0 = BleHeartRate.parse(hex("00 3C"), 1);
+            eq(s0.bpm, 60, "no-contact flags bpm");
+            eq(s0.contactSupported, false, "contact unsupported");
+            BleHeartRate.Sample s16 = BleHeartRate.parse(hex("07 8C 00"), 1);
+            eq(s16.bpm, 140, "16-bit bpm");
+            BleHeartRate.Sample full = BleHeartRate.parse(hex("1E 46 64 00 00 04 00 03"), 5);
+            ok(full != null, "energy+rr parsed");
+            eq(full.bpm, 70, "full bpm");
+            eq(full.energyExpended, 100, "energy");
+            eq(full.rrIntervals.length, 2, "two rr");
+            eq(full.rrIntervals[0], 1024, "rr1");
+            eq(full.rrIntervals[1], 768, "rr2");
+            eq(BleHeartRate.parse(hex("06 0A"), 1), null, "bpm too low rejected");
+            eq(BleHeartRate.parse(hex("07 2C 01"), 1), null, "bpm too high rejected");
+            eq(BleHeartRate.parse(hex("06"), 1), null, "truncated rejected");
+            BleHeartRate.Sample contactNot = BleHeartRate.parse(hex("04 4B"), 1);
+            eq(contactNot.contactSupported, true, "contact supported only");
+            eq(contactNot.contactDetected, false, "contact not detected");
+        });
+    }
+
+    static void testXiaomiAdvanced() {
+        check("Xiaomi touch/noise-level advanced config encoding", () -> {
+            byte[] touch = hex("04 01 03 01 01 03 02 08 08 03 08 08");
+            int[] single = XiaomiProtocol.touchForSlot(touch, XiaomiProtocol.TOUCH_SLOT_SINGLE);
+            ok(single != null, "single slot");
+            eq(single[0], 1, "single left");
+            eq(single[1], 3, "single right");
+            int[] dbl = XiaomiProtocol.touchForSlot(touch, XiaomiProtocol.TOUCH_SLOT_DOUBLE);
+            eq(dbl[0], 1, "double left");
+            eq(XiaomiProtocol.touchForSlot(touch, XiaomiProtocol.TOUCH_SLOT_SLIDE), null, "missing slide");
+            eq(XiaomiProtocol.touchForSlot(hex("00 01 03"), XiaomiProtocol.TOUCH_SLOT_SINGLE)[0], 1, "slot 0 alias single");
+            eqHex(XiaomiProtocol.encodeTouchSlot(1, 1, 0xFF), "0101FF", "touch write triple");
+            eqHex(XiaomiProtocol.noiseLevelValue(2, 2), "0202", "noise level value");
+            eq(XiaomiProtocol.touchActionName(6), "降噪切换", "touch action name");
+            eq(XiaomiProtocol.touchActionShort(1), "播放/暂停", "touch action short");
+            eq(XiaomiProtocol.touchSlotName(3), "长按", "touch slot name");
+            eq(XiaomiProtocol.touchSlotName(4), "单击", "touch slot name single");
+        });
+    }
     static byte[] tlv8(int type, byte[] value) {
         byte[] out = new byte[2 + value.length];
         out[0] = (byte) (value.length + 1);
