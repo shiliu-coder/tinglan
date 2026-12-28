@@ -84,7 +84,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 - `./test.sh`：Java 核心 **67 项** + Rust **86+1 项**全部通过；`./build.sh` 生成 release APK（versionCode 200 / versionName 2.0.0），签名证书保持不变（可覆盖升级 1.0.x）。
 - 模拟器（nwsim35 API 35，headless）验证：全新安装进入三步引导并可“前往设备页”；首页未连接/连接 AirPods/小米/OPPO 演示、电量趋势、固件卡片、设备列表、权限优化卡片；控制页品牌分栏与小米重命名；设备中心权限态/已就绪态、品牌徽标行、扫描主按钮；设置中心全部子页、实时主题切换（紫）、极光背景映射、深色模式、返回逐级回退、新手引导重放入口；无崩溃日志。
 - 说明：真机（AirPods Pro 3 / 小米 / OPPO / 华为 / vivo）回归仍受硬件条件限制，尚未在真机验证蓝牙链路与系统安装器；模拟器验证不代表真机结论。
-- 版本 **2.0.0**（versionCode 200），release 产物：`dist/TingLan-v2.0.0.apk`，376,867 B，SHA-256 `ef11f9d1205127072f5f1fd5b6cd60111b4194c59a4c65e49feed78868b77ca3`。
+- 版本 **2.0.0**（versionCode 200），release APK 已发布：[`v2.0.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.0.0)，`TingLan-v2.0.0.apk` 376,867 B，SHA-256 `ef11f9d1205127072f5f1fd5b6cd60111b4194c59a4c65e49feed78868b77ca3`。
 
 ## 1.0.3 功能板块再重构：品牌内分栏 + 设置分类（仅 Android）
 
