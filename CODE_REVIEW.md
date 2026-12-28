@@ -1,3 +1,14 @@
+## 2.0.2 可用性打磨记录（2026-12-29）
+
+- **对比度**：`colors.xml` 浅色主题 `green` / `warn` / `danger` 改为深色文字色，新增 `greenFill` / `warnFill` / `dangerFill` 给开关、电池图标、圆环等填充元素；`Ui` 主题强调色重新按对比度取值，`Ui.onAccentColor()` 深色模式返回 `#111111`。`ConnectPage`、`SettingsPage` 的 `appVersion()` 兜底与 `AppUpdater` User-Agent 同步为 2.0.2。
+- **布局健壮性**：`Ui.kv` 用 `Paint.measureText` 估算宽度，值超过 16 字符或超过可用宽度 92% 时改为上下堆叠（仅适配 `Page.addCard` 标准边距的全屏页面，多窗口不在范围内）；`BatteryRingView` 按宽度缩放数值/标签字号并支持 `-1` 未知电量；`SegmentedControl` 文本自适应 10–13sp、最小 40dp 高，通透模式四段标签压缩为“标准 / 人声 / 环境 / 人声+”；折叠卡标题最小高度 48dp；长设备名/标题单行省略。
+- **整行触控**：`AppleSwitch.toggle()` 供行点击调用，`Ui.switchItem` 整行绑定 `clickable`（开关自身仍独立响应）；权限行、授权行、引导权限行整行可点；`SettingsPage.bind` 同步行 `enabled` 状态。
+- **权限续接**：`Page.onPermissionResult()` 默认空实现，`MainActivity.onRequestPermissionsResult` 在刷新前调用 `rt.onPermissionsChanged()` 并转发给当前页；`HomePage` / `DevicePage` 记录 `findAfterPermission`，授权返回后若权限就绪自动开始查找；`ConnectPage` 记录 `scanAfterPermission`，授权返回后自动开始扫描。
+- **查找状态**：`PodRuntime.clearFindState()` 在连接/断开入口清理 `finding`、`scanRssi`、`scanError` 与 demo 定时器；`connect()` 后调用 `updateScan()`。
+- **设备页**：AirPods 卡片顺序调整为 降噪 → 查找 → 媒体 → 常用功能 → 听力保护（开关+上限合并）→ 更多功能（折叠）→ 头部手势；媒体卡新增 `mediaInfo` 播放标题（`bindMediaInfo` 只在 bind 时刷新，不轮询）；小米按 控制/音效/高级/信息 分栏，`TOGGLE_COMMON`/`TOGGLE_MORE`/`PPE_TOGGLE_DEF` 拆分，`addXiaomiAdvSwitch` 复用开关行；自定义 EQ 增加 `xmEqDirty`/`xmEqPending` 状态机（应用/重置防重复提交、15s 超时恢复设备值、设备快照推进/错误/目标值读回确认后结束 pending），设备切换或断开时 `resetXmEqState()`。
+- **首页/设置**：`HomePage.buildToolGrid` 按品牌分支；`buildOptimizationCard` 改为可折叠并保留展开态；固件卡按钮并排；更新横幅在 `us.error` 非空时显示错误并提供“重试下载”；`SettingsPage` 把“权限与保活”移到“应用与系统”卡，新增蓝牙权限行并纳入摘要，耳机空态按小米/第三方给出说明与跳转，`bindUpdateCard` 进行中状态用 `Ui.accentColor`，`swDevMode` 同步从更新卡移到 `bind` 统一处理，均衡器预设回调去掉覆盖选中项的多余调用。
+- **风险与未验证**：自定义 EQ 状态机依赖 `XiaomiState.updatedAt`/错误文案含“均衡”，真实设备链路未回归；整行开关点击与 Switch 自身点击是两条独立路径（子视图消费触摸，不会双触发）；模拟器验证见 README 2.0.2 节；release 2.0.2 已发布。
+
 ## 2.0.1 维护记录（2026-12-29）
 
 - `Ui.item` 启用态整行可点（禁用态 row disabled），避免大标题/说明不可点；按钮点击仍走自身 listener，不会重复触发（Android 子视图消费点击）。

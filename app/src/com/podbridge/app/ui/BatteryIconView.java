@@ -34,8 +34,8 @@ public final class BatteryIconView extends View {
         } else {
             textColor = c.getColor(R.color.text);
             subColor = c.getColor(R.color.sub);
-            greenColor = c.getColor(R.color.green);
-            dangerColor = c.getColor(R.color.danger);
+            greenColor = c.getColor(R.color.greenFill);
+            dangerColor = c.getColor(R.color.dangerFill);
         }
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeWidth(Ui.dp(c, 1.2f));

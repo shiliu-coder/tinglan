@@ -58,7 +58,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Hosts three long-lived [Page] instances (each owns its ScrollView), switching
+ * Hosts four long-lived [Page] instances (each owns its ScrollView), switching
  * tabs with visibility so scroll positions survive, and refreshing the visible
  * page in place on runtime state changes. Apple-style chrome: large titles that
  * collapse into a compact bar, floating glass tab capsule.
@@ -333,6 +333,16 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         if (requestCode == REQ_PERMISSIONS) {
             boolean resumePicker = pendingBleHrPicker;
             pendingBleHrPicker = false;
+            if (rt != null) {
+                rt.onPermissionsChanged();
+                if (pages != null && tab >= 0 && tab < pages.length) {
+                    try {
+                        pages[tab].onPermissionResult();
+                    } catch (Throwable t) {
+                        PodApp.report(this, "onPermissionResult", t);
+                    }
+                }
+            }
             refreshCurrent();
             if (resumePicker && rt != null) {
                 if (hasBleScanPermissions()) chooseBleHeartRateDevice();
@@ -674,8 +684,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 }
             } catch (Throwable ignored) {
             }
-            if (batt < 0) batt = 0;
-            if (batt > 0) label = "已连接 · " + batt + "%";
+            if (batt >= 0) label = "已连接 · " + batt + "%";
         }
         if (!label.contentEquals(statusPill.getText())) statusPill.setText(label);
         if (c == PodRuntime.Connection.CONNECTED) {

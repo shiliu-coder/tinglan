@@ -7,9 +7,12 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -56,16 +59,19 @@ public final class SegmentedControl extends LinearLayout {
             tv.setText(labels[i]);
             tv.setGravity(Gravity.CENTER);
             tv.setSingleLine(true);
-            tv.setTextSize(13);
-            tv.setMinHeight(Ui.dp(c, 32));
-            tv.setPadding(Ui.dp(c, 4), 0, Ui.dp(c, 4), 0);
+            tv.setEllipsize(TextUtils.TruncateAt.END);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            tv.setMinHeight(Ui.dp(c, 40));
+            tv.setPadding(Ui.dp(c, 4), Ui.dp(c, 6), Ui.dp(c, 4), Ui.dp(c, 6));
+            tv.setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, TypedValue.COMPLEX_UNIT_SP);
             allowed[i] = true;
             tv.setOnClickListener(v -> {
                 if (!allowed[index]) return;
                 v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
                 select(index, true);
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(c, 32), 1f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             addView(tv, lp);
             segments[i] = tv;
         }

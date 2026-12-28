@@ -32,7 +32,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Tab 2: HyperOS permission center, app preferences, headphone controls, EQ/tone, log. */
+/** Tab 3: settings hub — appearance, behavior, permissions, headphone controls, updates and about. */
 public final class SettingsPage extends Page {
     private static final Object[][] CONN_TOGGLES = {
             {"自动连接", "自动连接此设备", Controls.AUTOMATIC_CONNECTION},
@@ -41,7 +41,7 @@ public final class SettingsPage extends Page {
             {"软件静音", "通话中的软件静音", Controls.SOFTWARE_MUTE_CONFIG},
     };
 
-    private Ui.Row permOverlay, permNotification, permNotify, permBattery, permPhone;
+    private Ui.Row permOverlay, permNotification, permNotify, permBattery, permPhone, permBluetooth;
     private AppleSwitch swAutoConnect, swPopup, swEarAuto, swStemKeys, swClaim, swAutoReconnect, swIsland;
     private Ui.Slider lowBatterySlider;
     private SegmentedControl appearanceSeg;
@@ -104,13 +104,17 @@ public final class SettingsPage extends Page {
         k.append('|').append(rt.appearance()).append(':').append(rt.accent()).append(':').append(rt.backgroundStyle());
         k.append('|').append(hasNotificationAccess() ? 'n' : '-')
                 .append(notificationsEnabled() ? 'N' : '-')
-                .append(batteryIgnored() ? 'b' : '-');
+                .append(batteryIgnored() ? 'b' : '-')
+                .append(Settings.canDrawOverlays(ctx) ? 'o' : '-')
+                .append(rt.island() ? 'I' : '-')
+                .append(corePermOk() ? 'p' : '-');
         AppUpdater.State us = updater.state();
         k.append('|').append(us.hasUpdate ? 'U' : '-').append(us.readyToInstall ? 'R' : '-')
                 .append(us.downloading ? 'D' : '-').append(us.latestVersion);
         if (!"headphones".equals(settingsSubpage)) return k.toString();
         if (conn != PodRuntime.Connection.CONNECTED || rt.xiaomiMode() || rt.thirdPartyMode()) {
-            return k.append("|no").toString();
+            return k.append("|no|")
+                    .append(rt.thirdPartyMode() ? 'T' : rt.xiaomiMode() ? 'X' : 'A').toString();
         }
         k.append('|');
         for (Object[] t : CONN_TOGGLES) {
@@ -172,7 +176,7 @@ public final class SettingsPage extends Page {
     // ---- rebuild -----------------------------------------------------------
     @Override
     protected void rebuild(Session.State st, PodRuntime.Connection conn) {
-        permOverlay = permNotification = permNotify = permBattery = permPhone = null;
+        permOverlay = permNotification = permNotify = permBattery = permPhone = permBluetooth = null;
         swAutoConnect = swPopup = swEarAuto = swStemKeys = swClaim = swAutoReconnect = swIsland = null;
         lowBatterySlider = null;
         appearanceSeg = null;
@@ -257,19 +261,28 @@ public final class SettingsPage extends Page {
         addCard("个性化", person);
 
         LinearLayout device = Ui.column(ctx);
-        device.addView(hubRow("耳", "耳机与操作", airpodsConnected
-                ? "按键、长按、助听、ATT 与均衡器" : "连接 AirPods 后可调整专属操作", "headphones"));
-        device.addView(Ui.divider(ctx));
-        device.addView(hubRow("权", "权限与保活", permissionHubSummary(), "permissions"));
+        String headphonesSummary;
+        if (airpodsConnected) {
+            headphonesSummary = "按键、长按、助听、ATT 与均衡器";
+        } else if (rt.connection() == PodRuntime.Connection.CONNECTED && rt.xiaomiMode()) {
+            headphonesSummary = "当前为小米耳机 · 音效与高级设置位于控制页";
+        } else if (rt.connection() == PodRuntime.Connection.CONNECTED && rt.thirdPartyMode()) {
+            headphonesSummary = "当前为第三方耳机 · 控制与信息位于控制页";
+        } else {
+            headphonesSummary = "连接 AirPods 后可调整专属操作";
+        }
+        device.addView(hubRow("耳", "耳机与操作", headphonesSummary, "headphones"));
         addCard("耳机与设备", device);
 
         LinearLayout app = Ui.column(ctx);
+        app.addView(hubRow("权", "权限与保活", permissionHubSummary(), "permissions"));
+        app.addView(Ui.divider(ctx));
         app.addView(hubRow("更", "软件更新", updateHubSummary(), "update"));
         app.addView(Ui.divider(ctx));
         app.addView(hubRow("诊", "开发者与诊断", "遥测条、诊断日志与问题排查", "developer"));
         app.addView(Ui.divider(ctx));
         app.addView(hubRow("关", "关于与帮助", "使用指南、隐私与数据、版本信息", "about"));
-        addCard("应用", app);
+        addCard("应用与系统", app);
 
         TextView ver = Ui.text(ctx, "听澜 TingLan · 版本 " + appVersion() + " · 本地优先，无账号无广告", 12, ctx.getColor(R.color.text3), false);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -329,11 +342,20 @@ public final class SettingsPage extends Page {
         }
     }
 
+    /** Core BLE permissions; keep in sync with HomePage.corePermOk(). */
+    private boolean corePermOk() {
+        return ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                && ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+                && ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
     private String permissionHubSummary() {
         List<String> missing = new ArrayList<>();
+        if (!corePermOk()) missing.add("蓝牙与附近设备");
         if (!hasNotificationAccess()) missing.add("通知使用权");
         if (!notificationsEnabled()) missing.add("通知权限");
         if (!batteryIgnored()) missing.add("电池优化");
+        if (rt.island() && !Settings.canDrawOverlays(ctx)) missing.add("悬浮窗");
         if (missing.isEmpty()) return PodRuntime.phoneOsLabel() + " · 权限已就绪";
         return "待开启：" + String.join("、", missing);
     }
@@ -450,11 +472,29 @@ public final class SettingsPage extends Page {
     // ---- headphones empty --------------------------------------------------
     private void buildHeadphonesEmpty() {
         LinearLayout col = Ui.column(ctx);
-        TextView tv = Ui.text(ctx, "连接 AirPods / Beats 后，这里可以调整耳机柄按键、长按循环、连接与通话、助听器、ATT 高级音频、均衡器等专属设置。", 14, ctx.getColor(R.color.sub), false);
+        boolean xiaomi = rt.connection() == PodRuntime.Connection.CONNECTED && rt.xiaomiMode();
+        boolean thirdParty = rt.connection() == PodRuntime.Connection.CONNECTED && rt.thirdPartyMode();
+        String message;
+        String actionLabel;
+        Runnable action;
+        if (xiaomi) {
+            message = "当前连接的是小米 / Redmi 耳机。音效空间、触控、贴合度与通话提示音等设置已整理在“控制”页；这里仅提供 AirPods / Beats 专属的按键、助听与 ATT 高级音频设置。";
+            actionLabel = "前往控制页";
+            action = () -> host.openDeviceTab(0);
+        } else if (thirdParty) {
+            message = "当前连接的是第三方耳机（标准 BLE）。媒体控制位于“控制”页，设备信息与固件升级指引位于“信息”栏；这里仅提供 AirPods / Beats 专属设置。";
+            actionLabel = "前往信息栏";
+            action = () -> host.openDeviceTab(1);
+        } else {
+            message = "连接 AirPods / Beats 后，这里可以调整耳机柄按键、长按循环、连接与通话、助听器、ATT 高级音频、均衡器等专属设置。";
+            actionLabel = "去设备页连接";
+            action = () -> host.switchTab(2);
+        }
+        TextView tv = Ui.text(ctx, message, 14, ctx.getColor(R.color.sub), false);
         tv.setLineSpacing(0f, 1.25f);
         col.addView(tv);
-        TextView btn = Ui.button(ctx, "去设备页连接", true);
-        Ui.clickable(btn, () -> host.switchTab(2));
+        TextView btn = Ui.button(ctx, actionLabel, true);
+        Ui.clickable(btn, action);
         LinearLayout.LayoutParams blp = Ui.wrap();
         blp.topMargin = Ui.dp(ctx, 12);
         col.addView(btn, blp);
@@ -468,6 +508,10 @@ public final class SettingsPage extends Page {
         boolean colorOs = PodRuntime.isColorOs();
         boolean harmonyOs = PodRuntime.isHarmonyOs();
         boolean originOs = PodRuntime.isOriginOs();
+        permBluetooth = Ui.itemRow(ctx, "蓝牙与附近设备权限", "连接、扫描与查找耳机需要此权限", "授权", false, null);
+        Ui.clickable(permBluetooth.button, host::requestCorePermissions);
+        Ui.clickable(permBluetooth.view, host::requestCorePermissions);
+        addSeparated(pc, permBluetooth.view);
         if (hyperOs) {
             addPermissionRow(pc, "自启动", "允许开机后自动重连", "autostart", 1624);
             addPermissionRow(pc, "后台弹出界面", "开盖弹窗需要（HyperOS 默认拒绝）", "hyperos", 1625);
@@ -488,6 +532,7 @@ public final class SettingsPage extends Page {
         permBattery = addPermissionRow(pc, "电池优化白名单", "避免后台被清理", "battery", 0);
         permPhone = Ui.itemRow(ctx, "电话状态与通话权限", "头部手势：来电时点头接听 / 摇头挂断", "授权", false, null);
         Ui.clickable(permPhone.button, host::requestCorePermissions);
+        Ui.clickable(permPhone.view, host::requestCorePermissions);
         addSeparated(pc, permPhone.view);
         String hintText;
         if (hyperOs) hintText = "检测到小米 / HyperOS 系统：以上权限未开启时，弹窗和后台保活会被系统拦截。";
@@ -778,7 +823,6 @@ public final class SettingsPage extends Page {
                 if (eqLowSlider != null) eqLowSlider.bind(eqVals[0]);
                 if (eqMidSlider != null) eqMidSlider.bind(eqVals[1]);
                 if (eqHighSlider != null) eqHighSlider.bind(eqVals[2]);
-                if (eqPresetChoice != null) eqPresetChoice.setSelected(eqPresetIndex(eqVals));
                 if (eqPresetChoice != null) eqPresetChoice.setSelected(i);
             });
             eqc.addView(eqPresetChoice.view);
@@ -1218,7 +1262,9 @@ public final class SettingsPage extends Page {
 
     private Ui.Row addPermissionRow(LinearLayout col, String title, String sub, String what, int pid) {
         Ui.Row row = Ui.itemRow(ctx, title, sub, "去设置", false, null);
-        Ui.clickable(row.button, () -> host.openPage(what, pid));
+        Runnable open = () -> host.openPage(what, pid);
+        Ui.clickable(row.button, open);
+        Ui.clickable(row.view, open);
         addSeparated(col, row.view);
         return row;
     }
@@ -1259,9 +1305,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.0.1" : v;
+            return v == null ? "2.0.2" : v;
         } catch (Throwable e) {
-            return "2.0.1";
+            return "2.0.2";
         }
     }
 
@@ -1275,12 +1321,14 @@ public final class SettingsPage extends Page {
             row.button.setEnabled(!ok);
             row.button.setAlpha(ok ? 0.55f : 1f);
         }
+        row.view.setEnabled(!ok);
     }
 
     // ---- bind (in place) ---------------------------------------------------
     @Override
     protected void bind(Session.State st, PodRuntime.Connection conn) {
         boolean overlay = Settings.canDrawOverlays(ctx);
+        bindPermRow(permBluetooth, corePermOk(), "授权");
         bindPermRow(permOverlay, overlay, "去设置");
         bindPermRow(permNotification, hasNotificationAccess(), "去设置");
         bindPermRow(permNotify, notificationsEnabled(), "去设置");
@@ -1301,6 +1349,7 @@ public final class SettingsPage extends Page {
         if (bgChoice != null) bgChoice.setSelected(Math.max(0, Math.min(5, displayBgIndex(rt.backgroundStyle()))));
         if (lowBatterySlider != null) lowBatterySlider.bind(rt.lowBatteryThreshold());
         bindUpdateCard();
+        syncSwitch(swDevMode, rt.developerMode());
 
         if (conn != PodRuntime.Connection.CONNECTED) return;
 
@@ -1365,12 +1414,14 @@ public final class SettingsPage extends Page {
         AppUpdater.State us = updater.state();
         String title;
         int color;
+        boolean accentText = false;
         if (us.checking) {
             title = "正在检查更新…";
             color = R.color.sub;
         } else if (us.downloading) {
             title = "正在下载更新包…";
             color = R.color.accent;
+            accentText = true;
         } else if (us.readyToInstall) {
             title = "更新已下载并通过校验";
             color = R.color.green;
@@ -1388,7 +1439,7 @@ public final class SettingsPage extends Page {
             color = R.color.sub;
         }
         syncText(updStatus, title);
-        updStatus.setTextColor(ctx.getColor(color));
+        updStatus.setTextColor(accentText ? Ui.accentColor(ctx) : ctx.getColor(color));
         StringBuilder sb = new StringBuilder();
         sb.append("当前版本：v").append(us.currentVersion);
         if (!us.latestVersion.isEmpty()) sb.append("\n最新版本：v").append(us.latestVersion);
@@ -1442,7 +1493,6 @@ public final class SettingsPage extends Page {
         syncSwitch(swAutoCheckUpdate, updater.autoCheck());
         syncSwitch(swAutoDownloadUpdate, updater.autoDownload());
         syncSwitch(swWifiOnlyUpdate, updater.wifiOnly());
-        syncSwitch(swDevMode, rt.developerMode());
     }
 
     private static int displayBgIndex(int style) {

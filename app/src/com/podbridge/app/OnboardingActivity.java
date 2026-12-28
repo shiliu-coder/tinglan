@@ -332,6 +332,7 @@ public final class OnboardingActivity extends Activity {
 
     private void addPermRow(LinearLayout card, String title, String sub, boolean ok, String btn, Runnable action) {
         Ui.Row row = Ui.itemRow(this, title, sub, ok ? "已开启" : btn, !ok, ok ? null : action);
+        if (!ok && action != null) Ui.clickable(row.view, action);
         if (row.button != null) {
             row.button.setEnabled(!ok);
             row.button.setAlpha(ok ? 0.4f : 1f);
@@ -343,6 +344,7 @@ public final class OnboardingActivity extends Activity {
         if (row == null || row.button == null) return;
         if (enabled) {
             Ui.clickable(row.button, action);
+            Ui.clickable(row.view, action);
         } else {
             row.button.setEnabled(false);
             row.button.setAlpha(0.4f);

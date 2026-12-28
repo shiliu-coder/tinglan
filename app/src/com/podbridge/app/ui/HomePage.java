@@ -42,6 +42,7 @@ public final class HomePage extends Page {
 
     // active device stage
     private TextView heroKicker, heroName, heroSub, heroStatus;
+    private TextView heroError;
     private BatteryRingView heroRing;
     private final TextView[] batVal = new TextView[3];
     private final String[] batLabels = new String[3];
@@ -59,8 +60,14 @@ public final class HomePage extends Page {
     // firmware card
     private TextView fwStatus, fwDetail, fwMsg, fwButton;
 
+    // optimisation card (collapsed by default; expansion survives rebuilds)
+    private LinearLayout optList;
+    private TextView optIndicator;
+    private boolean optExpanded;
+
     // app update banner
     private TextView updTitle, updDetail, updBtn;
+    private boolean findAfterPermission;
 
     public HomePage(Host host) {
         super(host);
@@ -72,6 +79,22 @@ public final class HomePage extends Page {
     public void onDestroy() {
         updater.removeListener(updateListener);
         super.onDestroy();
+    }
+
+    @Override
+    public void onPermissionResult() {
+        if (!findAfterPermission) return;
+        findAfterPermission = false;
+        if (!scanPermOk()) {
+            host.toast("未授予蓝牙扫描/定位权限，无法查找耳机");
+            return;
+        }
+        if (rt.connection() == PodRuntime.Connection.CONNECTED
+                && !rt.xiaomiMode() && !rt.thirdPartyMode()
+                && !rt.isFinding()) {
+            rt.setFinding(true);
+            host.openDeviceTab(0);
+        }
     }
 
     // ---- helpers -----------------------------------------------------------
@@ -142,26 +165,15 @@ public final class HomePage extends Page {
     }
 
     private String permissionSummary() {
-        int missing = 0;
-        if (!hasNotificationAccess()) missing++;
-        if (!notificationsEnabled()) missing++;
-        if (!batteryIgnored()) missing++;
-        if (missing == 0) return "权限与保活已就绪";
-        return missing + " 项建议优化";
-    }
-
-    private String firmwareShortStatus() {
-        if (rt.thirdPartyMode()) {
-            String fw = rt.thirdParty().firmware;
-            return fw == null || fw.isEmpty() ? "查看固件与升级" : "当前 " + fw;
-        }
-        Firmware.Result r = rt.xiaomiMode() ? rt.xiaomiFirmwareResult() : rt.appleFirmwareResult();
-        switch (r.status) {
-            case UPDATE_AVAILABLE: return "发现可用更新";
-            case CURRENT: return "已是最新版本";
-            case DIFFERENT: return "版本与目录不同";
-            default: return "检查版本与升级指引";
-        }
+        List<String> missing = new ArrayList<>();
+        if (!corePermOk()) missing.add("蓝牙与附近设备");
+        if (!hasNotificationAccess()) missing.add("通知使用权");
+        if (!notificationsEnabled()) missing.add("通知权限");
+        if (!batteryIgnored()) missing.add("电池优化白名单");
+        if (rt.island() && !Settings.canDrawOverlays(ctx)) missing.add("悬浮窗");
+        if (missing.isEmpty()) return "权限与保活已就绪";
+        if (missing.size() == 1) return "待开启：" + missing.get(0);
+        return "待开启：" + missing.get(0) + " 等 " + missing.size() + " 项";
     }
 
     private List<PodRuntime.DeviceEntry> safeBonded() {
@@ -199,7 +211,7 @@ public final class HomePage extends Page {
                 .append(hasNotificationAccess() ? 'n' : '-').append('|')
                 .append(notificationsEnabled() ? 'N' : '-').append('|')
                 .append(batteryIgnored() ? 'b' : '-').append('|')
-                .append(Settings.canDrawOverlays(ctx) ? 'o' : '-').append('|')
+                .append(Settings.canDrawOverlays(ctx) ? 'o' : '-').append(rt.island() ? 'I' : '-').append('|')
                 .append(corePermOk() ? 'p' : '-').append('|')
                 .append(scanPermOk() ? 's' : '-').append('|')
                 .append(rt.isBluetoothEnabled() ? 'B' : '-').append('|')
@@ -248,6 +260,7 @@ public final class HomePage extends Page {
     protected void rebuild(Session.State st, PodRuntime.Connection conn) {
         welcomeTitle = welcomeSub = welcomePrimary = welcomeSecondary = welcomeError = null;
         heroKicker = heroName = heroSub = heroStatus = null;
+        heroError = null;
         heroRing = null;
         Arrays.fill(batVal, null);
         Arrays.fill(batLabels, null);
@@ -260,6 +273,8 @@ public final class HomePage extends Page {
         historySub = null;
         historyValues = null;
         fwStatus = fwDetail = fwMsg = fwButton = null;
+        optList = null;
+        optIndicator = null;
         updTitle = updDetail = updBtn = null;
 
         addLargeTitle("首页");
@@ -280,10 +295,10 @@ public final class HomePage extends Page {
         }
 
         buildToolGrid();
-        buildHistoryCard();
-        buildFirmwareCard();
-        buildDevicesCard();
         buildOptimizationCard();
+        buildHistoryCard();
+        buildDevicesCard();
+        buildFirmwareCard();
     }
 
     // ---- welcome -----------------------------------------------------------
@@ -320,7 +335,7 @@ public final class HomePage extends Page {
         heroKicker.setTypeface(Typeface.MONOSPACE);
         heroKicker.setLetterSpacing(0.12f);
         col.addView(heroKicker);
-        welcomeTitle = Ui.text(ctx, "连接你的第一副耳机", 26, ctx.getColor(R.color.text), true);
+        welcomeTitle = Ui.text(ctx, rt.hasSavedDevice() ? "重新连接你的耳机" : "连接你的第一副耳机", 26, ctx.getColor(R.color.text), true);
         LinearLayout.LayoutParams tlp = Ui.matchWrap();
         tlp.topMargin = Ui.dp(ctx, 4);
         col.addView(welcomeTitle, tlp);
@@ -357,7 +372,7 @@ public final class HomePage extends Page {
         }
         col.addView(btnRow, brlp);
 
-        welcomeError = Ui.text(ctx, "", 12.5f, ctx.getColor(R.color.warn), false);
+        welcomeError = Ui.text(ctx, "", 12.5f, ctx.getColor(R.color.danger), false);
         welcomeError.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams elp = Ui.matchWrap();
         elp.topMargin = Ui.dp(ctx, 8);
@@ -454,7 +469,7 @@ public final class HomePage extends Page {
                 || (st.batteryRight != null && st.batteryRight.status == 1)
                 || (st.batteryCase != null && st.batteryCase.status == 1)
                 || (st.batterySingle != null && st.batterySingle.status == 1);
-        heroRing.set(Math.max(0, head), anyCharge);
+        heroRing.set(head, anyCharge);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(Ui.dp(ctx, 104), Ui.dp(ctx, 104));
         rlp.setMarginStart(Ui.dp(ctx, 6));
         top.addView(heroRing, rlp);
@@ -522,11 +537,12 @@ public final class HomePage extends Page {
         if (xs.left >= 0) head = xs.left;
         if (xs.right >= 0) head = head < 0 ? xs.right : Math.min(head, xs.right);
         if (xs.caseLevel >= 0) head = head < 0 ? xs.caseLevel : Math.min(head, xs.caseLevel);
-        heroRing.set(Math.max(0, head), xs.leftCharging || xs.rightCharging || xs.caseCharging);
+        heroRing.set(head, xs.leftCharging || xs.rightCharging || xs.caseCharging);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(Ui.dp(ctx, 104), Ui.dp(ctx, 104));
         rlp.setMarginStart(Ui.dp(ctx, 6));
         top.addView(heroRing, rlp);
         col.addView(top, Ui.matchWrap());
+        addHeroError(col);
 
         if (xs.hasBattery()) {
             LinearLayout row = Ui.row(ctx);
@@ -574,15 +590,35 @@ public final class HomePage extends Page {
         left.addView(heroStatus, stlp);
         top.addView(left, Ui.weight());
         heroRing = new BatteryRingView(ctx);
-        heroRing.set(Math.max(0, ts.battery), false);
+        heroRing.set(ts.battery, false);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(Ui.dp(ctx, 104), Ui.dp(ctx, 104));
         rlp.setMarginStart(Ui.dp(ctx, 6));
         top.addView(heroRing, rlp);
         col.addView(top, Ui.matchWrap());
+        addHeroError(col);
 
         addMediaRow(col);
         LinearLayout actions = buildActionRow(ts.displayName(), false, true);
         col.addView(actions, topMargin(Ui.dp(ctx, 12)));
+    }
+
+    /** Full-width error line under the stage top row (Xiaomi / third-party). Updated in bind(). */
+    private void addHeroError(LinearLayout col) {
+        heroError = Ui.text(ctx, "", 12.5f, ctx.getColor(R.color.danger), false);
+        heroError.setLineSpacing(0f, 1.2f);
+        heroError.setMaxLines(3);
+        heroError.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        heroError.setVisibility(View.GONE);
+        LinearLayout.LayoutParams lp = Ui.matchWrap();
+        lp.topMargin = Ui.dp(ctx, 8);
+        col.addView(heroError, lp);
+    }
+
+    private void bindHeroError(String err) {
+        if (heroError == null) return;
+        String text = err == null ? "" : err;
+        syncText(heroError, text);
+        heroError.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     private TextView batteryPill(int index) {
@@ -683,6 +719,7 @@ public final class HomePage extends Page {
                     if (rt.isFinding()) {
                         rt.setFinding(false);
                     } else if (!scanPermOk()) {
+                        findAfterPermission = true;
                         host.requestCorePermissions();
                     } else {
                         rt.setFinding(true);
@@ -726,35 +763,53 @@ public final class HomePage extends Page {
 
     // ---- quick tools -------------------------------------------------------
     private void buildToolGrid() {
-        int infoTab = infoTab();
-        String thirdTitle, thirdSub;
-        int thirdIcon;
-        int thirdTab;
         if (rt.thirdPartyMode()) {
-            thirdIcon = R.drawable.ic_ui_info;
-            thirdTitle = "设备信息";
-            thirdSub = "型号 · 固件 · 序列号";
-            thirdTab = 1;
-        } else if (rt.xiaomiMode()) {
-            thirdIcon = R.drawable.ic_ui_sound;
-            thirdTitle = "音效空间";
-            thirdSub = "均衡器 · 空间音频";
-            thirdTab = 1;
-        } else {
-            thirdIcon = R.drawable.ic_ui_health;
-            thirdTitle = "听力与健康";
-            thirdSub = "心率 · 听力保护 · 助听";
-            thirdTab = 1;
+            PodRuntime.ThirdPartyState ts = rt.thirdParty();
+            boolean officialApp = Brands.isThirdParty(ts.brand());
+            LinearLayout row1 = Ui.row(ctx);
+            addTile(row1, R.drawable.ic_ui_control, "控制中心",
+                    officialApp ? "媒体控制 · 官方 App" : "媒体控制",
+                    () -> host.openDeviceTab(0));
+            addTile(row1, R.drawable.ic_ui_info, "设备信息与固件", "型号 · 序列号 · 升级指引",
+                    () -> host.openDeviceTab(1));
+            addTileRow(row1, true);
+
+            LinearLayout row2 = Ui.row(ctx);
+            addTile(row2, R.drawable.ic_ui_shield, "权限与保活", permissionSummary(),
+                    () -> host.openSettingsSubpage("permissions"));
+            addTile(row2, R.drawable.ic_ui_settings, "使用偏好", "自动重连 · 弹窗 · 灵动岛",
+                    () -> host.openSettingsSubpage("behavior"));
+            addTileRow(row2, false);
+            return;
+        }
+        if (rt.xiaomiMode()) {
+            LinearLayout row1 = Ui.row(ctx);
+            addTile(row1, R.drawable.ic_ui_control, "控制中心", "降噪 · 媒体 · 查找",
+                    () -> host.openDeviceTab(0));
+            addTile(row1, R.drawable.ic_ui_sound, "音效空间", "均衡器 · 空间音频",
+                    () -> host.openDeviceTab(1));
+            addTileRow(row1, true);
+
+            LinearLayout row2 = Ui.row(ctx);
+            addTile(row2, R.drawable.ic_ui_settings, "触控与高级", "触控 · 贴合 · 通话",
+                    () -> host.openDeviceTab(2));
+            addTile(row2, R.drawable.ic_ui_shield, "权限与保活", permissionSummary(),
+                    () -> host.openSettingsSubpage("permissions"));
+            addTileRow(row2, false);
+            return;
         }
         LinearLayout row1 = Ui.row(ctx);
-        addTile(row1, R.drawable.ic_ui_control, "控制中心", rt.thirdPartyMode() ? "媒体控制 · 官方 App" : "降噪 · 音效 · 触控",
+        addTile(row1, R.drawable.ic_ui_control, "控制中心", "降噪 · 媒体 · 查找",
                 () -> host.openDeviceTab(0));
-        addTile(row1, thirdIcon, thirdTitle, thirdSub, () -> host.openDeviceTab(thirdTab));
+        addTile(row1, R.drawable.ic_ui_health, "听力与健康", "实时心率（兼容设备）",
+                () -> host.openDeviceTab(1));
         addTileRow(row1, true);
 
         LinearLayout row2 = Ui.row(ctx);
-        addTile(row2, R.drawable.ic_ui_firmware, "固件与升级", firmwareShortStatus(), () -> host.openDeviceTab(infoTab));
-        addTile(row2, R.drawable.ic_ui_settings, "设置中心", permissionSummary(), () -> host.openSettingsSubpage("hub"));
+        addTile(row2, R.drawable.ic_ui_sound, "按键与音效", "按键 · 均衡器 · 助听与 ATT",
+                () -> host.openSettingsSubpage("headphones"));
+        addTile(row2, R.drawable.ic_ui_shield, "权限与保活", permissionSummary(),
+                () -> host.openSettingsSubpage("permissions"));
         addTileRow(row2, false);
     }
 
@@ -784,6 +839,7 @@ public final class HomePage extends Page {
         TextView s = Ui.text(ctx, sub, 11.5f, ctx.getColor(R.color.sub), false);
         s.setLineSpacing(0f, 1.15f);
         s.setMaxLines(2);
+        s.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams slp = Ui.matchWrap();
         slp.topMargin = Ui.dp(ctx, 2);
         tile.addView(s, slp);
@@ -843,17 +899,17 @@ public final class HomePage extends Page {
         fwButton = Ui.button(ctx, "检查固件更新", false);
         Ui.clickable(fwButton, () -> rt.checkFirmwareUpdates());
         row.addView(fwButton);
-        fwMsg = Ui.text(ctx, "", 11, ctx.getColor(R.color.text3), false);
-        fwMsg.setLineSpacing(0f, 1.15f);
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        mlp.setMarginStart(Ui.dp(ctx, 8));
-        row.addView(fwMsg, mlp);
-        col.addView(row, rlp);
         TextView details = Ui.button(ctx, "查看详情", false);
         Ui.clickable(details, () -> host.openDeviceTab(infoTab()));
-        LinearLayout.LayoutParams blp = Ui.wrap();
-        blp.topMargin = Ui.dp(ctx, 8);
-        col.addView(details, blp);
+        LinearLayout.LayoutParams dtlp = Ui.wrap();
+        dtlp.setMarginStart(Ui.dp(ctx, 8));
+        row.addView(details, dtlp);
+        col.addView(row, rlp);
+        fwMsg = Ui.text(ctx, "", 11.5f, ctx.getColor(R.color.text3), false);
+        fwMsg.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams mlp = Ui.matchWrap();
+        mlp.topMargin = Ui.dp(ctx, 6);
+        col.addView(fwMsg, mlp);
         addCard("固件与升级", col);
     }
 
@@ -907,7 +963,7 @@ public final class HomePage extends Page {
                 if (connectingThis) action = () -> rt.disconnect();
                 else if (connectedThis) action = () -> rt.disconnect();
                 else action = () -> rt.connect(d.address);
-                View row = deviceRow(monogram(d), title, sub, actionLabel, connectedThis, connectingThis, action);
+                View row = deviceRow(monogram(d), title, sub, actionLabel, connectedThis, action);
                 if (shown > 0) col.addView(Ui.divider(ctx));
                 col.addView(row);
                 shown++;
@@ -932,7 +988,7 @@ public final class HomePage extends Page {
     }
 
     private View deviceRow(String badgeText, String title, String sub, String actionLabel,
-                           boolean connected, boolean connecting, Runnable action) {
+                           boolean connected, Runnable action) {
         LinearLayout r = Ui.row(ctx);
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 10));
@@ -946,7 +1002,10 @@ public final class HomePage extends Page {
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(Ui.dp(ctx, 38), Ui.dp(ctx, 38));
         r.addView(badge, blp);
         LinearLayout text = Ui.column(ctx);
-        text.addView(Ui.text(ctx, title, 15, ctx.getColor(R.color.text), connected));
+        TextView t = Ui.text(ctx, title, 15, ctx.getColor(R.color.text), connected);
+        t.setMaxLines(1);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        text.addView(t);
         TextView s = Ui.text(ctx, sub, 12, ctx.getColor(R.color.sub), false);
         s.setMaxLines(1);
         s.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -958,11 +1017,7 @@ public final class HomePage extends Page {
         btn.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 5), Ui.dp(ctx, 12), Ui.dp(ctx, 5));
         btn.setMinHeight(Ui.dp(ctx, 34));
         btn.setTextSize(13);
-        if (!connecting) Ui.clickable(btn, action);
-        else {
-            btn.setEnabled(false);
-            btn.setAlpha(0.5f);
-        }
+        if (action != null) Ui.clickable(btn, action);
         LinearLayout.LayoutParams lp = Ui.wrap();
         lp.setMarginStart(Ui.dp(ctx, 8));
         r.addView(btn, lp);
@@ -975,13 +1030,41 @@ public final class HomePage extends Page {
         boolean needNotifyPerm = !notificationsEnabled();
         boolean needBattery = !batteryIgnored();
         boolean needOverlay = rt.island() && !Settings.canDrawOverlays(ctx);
-        if (!needNotif && !needNotifyPerm && !needBattery && !needOverlay) return;
+        int count = (needNotif ? 1 : 0) + (needNotifyPerm ? 1 : 0)
+                + (needBattery ? 1 : 0) + (needOverlay ? 1 : 0);
+        if (count == 0) return;
+        List<View> rows = new ArrayList<>();
+        if (needNotif) rows.add(Ui.item(ctx, "开启通知使用权", "媒体控制与入耳自动暂停需要", "去开启", false, true, () -> host.openPage("notification", 0)));
+        if (needNotifyPerm) rows.add(Ui.item(ctx, "开启通知权限", "常驻状态通知与低电量提醒", "去开启", false, true, () -> host.openPage("appnotify", 0)));
+        if (needBattery) rows.add(Ui.item(ctx, "电池优化白名单", "避免后台被系统清理", "去设置", false, true, () -> host.openPage("battery", 0)));
+        if (needOverlay) rows.add(Ui.item(ctx, "悬浮窗权限", "灵动岛悬浮胶囊需要", "去设置", false, true, () -> host.openPage("overlay", 0)));
+
         LinearLayout col = Ui.column(ctx);
-        if (needNotif) addSeparated(col, Ui.item(ctx, "开启通知使用权", "媒体控制与入耳自动暂停需要", "去开启", false, true, () -> host.openPage("notification", 0)));
-        if (needNotifyPerm) addSeparated(col, Ui.item(ctx, "开启通知权限", "常驻状态通知与低电量提醒", "去开启", false, true, () -> host.openPage("appnotify", 0)));
-        if (needBattery) addSeparated(col, Ui.item(ctx, "电池优化白名单", "避免后台被系统清理", "去设置", false, true, () -> host.openPage("battery", 0)));
-        if (needOverlay) addSeparated(col, Ui.item(ctx, "悬浮窗权限", "灵动岛悬浮胶囊需要", "去设置", false, true, () -> host.openPage("overlay", 0)));
-        addCard("体验优化", col);
+        LinearLayout header = Ui.row(ctx);
+        header.setMinimumHeight(Ui.dp(ctx, 48));
+        header.setPadding(0, Ui.dp(ctx, 4), 0, Ui.dp(ctx, 4));
+        TextView title = Ui.text(ctx, "体验优化 · " + count + " 项待开启", 15, ctx.getColor(R.color.text), true);
+        header.addView(title, Ui.weight());
+        optIndicator = Ui.text(ctx, optExpanded ? "收起 ▴" : "展开 ▾", 12, Ui.accentColor(ctx), true);
+        header.addView(optIndicator);
+        col.addView(header, Ui.matchWrap());
+
+        optList = Ui.column(ctx);
+        for (View row : rows) {
+            optList.addView(Ui.divider(ctx));
+            optList.addView(row);
+        }
+        optList.setVisibility(optExpanded ? View.VISIBLE : View.GONE);
+        LinearLayout.LayoutParams llp = Ui.matchWrap();
+        llp.topMargin = Ui.dp(ctx, 2);
+        col.addView(optList, llp);
+
+        Ui.clickable(header, () -> {
+            optExpanded = !optExpanded;
+            optList.setVisibility(optExpanded ? View.VISIBLE : View.GONE);
+            optIndicator.setText(optExpanded ? "收起 ▴" : "展开 ▾");
+        });
+        addCard(null, col);
     }
 
     // ---- update banner -----------------------------------------------------
@@ -1034,7 +1117,8 @@ public final class HomePage extends Page {
             PodRuntime.ThirdPartyState ts = rt.thirdParty();
             syncText(heroName, ts.displayName());
             syncText(heroStatus, ts.gattConnected ? "标准 BLE 已连接" : "系统音频已连接");
-            if (heroRing != null) heroRing.set(Math.max(0, ts.battery), false);
+            bindHeroError(ts.error);
+            if (heroRing != null) heroRing.set(ts.battery, false);
         } else if (rt.xiaomiMode()) {
             PodRuntime.XiaomiState xs = rt.xiaomi();
             syncText(heroName, xs.displayName());
@@ -1043,12 +1127,13 @@ public final class HomePage extends Page {
             String wearing = xs.inEarRaw >= 0 ? XiaomiProtocol.parseInEar(xs.inEarRaw).label() : "";
             String charging = (xs.leftCharging || xs.rightCharging || xs.caseCharging) ? "充电中" : "";
             syncText(heroStatus, join(" · ", wearing, charging));
+            bindHeroError(xs.error);
             if (heroRing != null) {
                 int head = -1;
                 if (xs.left >= 0) head = xs.left;
                 if (xs.right >= 0) head = head < 0 ? xs.right : Math.min(head, xs.right);
                 if (xs.caseLevel >= 0) head = head < 0 ? xs.caseLevel : Math.min(head, xs.caseLevel);
-                heroRing.set(Math.max(0, head), xs.leftCharging || xs.rightCharging || xs.caseCharging);
+                heroRing.set(head, xs.leftCharging || xs.rightCharging || xs.caseCharging);
             }
             if (batMulti && batVal[0] != null) {
                 syncText(batVal[0], "左 " + (xs.left >= 0 ? xs.left + "%" : "--") + (xs.leftCharging ? " ⚡" : ""));
@@ -1072,7 +1157,7 @@ public final class HomePage extends Page {
                     || (st.batteryCase != null && st.batteryCase.status == 1)
                     || (st.batterySingle != null && st.batterySingle.status == 1);
             syncText(heroStatus, join(" · ", ear, charging ? "充电中" : ""));
-            if (heroRing != null) heroRing.set(Math.max(0, st.headlineBattery()), charging);
+            if (heroRing != null) heroRing.set(st.headlineBattery(), charging);
             if (batVal[0] != null) {
                 if (batMulti) {
                     syncText(batVal[0], "左 " + (st.batteryLeft != null ? st.batteryLeft.level + "%" : "--")
@@ -1093,6 +1178,9 @@ public final class HomePage extends Page {
                 }
                 int idx = selectedModeIndex(st);
                 if (idx >= 0) modeSeg.select(idx);
+            }
+            if (findAction != null) {
+                Ui.styleButton(ctx, findAction, rt.isFinding() ? "停止查找" : "查找耳机", false);
             }
         }
         if (mediaInfo != null) {
@@ -1181,8 +1269,14 @@ public final class HomePage extends Page {
             updBtn.setAlpha(0.55f);
         } else {
             syncText(updTitle, "发现新版本 v" + us.latestVersion);
-            syncText(updDetail, us.releaseNotes == null || us.releaseNotes.isEmpty() ? "从 GitHub Releases 获取更新。" : us.releaseNotes);
-            syncText(updBtn, "下载更新");
+            String err = us.error == null ? "" : us.error;
+            if (!err.isEmpty()) {
+                syncText(updDetail, err);
+                syncText(updBtn, "重试下载");
+            } else {
+                syncText(updDetail, us.releaseNotes == null || us.releaseNotes.isEmpty() ? "从 GitHub Releases 获取更新。" : us.releaseNotes);
+                syncText(updBtn, "下载更新");
+            }
             updBtn.setEnabled(true);
             updBtn.setAlpha(1f);
         }
