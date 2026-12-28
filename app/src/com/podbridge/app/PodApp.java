@@ -34,6 +34,14 @@ public final class PodApp extends Application {
         });
     }
 
+    public static void report(Context ctx, String where, Throwable t) {
+        try {
+            Log.e("PodBridge", where, t);
+            writeCrash(ctx, where, Log.getStackTraceString(t));
+        } catch (Throwable ignored) {
+        }
+    }
+
     static synchronized void writeCrash(Context ctx, String where, String trace) {
         String appVersion = "";
         try {

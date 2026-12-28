@@ -27,7 +27,8 @@ public final class ConnectPage extends Page {
     }
 
     private boolean permOk() {
-        return granted(Manifest.permission.BLUETOOTH_CONNECT) && granted(Manifest.permission.BLUETOOTH_SCAN);
+        return granted(Manifest.permission.BLUETOOTH_CONNECT) && granted(Manifest.permission.BLUETOOTH_SCAN)
+                && granted(Manifest.permission.ACCESS_FINE_LOCATION);
     }
 
     // ---- structure key -----------------------------------------------------
@@ -127,8 +128,8 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.2.2" : v;
-        } catch (Exception e) {
+            return v == null ? "0.2.3" : v;
+        } catch (Throwable e) {
             return "0.2.1";
         }
     }

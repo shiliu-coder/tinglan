@@ -106,7 +106,7 @@ final class MediaKeys {
         } catch (SecurityException e) {
             // notification access not granted (or revoked)
             return false;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return false;
         }
     }
@@ -152,7 +152,7 @@ final class MediaKeys {
         if (current > target) {
             try {
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0);
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
             }
         }
     }
@@ -166,7 +166,7 @@ final class MediaKeys {
         prefs.edit().remove(KEY_SAVED_VOLUME).apply();
         try {
             am.setStreamVolume(AudioManager.STREAM_MUSIC, saved, 0);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 }

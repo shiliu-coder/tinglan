@@ -8,6 +8,27 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.2.3 真机启动闪退根因修复
+
+- **根因 1（确定性崩溃）：电量历史缓存返回不可变列表**。`batteryHistory()` 加了缓存后返回
+  `Collections.unmodifiableList`，而 `recordBattery()` 直接 `list.add(...)` → 真机任何一次
+  收到电量包（包括启动自动连接成功后的第一次电量回应）都会在会话线程抛
+  `UnsupportedOperationException`，线程死亡导致整个进程闪退；模拟器演示模式不走 `recordBattery`，
+  所以此前未暴露。现改为 `new ArrayList<>(batteryHistory())`，并用调试帧注入在模拟器完整验证。
+- **根因 2（确定性崩溃）：前台服务启动/停止竞态**。启动自动连接时 `startForegroundService()`
+  已调用，但 L2CAP 快速失败（设备不在旁边 / 非 AirPods / 蓝牙拒绝）后 `handleClosed` 立刻
+  `stopService()`，此时 `PodService.onCreate/startForeground()` 尚未执行，Android 直接抛
+  `ForegroundServiceDidNotStartInTimeException` 杀进程——与“旧版本保存过设备 → 打开即自动重连 →
+  秒退”完全吻合。已在模拟器复现并修复：`PodService` 记录 `starting/foregroundActive/stopPending`，
+  停止请求延迟到 `startForeground()` 完成（或超时兜底）后再执行。
+- **其他加固**：L2CAP 读流新增 `Frames.StreamDecoder` 按帧重组（读不保证帧对齐，修复分片/粘包丢帧，
+  含 Information/HeadTracking 长度）；`Proximity.analyze` 兜底 `Throwable`（AES 异常不再杀死主线程）；
+  `Session.ingest` 逐帧兜底并补充畸形输入测试；`MainActivity.onResume/onNewIntent/showTab/刷新/对话框`
+  全部异常保护并记入崩溃日志；`PodService`/`Booter`/`Tile`/`NotificationListener`/`PodWidgets`
+  全链路 `Throwable` 兜底；SharedPreferences 读取类型容错（旧版本脏数据不再抛 ClassCastException）；
+  `PodNotify` 反射失败多级回退到最简通知；权限检查补上定位（`ACCESS_FINE_LOCATION`）。
+- 版本 0.2.3（versionCode 5）。
+
 ## 0.2.2 真机启动闪退加固
 
 - 新增 `PodApp` 全局异常捕获（崩溃堆栈写入应用文件 + 应用内“数据包日志”对话框可查看/复制）。
@@ -117,15 +138,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.2.2.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.2.3.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.2.2.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.2.2-debug.apk）
+                  # 产物：dist/PodBridge-v0.2.3.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.2.3-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -228,6 +249,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.2.3** — 真机启动闪退根因修复：电量历史不可变列表崩溃、前台服务 startForeground 竞态、L2CAP 流式重组、全链路异常兜底。
 - **0.2.2** — 真机启动闪退加固：启动兜底诊断页、全局崩溃日志、TelephonyCallback、会话/解码/线程全链路 Throwable 防护。
 - **0.2.1** — 代码审查修复轮：通知监听媒体控制、音量/重连/传输/查找耳机/组件/权限闭环修复。
 - **0.2.0** — Apple 风格产品级重构：设计系统/自绘控件、三页重排、自研灵动岛、Live Updates 通知、三个桌面组件、HyperOS 权限中心与开机自连；APK 见 GitHub Releases `v0.2.0`。

@@ -23,7 +23,7 @@ public final class PodWidgets {
     public static final String ACTION_REFRESH = "com.podbridge.app.action.WIDGET_REFRESH";
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static Context pendingCtx;
+    private static volatile Context pendingCtx;
     private static final Runnable FLUSH = () -> {
         Context c = pendingCtx;
         if (c != null) flush(c);
@@ -66,7 +66,7 @@ public final class PodWidgets {
                 s.ear = o.optString("ear", "unknown");
                 s.at = o.optLong("at", 0);
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
         return s;
     }
@@ -126,7 +126,7 @@ public final class PodWidgets {
         for (int id : ids) {
             try {
                 mgr.updateAppWidget(id, build(ctx, snap, kind, layout, provider));
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
             }
         }
     }
@@ -214,7 +214,7 @@ public final class PodWidgets {
             AppWidgetManager mgr = AppWidgetManager.getInstance(a);
             if (!mgr.isRequestPinAppWidgetSupported()) return false;
             return mgr.requestPinAppWidget(new ComponentName(a, WidgetDeviceProvider.class), null, null);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return false;
         }
     }

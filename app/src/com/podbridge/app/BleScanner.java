@@ -71,7 +71,7 @@ final class BleScanner {
         callback = cb;
         try {
             scanner.startScan(Collections.singletonList(filter), settings, cb);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.w(TAG, "startScan: " + e);
             callback = null;
         }
@@ -82,7 +82,7 @@ final class BleScanner {
         callback = null;
         try {
             if (scanner != null && cb != null) scanner.stopScan(cb);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 

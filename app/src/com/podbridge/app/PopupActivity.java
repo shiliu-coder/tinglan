@@ -27,6 +27,15 @@ public final class PopupActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        try {
+            buildPopup();
+        } catch (Throwable t) {
+            PodApp.report(this, "popup", t);
+            finish();
+        }
+    }
+
+    private void buildPopup() {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
                 | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
         try {
@@ -120,22 +129,32 @@ public final class PopupActivity extends Activity {
     }
 
     private void dismissAnimated() {
-        if (isFinishing()) return;
-        wrapper.animate().alpha(0f).translationY(-Ui.dp(this, 24)).setDuration(180)
-                .withEndAction(this::finish).start();
+        try {
+            if (isFinishing() || wrapper == null) return;
+            wrapper.animate().alpha(0f).translationY(-Ui.dp(this, 24)).setDuration(180)
+                    .withEndAction(this::finish).start();
+        } catch (Throwable t) {
+            finish();
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        PodRuntime rt = PodRuntime.peek();
-        if (rt != null) rt.setAppForeground(true);
+        try {
+            PodRuntime rt = PodRuntime.peek();
+            if (rt != null) rt.setAppForeground(true);
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
     protected void onPause() {
-        PodRuntime rt = PodRuntime.peek();
-        if (rt != null) rt.setAppForeground(false);
+        try {
+            PodRuntime rt = PodRuntime.peek();
+            if (rt != null) rt.setAppForeground(false);
+        } catch (Throwable ignored) {
+        }
         super.onPause();
     }
 

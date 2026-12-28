@@ -152,7 +152,7 @@ final class L2capClient {
         if (s == null) return;
         try {
             s.close();
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 

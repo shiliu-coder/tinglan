@@ -17,7 +17,8 @@ public final class BootReceiver extends BroadcastReceiver {
                 || "android.intent.action.QUICKBOOT_POWERON".equals(action)) {
             try {
                 PodRuntime.get(context).autoConnectIfEnabled();
-            } catch (Exception ignored) {
+            } catch (Throwable t) {
+                android.util.Log.w("PodBridge", "boot receiver: " + t);
             }
         }
     }
