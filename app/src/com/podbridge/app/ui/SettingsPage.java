@@ -844,9 +844,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.9.1" : v;
+            return v == null ? "0.9.2" : v;
         } catch (Throwable e) {
-            return "0.9.1";
+            return "0.9.2";
         }
     }
 

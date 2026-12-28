@@ -56,7 +56,11 @@ public final class XiaomiProtocol {
     public static final int CONFIG_CUSTOM_EQ = 55;
     public static final int CONFIG_ADAPTIVE_VOLUME = 72;
     public static final int CONFIG_AUTO_ANSWER_DELAY = 13;
+    public static final int CONFIG_SPATIAL_AUDIO = 29;
     public static final int CONFIG_ADAPTIVE_SOUND = 41;
+    public static final int CONFIG_SWIM_LENGTH = 84;
+    public static final int CONFIG_PERSONAL_SPATIAL_READY = 85;
+    public static final int CONFIG_PERSONAL_SPATIAL_ON = 87;
     public static final int CONFIG_SCENE_RENDERING = 54;
     public static final int CONFIG_PROMPT_SOUNDS = 58;
     public static final int CONFIG_PERSONALIZED_NOISE = 59;
@@ -78,11 +82,12 @@ public final class XiaomiProtocol {
     public static final int[] ALL_CONFIG_IDS = {
             CONFIG_TOUCH_CONTROLS, CONFIG_AUTO_ANSWER, CONFIG_DUAL_CONNECTION, CONFIG_EQ_PRESET,
             CONFIG_NOISE_CYCLE, CONFIG_NOISE_STATE, CONFIG_IN_EAR, CONFIG_AUTO_ANSWER_DELAY,
-            CONFIG_VIRTUAL_SURROUND, CONFIG_AUTO_ANC, CONFIG_SERIAL, CONFIG_ADAPTIVE_SOUND,
-            CONFIG_LOW_LATENCY, CONFIG_SCENE_RENDERING, CONFIG_PROMPT_SOUNDS,
-            CONFIG_PERSONALIZED_NOISE, CONFIG_FIT_RESULT, CONFIG_FIT_SUPPORT,
-            CONFIG_ADAPTIVE_VOLUME, CONFIG_AUDIBILITY_ADAPTATION, CONFIG_SMART_NOISE,
-            CONFIG_COMMUTING_IMMERSION, CONFIG_SPATIAL_AUDIO_MODE, CONFIG_PROMPT_VOLUME,
+            CONFIG_SPATIAL_AUDIO, CONFIG_VIRTUAL_SURROUND, CONFIG_AUTO_ANC, CONFIG_SERIAL,
+            CONFIG_ADAPTIVE_SOUND, CONFIG_LOW_LATENCY, CONFIG_SCENE_RENDERING, CONFIG_PROMPT_SOUNDS,
+            CONFIG_PERSONALIZED_NOISE, CONFIG_FIT_RESULT, CONFIG_FIT_SUPPORT, CONFIG_ADAPTIVE_VOLUME,
+            CONFIG_SWIM_LENGTH, CONFIG_PERSONAL_SPATIAL_READY, CONFIG_PERSONAL_SPATIAL_ON,
+            CONFIG_AUDIBILITY_ADAPTATION, CONFIG_SMART_NOISE, CONFIG_COMMUTING_IMMERSION,
+            CONFIG_SPATIAL_AUDIO_MODE, CONFIG_PROMPT_VOLUME,
     };
 
     public static final int TOUCH_SLOT_DOUBLE = 1;
@@ -733,6 +738,69 @@ public final class XiaomiProtocol {
     public static byte[] noiseCycleValue(int side, int mask) {
         if ((side != 0 && side != 1) || mask < 1 || mask > 7) return null;
         return side == 0 ? new byte[]{(byte) mask, (byte) 0xFF} : new byte[]{(byte) 0xFF, (byte) mask};
+    }
+
+    /**
+     * Config 29 bitfield: bit 0 spatial audio, bits 1-2 preference (0 high quality,
+     * 1 low latency), bit 3 head tracking, bit 4 virtual surround. Writes preserve
+     * bits the caller does not own.
+     */
+    public static int parseSpatialAudioRaw(byte[] value) {
+        if (value == null || value.length < 1) return -1;
+        return value[0] & 0xFF;
+    }
+
+    public static boolean spatialAudioEnabled(int raw) {
+        return (raw & 0x01) != 0;
+    }
+
+    public static boolean spatialHeadTracking(int raw) {
+        return (raw & 0x08) != 0;
+    }
+
+    public static int spatialAudioPreference(int raw) {
+        return (raw >> 1) & 0x03;
+    }
+
+    public static boolean spatialVirtualSurround(int raw) {
+        return (raw & 0x10) != 0;
+    }
+
+    /** Updates only the owned bits; virtual surround bit 4 and higher bits are kept. */
+    public static byte[] encodeSpatialAudio(int raw, boolean spatialOn, boolean headTracking, int preference) {
+        if (raw < 0 || raw > 255) return null;
+        int pref = preference & 0x03;
+        int out = (raw & 0xF0) | (spatialOn ? 0x01 : 0) | (pref << 1) | (headTracking ? 0x08 : 0);
+        return new byte[]{(byte) out};
+    }
+
+    /** Configs 85/87: 0 or 1 (85 = a personal HRTF profile exists, 87 = it is in use). */
+    public static int parsePersonalSpatialFlag(byte[] value) {
+        if (value == null || value.length < 1) return -1;
+        return (value[0] & 0xFF) != 0 ? 1 : 0;
+    }
+
+    /** Config 84: 1 = 25 m, 2 = 50 m, 255 = custom length. */
+    public static int parseSwimLength(byte[] value) {
+        if (value == null || value.length < 1) return -1;
+        int v = value[0] & 0xFF;
+        if (v == 1 || v == 2 || v == 255) return v;
+        return -1;
+    }
+
+    public static byte[] swimLengthValue(int code) {
+        if (code == 1) return new byte[]{1};
+        if (code == 2) return new byte[]{2};
+        return null;
+    }
+
+    public static String swimLengthName(int code) {
+        switch (code) {
+            case 1: return "25 米";
+            case 2: return "50 米";
+            case 255: return "自定义";
+            default: return "未知";
+        }
     }
 
     public static boolean isXiaomiName(String name) {

@@ -101,6 +101,8 @@ public final class DevicePage extends Page {
     private Ui.Slider xmPromptVolSlider;
     private TextView xmFitStatus, xmFitLeft, xmFitRight, xmFitBtn;
     private final TextView[][] xmCycleChips = new TextView[2][3];
+    private AppleSwitch xmSpatialAudioSwitch, xmHeadTrackingSwitch, xmPersonalSpatialSwitch;
+    private Ui.Choices xmSpatialPrefChoice, xmSwimChoice;
 
     // Firmware update card (AirPods or Xiaomi, one per page build)
     private boolean fwIsXiaomi;
@@ -145,6 +147,9 @@ public final class DevicePage extends Page {
                 x.append('|').append(adv.fitRunning ? 'r' : '-');
                 x.append('|').append(adv.fitLeft).append(':').append(adv.fitRight);
                 x.append('|').append(adv.cycleLeft).append(':').append(adv.cycleRight);
+                x.append('|').append(adv.spatialAudioRaw >= 0 ? adv.spatialAudioRaw : '-');
+                x.append('|').append(adv.personalSpatialReady).append(':').append(adv.personalSpatialOn);
+                x.append('|').append(adv.swimLength);
             }
             return x.toString();
         }
@@ -256,6 +261,8 @@ public final class DevicePage extends Page {
         xmPromptVolSlider = null;
         xmFitStatus = xmFitLeft = xmFitRight = xmFitBtn = null;
         for (TextView[] row : xmCycleChips) Arrays.fill(row, null);
+        xmSpatialAudioSwitch = xmHeadTrackingSwitch = xmPersonalSpatialSwitch = null;
+        xmSpatialPrefChoice = xmSwimChoice = null;
         fwStatus = fwDetail = fwMsg = fwButton = null;
 
         addLargeTitle("设备");
@@ -854,6 +861,64 @@ public final class DevicePage extends Page {
                 im.addView(hint, hlp);
                 addCard("通勤沉浸", im);
             }
+            if (adv.spatialAudioRaw >= 0) {
+                LinearLayout sa = Ui.column(ctx);
+                View row1 = Ui.switchItem(ctx, "空间音频", "开启空间音频（配置项 29 bit0，保留其他位）",
+                        XiaomiProtocol.spatialAudioEnabled(adv.spatialAudioRaw),
+                        on -> { if (!binding) rt.xiaomiSetSpatialAudio(on); });
+                xmSpatialAudioSwitch = lastSwitch(row1);
+                sa.addView(row1);
+                sa.addView(Ui.divider(ctx));
+                View row2 = Ui.switchItem(ctx, "头部追踪", "动态头部追踪（配置项 29 bit3）",
+                        XiaomiProtocol.spatialHeadTracking(adv.spatialAudioRaw),
+                        on -> { if (!binding) rt.xiaomiSetHeadTracking(on); });
+                xmHeadTrackingSwitch = lastSwitch(row2);
+                sa.addView(row2);
+                sa.addView(Ui.divider(ctx));
+                xmSpatialPrefChoice = Ui.selectableChoices(ctx, "音质偏好", new String[]{"高音质", "低延迟"},
+                        Math.min(1, XiaomiProtocol.spatialAudioPreference(adv.spatialAudioRaw)),
+                        i -> rt.xiaomiSetSpatialPreference(i));
+                sa.addView(xmSpatialPrefChoice.view);
+                TextView hint = Ui.text(ctx, "配置项 29 位域：bit0 空间音频、bit1–2 音质偏好、bit3 头部追踪；写入保留 bit4 虚拟环绕等未管理位，读回校验。",
+                        12, ctx.getColor(R.color.text3), false);
+                hint.setLineSpacing(0f, 1.2f);
+                LinearLayout.LayoutParams hlp = Ui.matchWrap();
+                hlp.topMargin = Ui.dp(ctx, 6);
+                sa.addView(hint, hlp);
+                addCard("空间音频（配置项 29）", sa);
+            }
+            if (adv.personalSpatialReady >= 0) {
+                LinearLayout ps = Ui.column(ctx);
+                if (adv.personalSpatialReady == 1) {
+                    View row = Ui.switchItem(ctx, "使用个性化空间音频",
+                            "使用设备中已创建的 HRTF 配置（配置项 85/87）；测量与创建需小米官方音频算法，本应用不支持",
+                            adv.personalSpatialOn == 1, on -> { if (!binding) rt.xiaomiSetPersonalSpatial(on); });
+                    xmPersonalSpatialSwitch = lastSwitch(row);
+                    ps.addView(row);
+                } else {
+                    TextView note = Ui.text(ctx, "设备尚未创建个人 HRTF 配置（配置项 85 = 0）。测量与创建需小米官方音频算法，本应用不支持。",
+                            13, ctx.getColor(R.color.sub), false);
+                    note.setLineSpacing(0f, 1.2f);
+                    ps.addView(note);
+                }
+                addCard("个性化空间音频", ps);
+            }
+            if (adv.swimLength >= 1) {
+                LinearLayout sw = Ui.column(ctx);
+                xmSwimChoice = Ui.selectableChoices(ctx, "泳池长度", new String[]{"25 米", "50 米"},
+                        adv.swimLength == 2 ? 1 : (adv.swimLength == 1 ? 0 : -1),
+                        i -> rt.xiaomiSetSwimLength(i == 0 ? 1 : 2));
+                sw.addView(xmSwimChoice.view);
+                String note = adv.swimLength == 255
+                        ? "设备当前为自定义长度（配置项 84 = 255）；选择 25 米 / 50 米会覆盖为固定长度。"
+                        : "按泳池长度校准游泳数据（配置项 84，写入后读回校验）。";
+                TextView hint = Ui.text(ctx, note, 12, ctx.getColor(R.color.text3), false);
+                hint.setLineSpacing(0f, 1.2f);
+                LinearLayout.LayoutParams hlp = Ui.matchWrap();
+                hlp.topMargin = Ui.dp(ctx, 6);
+                sw.addView(hint, hlp);
+                addCard("泳池长度", sw);
+            }
             if (adv.cycleLeft >= 0 && adv.cycleRight >= 0) {
                 LinearLayout cc = Ui.column(ctx);
                 TextView hint = Ui.text(ctx, "长按耳机切换时依次循环的模式（配置项 10，左右耳分别设置，至少保留一种；写入后读回校验）。",
@@ -1157,6 +1222,13 @@ public final class DevicePage extends Page {
         if (xmSpatialChoice != null) xmSpatialChoice.setSelected(adv.spatialMode);
         if (xmImmersionChoice != null) xmImmersionChoice.setSelected(adv.immersion);
         if (xmCallAnswerChoice != null) xmCallAnswerChoice.setSelected(callAnswerIndex(adv.callAnswer));
+        if (adv.spatialAudioRaw >= 0) {
+            if (xmSpatialAudioSwitch != null) syncSwitch(xmSpatialAudioSwitch, XiaomiProtocol.spatialAudioEnabled(adv.spatialAudioRaw));
+            if (xmHeadTrackingSwitch != null) syncSwitch(xmHeadTrackingSwitch, XiaomiProtocol.spatialHeadTracking(adv.spatialAudioRaw));
+            if (xmSpatialPrefChoice != null) xmSpatialPrefChoice.setSelected(Math.min(1, XiaomiProtocol.spatialAudioPreference(adv.spatialAudioRaw)));
+        }
+        if (xmPersonalSpatialSwitch != null) syncSwitch(xmPersonalSpatialSwitch, adv.personalSpatialOn == 1);
+        if (xmSwimChoice != null) xmSwimChoice.setSelected(adv.swimLength == 2 ? 1 : (adv.swimLength == 1 ? 0 : -1));
         if (adv.cycleLeft >= 0 && adv.cycleRight >= 0) {
             int[] bits = {1, 2, 4};
             for (int side = 0; side < 2; side++) {

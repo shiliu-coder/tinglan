@@ -1416,6 +1416,27 @@ public final class CoreTests {
             eqHex(XiaomiProtocol.promptVolumeValue(100), "64", "prompt volume value");
             eq(XiaomiProtocol.promptVolumeValue(300), null, "prompt volume out of range");
 
+            eq(XiaomiProtocol.parseSpatialAudioRaw(new byte[]{0x1D}), 0x1D, "spatial raw");
+            eq(XiaomiProtocol.parseSpatialAudioRaw(new byte[0]), -1, "spatial empty");
+            ok(XiaomiProtocol.spatialAudioEnabled(0x01), "spatial bit0");
+            ok(XiaomiProtocol.spatialHeadTracking(0x08), "head tracking bit3");
+            eq(XiaomiProtocol.spatialAudioPreference(0x06), 3, "spatial preference bits1-2");
+            ok(XiaomiProtocol.spatialVirtualSurround(0x10), "virtual surround bit4");
+            eqHex(XiaomiProtocol.encodeSpatialAudio(0x10, true, true, 1), "1B", "spatial encode preserves bit4");
+            eqHex(XiaomiProtocol.encodeSpatialAudio(0x00, false, false, 0), "00", "spatial encode off");
+            eq(XiaomiProtocol.encodeSpatialAudio(-1, true, false, 0), null, "spatial invalid raw");
+            eq(XiaomiProtocol.parsePersonalSpatialFlag(new byte[]{5}), 1, "personal flag nonzero");
+            eq(XiaomiProtocol.parsePersonalSpatialFlag(new byte[]{0}), 0, "personal flag zero");
+            eq(XiaomiProtocol.parsePersonalSpatialFlag(new byte[0]), -1, "personal flag empty");
+            eq(XiaomiProtocol.parseSwimLength(new byte[]{1}), 1, "swim 25m");
+            eq(XiaomiProtocol.parseSwimLength(new byte[]{2}), 2, "swim 50m");
+            eq(XiaomiProtocol.parseSwimLength(new byte[]{(byte) 255}), 255, "swim custom");
+            eq(XiaomiProtocol.parseSwimLength(new byte[]{3}), -1, "swim invalid");
+            eqHex(XiaomiProtocol.swimLengthValue(1), "01", "swim value 25");
+            eqHex(XiaomiProtocol.swimLengthValue(2), "02", "swim value 50");
+            eq(XiaomiProtocol.swimLengthValue(255), null, "swim custom not writable");
+            eq(XiaomiProtocol.swimLengthName(2), "50 米", "swim name");
+
             int[] cyc = XiaomiProtocol.parseNoiseCycle(new byte[]{7, 5});
             eq(cyc[0], 7, "cycle left mask");
             eq(cyc[1], 5, "cycle right mask");
