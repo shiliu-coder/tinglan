@@ -123,6 +123,12 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
   另用篡改 SHA-256 的 v1.0.2 feed 验证被拒绝（`update.ready=false`）。
 - **真机限制**：当前环境无 AirPods Pro 3 / 小米 / OPPO / 华为 / vivo 真机连接，真实蓝牙/L2CAP/RCSP/GATT 通道、
   第三方耳机 BLE 服务可用性、真机安装更新仍需在实体设备上回归验证。
+- **发布**：GitHub Release [`v1.0.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v1.0.0) 已上传 `TingLan-v1.0.0.apk`
+  （326,892 bytes，SHA-256 `37d1d11cfbe9e3e318d6c8b00e1fa7c62eb52227e3429800683d2fe1e45844fa`），与 GitHub asset digest 一致。
+- **Flutter 多端工程**：独立仓库 [`shiliu-coder/tinglan-flutter`](https://github.com/shiliu-coder/tinglan-flutter)
+  （本地 `~/Desktop/tinglan_flutter`，Flutter 3.50.4 / Dart 3.14.4，包名 `com.tinglan.app`）：响应式 Apple×极客 UI、
+  纯 Dart 品牌/版本/固件/更新核心、GitHub 更新检查、脱敏诊断导出、六平台 CI（Android/iOS/Web/macOS/Windows/Linux）；
+  `flutter analyze` 无告警、7 项测试通过、Web release 构建并在 headless Chrome 实测渲染。详见该仓库 README。
 
 
 ## 0.9.14 小米充电盒提示音音量（配置项 115/116）
