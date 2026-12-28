@@ -285,7 +285,13 @@ public final class Session {
         }
 
         public Boolean toggle(int id) {
-            return Controls.parseToggle(controls.get(id));
+            byte[] raw = controls.get(id);
+            if (raw == null || raw.length == 0) return null;
+            if (id == Controls.PPE_TOGGLE_CONFIG) {
+                // AirPods Pro 3 encodes Hearing Protection as a plain bool (1=on, 0=off).
+                return (raw[0] & 0xFF) == 1;
+            }
+            return Controls.parseToggle(raw);
         }
 
         public Integer byteValue(int id) {

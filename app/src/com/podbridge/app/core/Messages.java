@@ -643,11 +643,18 @@ public final class Messages {
             }
             case MAGIC_KEYS: {
                 int count = r.u8();
-                List<MagicKey> keys = new ArrayList<>(count);
+                List<MagicKey> keys = new ArrayList<>(Math.min(count, 8));
                 for (int i = 0; i < count; i++) {
-                    int type = r.u16le();
-                    int len = r.u16le();
-                    keys.add(new MagicKey(type, r.take(len)));
+                    try {
+                        int type = r.u16le();
+                        int len = r.u16le();
+                        if (len < 0 || len > r.remaining()) break;
+                        keys.add(new MagicKey(type, r.take(len)));
+                    } catch (Bytes.DecodeException e) {
+                        // Some firmware (e.g. AirPods Pro 3) answers with fewer entries
+                        // than the declared count; keep the keys that did arrive.
+                        break;
+                    }
                 }
                 return new MagicKeysMsg(keys);
             }

@@ -66,23 +66,31 @@ public final class ConnectPage extends Page {
         }
         if (conn == PodRuntime.Connection.CONNECTING) {
             addSeparated(pc, Ui.item(ctx, "正在连接…", rt.address(), "取消", false, true, () -> rt.disconnect()));
-        } else if (conn == PodRuntime.Connection.DISCONNECTED && rt.error() != null && !rt.error().isEmpty()) {
-            errorView = Ui.text(ctx, rt.error(), 13, ctx.getColor(R.color.danger), false);
-            errorView.setLineSpacing(0f, 1.2f);
-            LinearLayout.LayoutParams elp = Ui.matchWrap();
-            elp.setMargins(0, Ui.dp(ctx, 2), 0, Ui.dp(ctx, 2));
-            pc.addView(errorView, elp);
         }
+        errorView = Ui.text(ctx, "", 13, ctx.getColor(R.color.danger), false);
+        errorView.setLineSpacing(0f, 1.2f);
+        String initialErr = (conn == PodRuntime.Connection.DISCONNECTED && rt.error() != null) ? rt.error() : "";
+        errorView.setText(initialErr);
+        errorView.setVisibility(initialErr.isEmpty() ? View.GONE : View.VISIBLE);
+        LinearLayout.LayoutParams elp = Ui.matchWrap();
+        elp.setMargins(0, Ui.dp(ctx, 2), 0, Ui.dp(ctx, 2));
+        pc.addView(errorView, elp);
 
         List<PodRuntime.DeviceEntry> all = bt ? rt.bondedDevices() : new ArrayList<>();
         List<PodRuntime.DeviceEntry> apple = new ArrayList<>();
         for (PodRuntime.DeviceEntry d : all) if (d.airpods) apple.add(d);
-        List<PodRuntime.DeviceEntry> shown = showAllDevices ? all : apple;
+        // If nothing is named AirPods/Beats (for example the buds were renamed),
+        // fall back to showing every bonded device so the accessory is not hidden.
+        boolean fallbackAll = !apple.isEmpty() ? showAllDevices : !all.isEmpty();
+        List<PodRuntime.DeviceEntry> shown = fallbackAll ? all : apple;
         if (!bt) {
             addSeparated(pc, Ui.text(ctx, "蓝牙未开启，请先打开系统蓝牙。", 13, ctx.getColor(R.color.sub), false));
         } else if (shown.isEmpty()) {
-            addSeparated(pc, Ui.text(ctx, "未发现 AirPods / Beats 设备。请先在系统“蓝牙”里配对耳机；如果耳机改过名，可以点下方“显示其他设备”。", 13, ctx.getColor(R.color.sub), false));
+            addSeparated(pc, Ui.text(ctx, "未发现已配对的 AirPods / Beats 设备。请先在系统“蓝牙”里配对并连接耳机。", 13, ctx.getColor(R.color.sub), false));
         } else {
+            if (apple.isEmpty()) {
+                addSeparated(pc, Ui.text(ctx, "没有名称含 AirPods / Beats 的已配对设备（可能被改过名），下面列出全部已配对设备供尝试。", 13, ctx.getColor(R.color.sub), false));
+            }
             for (PodRuntime.DeviceEntry d : shown) {
                 boolean connectingThis = conn == PodRuntime.Connection.CONNECTING && d.address.equals(rt.address());
                 boolean connectedThis = conn == PodRuntime.Connection.CONNECTED && d.address.equals(rt.address());
@@ -102,7 +110,7 @@ public final class ConnectPage extends Page {
                 addSeparated(pc, item);
             }
         }
-        if (bt) {
+        if (bt && !apple.isEmpty()) {
             final int allCount = all.size();
             final int appleCount = apple.size();
             String toggleLabel = showAllDevices ? "只看 AirPods" : "显示其他设备";
@@ -142,7 +150,7 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.2.4" : v;
+            return v == null ? "0.2.5" : v;
         } catch (Throwable e) {
             return "0.2.1";
         }
