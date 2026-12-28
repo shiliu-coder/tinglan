@@ -66,8 +66,8 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 
 ### 4. 固件更新功能：深度调研后的“只读升级助手”
 
-- 调研结论（Apple UARP/AACP、小米 RCSP 0xE1–E7 + AUTH_CHECK、OPPO OPO/Free4 OTA、华为 SPP service 0x09、
-  vivo GAIA/VIPC BES TOTA）表明：没有厂商授权、可恢复、可公开验证的 rootless 刷写路径；第三方刷写工具
+- 完整调研见 `FIRMWARE_RESEARCH.md`（Apple UARP/AACP、小米 RCSP 0xE1–E7 + AUTH_CHECK、OPPO OPO/Free4 OTA、华为 SPP service 0x09、
+  vivo GAIA/VIPC BES TOTA 可行性矩阵与技术/法律依据）：没有厂商授权、可恢复、可公开验证的 rootless 刷写路径；第三方刷写工具
   （如 MiBudsM8）明确提示跨区不可逆、错误固件可永久损坏设备，且固件受版权保护、社区 MD5 不等于厂商签名。
 - 因此 1.0.0 将固件功能打磨为 **只读 Firmware Update Assistant**：
   - 固件目录增强：`Firmware.XiaomiEntry` 解析 MiBudsM8 表格的版本 / 链接 / 区域 / MD5（链接做相对路径解析与
