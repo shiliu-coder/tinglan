@@ -49,6 +49,8 @@ public abstract class Page {
         void syncHeartRateToHealthConnect();
 
         void chooseBleHeartRateDevice();
+
+        void exportDiagnostics();
     }
 
     protected final Host host;
@@ -136,8 +138,19 @@ public abstract class Page {
 
     // ---- shared helpers ----------------------------------------------------
     protected void addLargeTitle(String title) {
+        String kicker = "设备".equals(title) ? "01 / DEVICE"
+                : "设置".equals(title) ? "02 / SETTINGS"
+                : "连接".equals(title) ? "03 / CONNECT" : "";
+        if (!kicker.isEmpty()) {
+            TextView eye = Ui.text(ctx, kicker, 10, Ui.accentColor(ctx), false);
+            eye.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
+            eye.setLetterSpacing(0.14f);
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            elp.setMargins(Ui.dp(ctx, 18), Ui.dp(ctx, 8), Ui.dp(ctx, 18), 0);
+            container.addView(eye, elp);
+        }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(Ui.dp(ctx, 16), Ui.dp(ctx, 2), Ui.dp(ctx, 16), Ui.dp(ctx, 2));
+        lp.setMargins(Ui.dp(ctx, 16), Ui.dp(ctx, 0), Ui.dp(ctx, 16), Ui.dp(ctx, 2));
         container.addView(Ui.largeTitle(ctx, title), lp);
     }
 

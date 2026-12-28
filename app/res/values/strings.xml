@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">PodBridge</string>
-    <string name="notification_channel">耳机连接</string>
-    <string name="tile_label">耳机降噪</string>
+    <string name="app_name">听澜</string>
+    <string name="notification_channel">听澜耳机连接</string>
+    <string name="tile_label">听澜降噪</string>
 </resources>

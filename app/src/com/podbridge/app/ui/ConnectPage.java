@@ -18,6 +18,7 @@ import android.widget.TextView;
 
 import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
+import com.podbridge.app.core.Brands;
 import com.podbridge.app.core.Session;
 
 import java.util.ArrayList;
@@ -35,6 +36,8 @@ public final class ConnectPage extends Page {
         final int rssi;
         final boolean airpods;
         final boolean xiaomi;
+        final boolean thirdParty;
+        final Brands.Brand brand;
 
         FoundDevice(BluetoothDevice device, String name, String address, int rssi, boolean airpods, boolean xiaomi) {
             this.device = device;
@@ -43,6 +46,8 @@ public final class ConnectPage extends Page {
             this.rssi = rssi;
             this.airpods = airpods;
             this.xiaomi = xiaomi;
+            this.brand = Brands.detect(name);
+            this.thirdParty = Brands.isThirdParty(brand);
         }
     }
 
@@ -109,7 +114,7 @@ public final class ConnectPage extends Page {
                 try {
                     handleBtBroadcast(intent);
                 } catch (Throwable t) {
-                    android.util.Log.w("PodBridge", "pairing receiver: " + t);
+                    android.util.Log.w("TingLan", "pairing receiver: " + t);
                 }
             }
         };
@@ -340,10 +345,11 @@ public final class ConnectPage extends Page {
                 .append(rt.isBluetoothEnabled() ? 'b' : '-').append('|').append(showAllDevices ? 'a' : '-');
         if (conn != PodRuntime.Connection.DISCONNECTED) k.append('|').append(rt.address() == null ? "" : rt.address());
         k.append('|');
-        k.append(rt.xiaomiMode() ? 'X' : 'A');
+        k.append(rt.thirdPartyMode() ? 'T' : rt.xiaomiMode() ? 'X' : 'A');
         for (PodRuntime.DeviceEntry d : rt.bondedDevices()) {
             k.append(d.name).append('\u0001').append(d.address).append(d.airpods ? "1" : "0")
-                    .append(d.xiaomi ? "2" : "0")
+                    .append(d.xiaomi ? "2" : "0").append(d.thirdParty ? "3" : "0")
+                    .append(d.brand == null ? "" : d.brand.name())
                     .append(d.systemConnected == null ? "?" : d.systemConnected ? "1" : "0").append('\u0002');
         }
         k.append('|').append(scanning ? 'S' : '-').append(pairing ? 'P' : '-').append(pairRevision)
@@ -386,25 +392,29 @@ public final class ConnectPage extends Page {
 
         List<PodRuntime.DeviceEntry> all = bt ? rt.bondedDevices() : new ArrayList<>();
         List<PodRuntime.DeviceEntry> primary = new ArrayList<>();
-        for (PodRuntime.DeviceEntry d : all) if (d.airpods || d.xiaomi) primary.add(d);
-        // If nothing is named AirPods/Beats/Redmi/Xiaomi/POCO (for example the buds were renamed),
-        // fall back to showing every bonded device so the accessory is not hidden.
+        for (PodRuntime.DeviceEntry d : all) if (d.airpods || d.xiaomi || d.thirdParty) primary.add(d);
+        // If nothing is named AirPods/Beats/Redmi/Xiaomi/POCO/OPPO/HUAWEI/vivo, fall back to
+        // showing every bonded device so the accessory is not hidden.
         boolean fallbackAll = !primary.isEmpty() ? showAllDevices : !all.isEmpty();
         List<PodRuntime.DeviceEntry> shown = fallbackAll ? all : primary;
         if (!bt) {
             addSeparated(pc, Ui.text(ctx, "蓝牙未开启，请先打开系统蓝牙。", 13, ctx.getColor(R.color.sub), false));
         } else if (shown.isEmpty()) {
-            addSeparated(pc, Ui.text(ctx, "未发现已配对的 AirPods / Beats / 小米耳机。可直接用下方“添加新耳机”在应用内扫描配对；也可在系统蓝牙里配对。", 13, ctx.getColor(R.color.sub), false));
+            addSeparated(pc, Ui.text(ctx, "未发现已配对的耳机（AirPods / Beats / 小米 / OPPO / 一加 / realme / 华为 / 荣耀 / vivo / iQOO）。可直接用下方“添加新耳机”在应用内扫描配对；也可在系统蓝牙里配对。", 13, ctx.getColor(R.color.sub), false));
         } else {
             if (primary.isEmpty()) {
-                addSeparated(pc, Ui.text(ctx, "没有名称含 AirPods / Beats / Redmi / Xiaomi / POCO 的已配对设备（可能被改过名），下面列出全部已配对设备供尝试。", 13, ctx.getColor(R.color.sub), false));
+                addSeparated(pc, Ui.text(ctx, "没有名称匹配的已配对设备（可能被改过名），下面列出全部已配对设备供尝试。", 13, ctx.getColor(R.color.sub), false));
             }
             for (PodRuntime.DeviceEntry d : shown) {
                 boolean connectingThis = conn == PodRuntime.Connection.CONNECTING && d.address.equals(rt.address());
                 boolean connectedThis = conn == PodRuntime.Connection.CONNECTED && d.address.equals(rt.address());
                 String sys = d.systemConnected == null ? ""
                         : d.systemConnected ? "系统蓝牙已连接 · " : "系统蓝牙未连接，请先连接 · ";
-                String kindHint = d.airpods ? "" : d.xiaomi ? " · 小米/Redmi（RCSP 控制）" : " · 非 AirPods/小米，可能连不上";
+                String kindHint;
+                if (d.airpods) kindHint = "";
+                else if (d.xiaomi) kindHint = " · 小米/Redmi（RCSP 控制）";
+                else if (d.thirdParty) kindHint = " · " + Brands.shortLabel(d.brand) + "（标准 BLE 电量/设备信息）";
+                else kindHint = " · 非已知品牌，可能连不上";
                 String sub = sys + d.address + kindHint;
                 String title = d.name;
                 String savedName = rt.profileName(d.address);
@@ -431,7 +441,7 @@ public final class ConnectPage extends Page {
                 refresh();
             }));
         }
-        TextView connHint = Ui.text(ctx, "提示：已配对的耳机请先在系统“蓝牙”里连接（开盖或佩戴）；未配对可直接用下方“添加新耳机”在应用内扫描配对。AirPods 走经典 L2CAP（Android 17 / HyperOS 4 已验证），Redmi / Xiaomi / POCO 走 RCSP 串口控制通道。需授予“附近的设备”权限。", 12, ctx.getColor(R.color.sub), false);
+        TextView connHint = Ui.text(ctx, "提示：已配对的耳机请先在系统“蓝牙”里连接（开盖或佩戴）；未配对可直接用下方“添加新耳机”在应用内扫描配对。AirPods 走经典 L2CAP（Android 17 / HyperOS 4 已验证），Redmi / Xiaomi / POCO 走 RCSP 串口控制通道，OPPO / 一加 / realme / 华为 / 荣耀 / vivo / iQOO 等走系统音频 + 标准 BLE（0x180F 电量 / 0x180A 设备信息）。需授予“附近的设备”权限。", 12, ctx.getColor(R.color.sub), false);
         connHint.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams chlp = Ui.matchWrap();
         chlp.topMargin = Ui.dp(ctx, 6);
@@ -445,6 +455,7 @@ public final class ConnectPage extends Page {
                 + "• AirPods 4 / 4 ANC / Pro 3 / AirPods 5：开盖，双击盒正面指示灯下方直到白灯闪烁（Pro 3 无盒背按钮）\n"
                 + "• AirPods Max：取下耳罩，长按噪声控制按钮约 5 秒直到白灯闪烁\n"
                 + "• Redmi / Xiaomi / POCO 耳机：放入充电盒开盖，按型号长按盒身配对键或双击触控区直到指示灯闪烁\n"
+                + "• OPPO / 一加 / realme、华为 / 荣耀、vivo / iQOO 耳机：放入充电盒开盖，长按盒身配对键直到指示灯闪烁（以说明书为准）\n"
                 + "• Beats：长按耳机/充电盒上的电源或配对按钮直到指示灯闪烁", 12, ctx.getColor(R.color.sub), false);
         guide.setLineSpacing(0f, 1.25f);
         pc2.addView(guide);
@@ -482,8 +493,8 @@ public final class ConnectPage extends Page {
         }
         List<FoundDevice> foundList = new ArrayList<>(found.values());
         Collections.sort(foundList, (a, b) -> {
-            int ra = a.airpods ? 2 : a.xiaomi ? 1 : 0;
-            int rb = b.airpods ? 2 : b.xiaomi ? 1 : 0;
+            int ra = a.airpods ? 3 : a.xiaomi ? 2 : a.thirdParty ? 1 : 0;
+            int rb = b.airpods ? 3 : b.xiaomi ? 2 : b.thirdParty ? 1 : 0;
             if (ra != rb) return rb - ra;
             return Integer.compare(b.rssi, a.rssi);
         });
@@ -503,7 +514,7 @@ public final class ConnectPage extends Page {
                     bondState = BluetoothDevice.BOND_NONE;
                 }
                 boolean isPairing = (pairing && fd.address.equalsIgnoreCase(pairingAddress)) || bondState == BluetoothDevice.BOND_BONDING;
-                String sub = fd.address + (fd.xiaomi ? " · 小米/Redmi" : "")
+                String sub = fd.address + (fd.xiaomi ? " · 小米/Redmi" : fd.thirdParty ? " · " + Brands.shortLabel(fd.brand) : "")
                         + (fd.rssi != Short.MIN_VALUE ? " · " + fd.rssi + " dBm" : "")
                         + (bondState == BluetoothDevice.BOND_BONDED ? " · 已配对" : "");
                 String label = isPairing ? "配对中…" : bondState == BluetoothDevice.BOND_BONDED ? "连接" : "配对";
@@ -526,7 +537,7 @@ public final class ConnectPage extends Page {
 
         LinearLayout ic = Ui.column(ctx);
         addSeparated(ic, Ui.kv(ctx, "应用版本", appVersion()));
-        addSeparated(ic, Ui.kv(ctx, "控制通道", "AirPods: L2CAP PSM 0x1001 · 小米/Redmi: RCSP RFCOMM"));
+        addSeparated(ic, Ui.kv(ctx, "控制通道", "AirPods: L2CAP PSM 0x1001 · 小米: RCSP RFCOMM · OPPO/华为/vivo: 系统音频+标准 BLE GATT"));
         addSeparated(ic, Ui.kv(ctx, "系统", "Android " + Build.VERSION.RELEASE + "（API " + Build.VERSION.SDK_INT + "）"));
         String note = Build.VERSION.SDK_INT >= 37
                 ? "✓ 当前为 Android 17+：AACP 使用经典蓝牙安全 L2CAP（PSM 0x1001）"
@@ -547,9 +558,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.9.14" : v;
+            return v == null ? "1.0.0" : v;
         } catch (Throwable e) {
-            return "0.9.14";
+            return "1.0.0";
         }
     }
 

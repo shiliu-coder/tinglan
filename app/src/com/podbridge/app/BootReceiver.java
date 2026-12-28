@@ -18,7 +18,7 @@ public final class BootReceiver extends BroadcastReceiver {
             try {
                 PodRuntime.get(context).autoConnectIfEnabled();
             } catch (Throwable t) {
-                android.util.Log.w("PodBridge", "boot receiver: " + t);
+                android.util.Log.w("TingLan", "boot receiver: " + t);
             }
         }
     }

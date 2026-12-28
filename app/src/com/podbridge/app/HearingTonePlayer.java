@@ -13,7 +13,7 @@ import android.util.Log;
  * from FitTone because both amplitude and frequency vary per presentation.
  */
 public final class HearingTonePlayer {
-    private static final String TAG = "PodBridge";
+    private static final String TAG = "TingLan";
     private static final int SAMPLE_RATE = 48000;
 
     private final Handler main = new Handler(Looper.getMainLooper());

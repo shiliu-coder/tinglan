@@ -11,7 +11,7 @@ import android.util.Log;
  * safety net even if the caller never calls stop().
  */
 final class FitTone {
-    private static final String TAG = "PodBridge";
+    private static final String TAG = "TingLan";
     private static final int SAMPLE_RATE = 48000;
     private static final double FREQ_HZ = 80.0;
     private static final long MAX_MS = 12000;

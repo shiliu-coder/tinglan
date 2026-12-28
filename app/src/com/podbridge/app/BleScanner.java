@@ -19,7 +19,7 @@ final class BleScanner {
         void onScanFailed(int errorCode);
     }
 
-    private static final String TAG = "PodBridge";
+    private static final String TAG = "TingLan";
     private static final int APPLE_COMPANY_ID = 0x004C;
 
     private ScanCallback callback;

@@ -48,7 +48,7 @@ public final class PodTileService extends TileService {
             PodRuntime rt = PodRuntime.peek();
             boolean connected = rt != null && rt.connection() == PodRuntime.Connection.CONNECTED;
             tile.setLabel("耳机降噪");
-            String subtitle = "打开 PodBridge";
+            String subtitle = "打开 TingLan";
             if (connected) {
                 if (rt.xiaomiMode()) {
                     PodRuntime.XiaomiState xs = rt.xiaomi();

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PodBridge · one-shot build: resources + Java -> DEX -> aapt -> zipalign -> apksigner.
+# 听澜 TingLan · one-shot build: resources + Java -> DEX -> aapt -> zipalign -> apksigner.
 # No Gradle / Kotlin / Android Studio. Uses the JDK 17, Android SDK (android-35 jar +
 # android-30 jar + build-tools 30.0.3) and r8.jar already present on the machine.
 # Override with env vars: JDK / ANDROID_SDK / ANDROID_JAR / AAPT_JAR / BUILD_TOOLS / R8_JAR / KEYDIR / OUT_DIR
@@ -53,10 +53,10 @@ VERSION="$(grep -oE 'android:versionName="[^"]+"' "$APP_DIR/AndroidManifest.xml"
 # DEBUG=1 builds a debuggable variant (enables the demo-data preview via
 # `adb shell am start -n com.podbridge.app/.MainActivity --ez demo true`).
 DEBUG_FLAG=""
-APK="PodBridge-v${VERSION}.apk"
+APK="TingLan-v${VERSION}.apk"
 if [ "${DEBUG:-0}" = "1" ]; then
   DEBUG_FLAG="--debug-mode"
-  APK="PodBridge-v${VERSION}-debug.apk"
+  APK="TingLan-v${VERSION}-debug.apk"
 fi
 
 rm -rf "$WORK"

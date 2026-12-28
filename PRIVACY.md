@@ -1,0 +1,72 @@
+# Privacy Policy / 隐私说明
+
+听澜 TingLan is designed to work locally. **No analytics, advertising, accounts,
+or telemetry uploads are built in.** The developer does not receive any data
+from your device.
+
+## Data stored on your device only
+
+- Paired headset names/addresses, AACP identity keys (IRK / ENC), and connection
+  preferences (SharedPreferences `podbridge`).
+- Battery history samples, Xiaomi/Redmi device settings snapshots, AirPods
+  profile data, heart-rate session samples (up to the last hour persisted),
+  and optional CSV exports you explicitly create.
+- Crash stack traces (`crash.txt` in app internal storage and app external files
+  dir) for diagnosing startup/runtime errors.
+- In-memory developer diagnostic ring buffer (last 240 events) and packet log
+  (last ~300 hex frames). Not persisted; cleared when the process ends.
+
+## Network access
+
+The app only connects to the internet for user-facing features:
+
+1. **App updates (GitHub Releases)** — `https://api.github.com/repos/shiliu-coder/tinglan/releases/latest`
+   and the release APK asset URL on `github.com` / `*.githubusercontent.com`.
+   GitHub may see your IP address and user agent (`TingLan/1.0.0`). No account
+   token is embedded in the app. You can disable auto-check and auto-download in
+   Settings.
+2. **Firmware catalog refresh** — only when you tap “检查固件更新”:
+   `https://support.apple.com/en-us/106340` (Apple) and
+   `https://raw.githubusercontent.com/BurgerZ/MiBudsM8/master/firmwares/README.md`
+   (MiBudsM8). No device identifiers are sent.
+3. **Opening official links** — only when you choose to open a firmware or
+   privacy link in your browser.
+
+All other Bluetooth work (AACP/L2CAP, RCSP RFCOMM/GATT, BLE battery/device info,
+heart rate) happens directly between your phone and your paired earbuds. No
+vendor cloud login is used and no audio is recorded or transmitted.
+
+## Permissions and why they are needed
+
+| Permission | Purpose |
+|---|---|
+| `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN`, `ACCESS_FINE_LOCATION` | Connect to paired earbuds, discover/pair new ones, BLE proximity popup / find signal / heart-rate sensor scan (Android requires location for BLE scan). |
+| `INTERNET`, `ACCESS_NETWORK_STATE` | Optional firmware catalog, GitHub release check/download. |
+| `REQUEST_INSTALL_PACKAGES` | Hand a downloaded and signature-verified update APK to the system package installer. Android always shows its own confirmation dialog. |
+| `POST_NOTIFICATIONS`, `POST_PROMOTED_NOTIFICATIONS`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | Ongoing connection notification, low-battery alerts, Live Updates where supported. |
+| `RECEIVE_BOOT_COMPLETED` | Optional auto-connect after reboot. |
+| `SYSTEM_ALERT_WINDOW` | Optional floating “island” capsule overlay; never drawn unless enabled. |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Keeps background connection alive on aggressive ROMs; optional. |
+| `READ_PHONE_STATE`, `ANSWER_PHONE_CALLS` | Optional head-gesture call answering/declining. |
+| `health.WRITE_HEART_RATE` | Optional export of heart-rate samples to Health Connect on Android 14+, only after you initiate sync and grant permission. |
+| `MODIFY_AUDIO_SETTINGS` | Hearing screening test tone playback and media routing helpers. |
+
+## Diagnostics you choose to share
+
+Developer mode can generate a diagnostic report and open the system share sheet
+or copy it to the clipboard. The report masks Bluetooth addresses (middle
+octets) and serial numbers (middle characters), and never includes IRK/ENC
+keys, signing keys, or tokens. It does include app/device model, Android/ROM
+version, runtime state, recent events, crash trace, and recent protocol frames.
+Nothing is sent by the app; you decide whether to share the text.
+
+## Data deletion
+
+Uninstalling the app removes its preferences, databases, and app-specific files.
+System Bluetooth bonds and Health Connect records are managed by Android/Health
+Connect and are not deleted by uninstalling this app.
+
+## Contact
+
+Please report privacy or security issues through GitHub’s private vulnerability
+reporting on the repository rather than a public issue (see `SECURITY.md`).

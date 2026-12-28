@@ -97,6 +97,10 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     private View navLine;
     private TextView compactTitle;
     private TextView statusPill;
+    private TextView brandBadge;
+    private TextView protocolPill;
+    private TextView telemetryBar;
+    private LinearLayout[] navBoxes;
     private ImageView[] navIcons;
     private TextView[] navItems;
 
@@ -124,7 +128,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         boolean demoRequested = intent != null && intent.getBooleanExtra("demo", false);
         boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         if (debuggable && intent != null && intent.getBooleanExtra("forceCrash", false)) {
-            throw new IllegalStateException("PodBridge debug startup crash test");
+            throw new IllegalStateException("TingLan debug startup crash test");
         }
         if (demoRequested && debuggable) rt.enableDemoState();
         if (debuggable && intent != null && "hr".equals(intent.getStringExtra("preview"))) {
@@ -139,6 +143,10 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         if (debuggable && intent != null && "blehr".equals(intent.getStringExtra("preview"))) {
             rt.enablePowerbeatsDemoState();
             rt.setHeartRateEnabled(true);
+            tab = 0;
+        }
+        if (debuggable && intent != null && "thirdparty".equals(intent.getStringExtra("preview"))) {
+            rt.enableThirdPartyDemoState();
             tab = 0;
         }
         if (debuggable && intent != null && intent.hasExtra("debugFrame")) injectDebugFrame(intent);
@@ -157,9 +165,16 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             finish();
             return;
         }
+        if (debuggable && intent != null && intent.getStringExtra("updateFeed") != null) {
+            AppUpdater.setDebugFeedUrl(intent.getStringExtra("updateFeed"));
+        }
         setContentView(buildRoot());
         applySystemBars();
         rt.addListener(this);
+        AppUpdater.get(this).onAppStart();
+        if (debuggable && intent != null && intent.getStringExtra("updateFeed") != null) {
+            AppUpdater.get(this).checkNow(true);
+        }
         rt.autoConnectIfEnabled();
         rt.onPermissionsChanged();
         refreshChrome();
@@ -192,6 +207,15 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 rt.setHeartRateEnabled(true);
                 showTab(0, true);
             }
+            if (debuggable && "thirdparty".equals(intent.getStringExtra("preview"))) {
+                rt.enableThirdPartyDemoState();
+                showTab(0, true);
+            }
+            if (debuggable && intent.getStringExtra("updateFeed") != null) {
+                AppUpdater.setDebugFeedUrl(intent.getStringExtra("updateFeed"));
+                AppUpdater.get(this).onAppStart();
+                AppUpdater.get(this).checkNow(true);
+            }
             if (debuggable && intent.hasExtra("debugFrame")) injectDebugFrame(intent);
             if (intent.hasExtra("tab")) {
                 showTab(intent.getIntExtra("tab", 0), true);
@@ -208,6 +232,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             rt.addListener(this);
             rt.setAppForeground(true);
             rt.onPermissionsChanged();
+            AppUpdater.get(this).onAppStart();
             refreshChrome();
             refreshCurrent();
         } catch (Throwable t) {
@@ -364,7 +389,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             sv.setBackgroundColor(0xFFFFFFFF);
             LinearLayout col = Ui.column(this);
             col.setPadding(Ui.dp(this, 18), Ui.dp(this, 20), Ui.dp(this, 18), Ui.dp(this, 28));
-            TextView title = Ui.text(this, "PodBridge 启动出错", 20, 0xFF1C1C1E, true);
+            TextView title = Ui.text(this, "TingLan 启动出错", 20, 0xFF1C1C1E, true);
             col.addView(title);
             TextView info = Ui.text(this, header, 12, 0xFF6B6F76, false);
             LinearLayout.LayoutParams ilp = Ui.matchWrap();
@@ -375,7 +400,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             copy.setOnClickListener(v -> {
                 try {
                     android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("PodBridge crash", header + trace));
+                    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("TingLan crash", header + trace));
                     toast("已复制");
                 } catch (Throwable ignored) {
                 }
@@ -447,15 +472,31 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         top.setOrientation(LinearLayout.VERTICAL);
         top.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
         FrameLayout topInner = new FrameLayout(this);
+        brandBadge = Ui.text(this, "◆ " + getString(R.string.app_name), 13.5f, Ui.accentColor(this), true);
+        brandBadge.setLetterSpacing(0.06f);
+        brandBadge.setPadding(Ui.dp(this, 10), Ui.dp(this, 5), Ui.dp(this, 10), Ui.dp(this, 5));
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL);
+        topInner.addView(brandBadge, blp);
         compactTitle = Ui.text(this, "", 17, getColor(R.color.text), true);
         compactTitle.setAlpha(0f);
         FrameLayout.LayoutParams ctLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         topInner.addView(compactTitle, ctLp);
+        LinearLayout rightGroup = Ui.row(this);
+        rightGroup.setGravity(Gravity.CENTER_VERTICAL);
+        protocolPill = Ui.text(this, "—", 10, getColor(R.color.sub), false);
+        protocolPill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        protocolPill.setLetterSpacing(0.05f);
+        Ui.stylePill(protocolPill, getColor(R.color.sub), getColor(R.color.line));
+        protocolPill.setPadding(Ui.dp(this, 8), Ui.dp(this, 3), Ui.dp(this, 8), Ui.dp(this, 3));
+        rightGroup.addView(protocolPill);
         statusPill = Ui.text(this, "未连接", 12, getColor(R.color.sub), true);
         Ui.stylePill(statusPill, getColor(R.color.sub), getColor(R.color.line));
-        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL);
-        topInner.addView(statusPill, pillLp);
-        top.addView(topInner, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 44)));
+        LinearLayout.LayoutParams pillLp = Ui.wrap();
+        pillLp.setMarginStart(Ui.dp(this, 6));
+        rightGroup.addView(statusPill, pillLp);
+        FrameLayout.LayoutParams rgLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL);
+        topInner.addView(rightGroup, rgLp);
+        top.addView(topInner, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 46)));
         column.addView(top);
         topBar = top;
 
@@ -464,6 +505,17 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         line.setAlpha(0f);
         column.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 0.5f))));
         navLine = line;
+
+        // Geek telemetry strip: visible only in developer mode.
+        telemetryBar = Ui.text(this, "", 10.5f, getColor(R.color.sub), false);
+        telemetryBar.setTypeface(Typeface.MONOSPACE);
+        telemetryBar.setSingleLine(true);
+        telemetryBar.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        telemetryBar.setPadding(Ui.dp(this, 12), Ui.dp(this, 5), Ui.dp(this, 12), Ui.dp(this, 5));
+        telemetryBar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.setMargins(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), Ui.dp(this, 2));
+        column.addView(telemetryBar, tlp);
 
         pageHost = new FrameLayout(this);
         pages = new Page[]{new DevicePage(this), new SettingsPage(this), new ConnectPage(this)};
@@ -487,6 +539,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         nav.setPadding(Ui.dp(this, 6), Ui.dp(this, 5), Ui.dp(this, 6), Ui.dp(this, 5));
         navItems = new TextView[3];
         navIcons = new ImageView[3];
+        navBoxes = new LinearLayout[3];
         for (int i = 0; i < 3; i++) {
             final int index = i;
             boolean selected = i == tab;
@@ -509,6 +562,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             nav.addView(item, ilp);
             navIcons[i] = icon;
             navItems[i] = label;
+            navBoxes[i] = item;
         }
         navBar = nav;
         FrameLayout.LayoutParams navLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -584,13 +638,95 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         }
         compactTitle.setText(TAB_LABELS[tab]);
         compactTitle.setTextColor(getColor(R.color.text));
+        int accent = Ui.accentColor(this);
+        int accentSoft = Ui.accentSoftColor(this);
+        if (brandBadge != null) {
+            brandBadge.setTextColor(accent);
+            GradientDrawable bb = new GradientDrawable();
+            bb.setColor(accentSoft);
+            bb.setCornerRadius(Ui.dp(this, 12));
+            bb.setStroke(Math.max(1, Ui.dp(this, 0.5f)), getColor(R.color.glassStroke));
+            brandBadge.setBackground(bb);
+        }
+        String proto = rt.thirdPartyMode() ? "BLE·GATT" : rt.xiaomiMode() ? "RCSP"
+                : rt.isDemo() ? "DEMO" : rt.connection() == PodRuntime.Connection.DISCONNECTED && !rt.hasSavedDevice() ? "—" : "AACP";
+        if (protocolPill != null) {
+            protocolPill.setText(proto);
+            Ui.stylePill(protocolPill, c == PodRuntime.Connection.CONNECTED ? accent : getColor(R.color.sub),
+                    c == PodRuntime.Connection.CONNECTED ? accentSoft : getColor(R.color.line));
+            protocolPill.setPadding(Ui.dp(this, 8), Ui.dp(this, 3), Ui.dp(this, 8), Ui.dp(this, 3));
+        }
+        if (telemetryBar != null) {
+            boolean dev = rt.developerMode();
+            telemetryBar.setVisibility(dev ? View.VISIBLE : View.GONE);
+            if (dev) {
+                telemetryBar.setText(buildTelemetry());
+                telemetryBar.setTextColor(getColor(R.color.sub));
+                GradientDrawable tbg = new GradientDrawable();
+                tbg.setColor((getColor(R.color.card) & 0x00FFFFFF) | 0xCC000000);
+                tbg.setCornerRadius(Ui.dp(this, 10));
+                tbg.setStroke(Math.max(1, Ui.dp(this, 0.5f)), getColor(R.color.glassStroke));
+                telemetryBar.setBackground(tbg);
+            }
+        }
         for (int i = 0; i < navItems.length; i++) {
             boolean sel = i == tab;
-            int color = sel ? Ui.accentColor(this) : getColor(R.color.sub);
+            int color = sel ? accent : getColor(R.color.sub);
             navItems[i].setTextColor(color);
             navItems[i].setTypeface(Ui.font(sel ? 600 : 400));
             navIcons[i].setColorFilter(color);
+            if (navBoxes != null && navBoxes[i] != null) {
+                navBoxes[i].setBackground(Ui.rippleCapsule(this, sel ? accentSoft : 0x00000000, getColor(R.color.ripple)));
+            }
         }
+    }
+
+    /** Monospace telemetry string shown under the top bar in developer mode. */
+    private String buildTelemetry() {
+        StringBuilder sb = new StringBuilder();
+        PodRuntime.Connection c = rt.connection();
+        sb.append(c == PodRuntime.Connection.CONNECTED ? "LINK:UP"
+                : c == PodRuntime.Connection.CONNECTING ? "LINK:SYNC" : "LINK:DOWN");
+        sb.append(" · ");
+        if (rt.thirdPartyMode()) {
+            PodRuntime.ThirdPartyState ts = rt.thirdParty();
+            sb.append("GATT/").append(ts.brandKey.toUpperCase(Locale.ROOT));
+            if (ts.battery >= 0) sb.append(" · BAT:").append(ts.battery).append('%');
+            if (!ts.firmware.isEmpty()) sb.append(" · FW:").append(ts.firmware);
+            if (!ts.gattConnected) sb.append(" · BLE:OFF");
+        } else if (rt.xiaomiMode()) {
+            PodRuntime.XiaomiState xs = rt.xiaomi();
+            sb.append("RCSP");
+            if (xs.hasBattery()) {
+                sb.append(" · L:").append(levelPct(xs.left)).append(" R:").append(levelPct(xs.right))
+                        .append(" C:").append(levelPct(xs.caseLevel));
+            }
+            if (xs.noiseMode >= 0) sb.append(" · ANC:").append(xs.noiseMode);
+            if (xs.version != null && !xs.version.isEmpty()) sb.append(" · FW:").append(xs.version);
+        } else {
+            sb.append(rt.isDemo() ? "DEMO/AACP" : "AACP/L2CAP");
+            Session.State st = rt.state();
+            if (st.hasBattery()) {
+                if (st.batterySingle != null) {
+                    sb.append(" · BAT:").append(levelPct(st.batterySingle.level));
+                } else {
+                    sb.append(" · L:").append(st.batteryLeft == null ? "--" : st.batteryLeft.level + "%")
+                            .append(" R:").append(st.batteryRight == null ? "--" : st.batteryRight.level + "%")
+                            .append(" C:").append(st.batteryCase == null ? "--" : st.batteryCase.level + "%");
+                }
+            }
+            if (st.firmwareVersion() != null && !st.firmwareVersion().isEmpty()) sb.append(" · FW:").append(st.firmwareVersion());
+        }
+        if (rt.heartRateEnabled()) {
+            PodRuntime.HrState hr = rt.heartRate();
+            if (hr != null) sb.append(" · HR:").append(hr.bpm > 0 ? hr.bpm + "bpm" : String.valueOf(hr.status));
+        }
+        sb.append(" · DEV:ON");
+        return sb.toString();
+    }
+
+    private static String levelPct(int level) {
+        return level >= 0 ? level + "%" : "--";
     }
 
     private void fitSystemBarsColors() {
@@ -797,6 +933,84 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         tryStart(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)));
     }
 
+    private boolean tryStartComponent(String pkg, String cls) {
+        try {
+            Intent i = new Intent();
+            i.setClassName(pkg, cls);
+            return tryStart(i);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean tryVendorAutoStart(int pid) {
+        if (PodRuntime.isHyperOs()) {
+            if (tryStart(permissionEditor(pid))) return true;
+            Intent auto = new Intent("miui.intent.action.OP_AUTO_START");
+            auto.setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity");
+            if (tryStart(auto)) return true;
+        }
+        if (PodRuntime.isColorOs()) {
+            String[][] comps = {
+                    {"com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"},
+                    {"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
+                    {"com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"},
+                    {"com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"},
+                    {"com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity"},
+            };
+            for (String[] c : comps) if (tryStartComponent(c[0], c[1])) return true;
+        }
+        if (PodRuntime.isHarmonyOs()) {
+            String[][] comps = {
+                    {"com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
+                    {"com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"},
+                    {"com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
+                    {"com.hihonor.systemmanager", "com.hihonor.systemmanager.appcontrol.activity.StartupAppControlActivity"},
+            };
+            for (String[] c : comps) if (tryStartComponent(c[0], c[1])) return true;
+        }
+        if (PodRuntime.isOriginOs()) {
+            String[][] comps = {
+                    {"com.iqoo.secure", "com.iqoo.secure.safeguard.PurviewTabActivity"},
+                    {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"},
+                    {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"},
+            };
+            for (String[] c : comps) if (tryStartComponent(c[0], c[1])) return true;
+        }
+        if (tryStart(permissionEditor(pid))) return true;
+        openDetails();
+        return true;
+    }
+
+    private boolean tryVendorBackground() {
+        if (PodRuntime.isColorOs()) {
+            String[][] comps = {
+                    {"com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity"},
+                    {"com.coloros.oppoguardelf", "com.coloros.powermanager.fuelgaue.PowerUsageModelActivity"},
+                    {"com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"},
+            };
+            for (String[] c : comps) if (tryStartComponent(c[0], c[1])) return true;
+        }
+        if (PodRuntime.isHarmonyOs()) {
+            String[][] comps = {
+                    {"com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"},
+                    {"com.huawei.systemmanager", "com.huawei.systemmanager.power.ui.HwPowerManagerActivity"},
+                    {"com.hihonor.systemmanager", "com.hihonor.systemmanager.appcontrol.activity.StartupAppControlActivity"},
+            };
+            for (String[] c : comps) if (tryStartComponent(c[0], c[1])) return true;
+        }
+        if (PodRuntime.isOriginOs()) {
+            String[][] comps = {
+                    {"com.iqoo.secure", "com.iqoo.secure.safeguard.PurviewTabActivity"},
+                    {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"},
+            };
+            for (String[] c : comps) if (tryStartComponent(c[0], c[1])) return true;
+        }
+        if (tryStart(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))) return true;
+        openDetails();
+        return true;
+    }
+
     private Intent permissionEditor(int pid) {
         Intent intent = new Intent("miui.intent.action.APP_PERM_EDITOR");
         intent.setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity");
@@ -806,13 +1020,43 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     }
 
     @Override
+    public void exportDiagnostics() {
+        try {
+            Diag.collect(this, rt, report -> {
+                try {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("TingLan diagnostics", report));
+                    }
+                    toast("诊断日志已复制到剪贴板");
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("text/plain");
+                    send.putExtra(Intent.EXTRA_SUBJECT, "听澜 TingLan 诊断日志");
+                    send.putExtra(Intent.EXTRA_TEXT, report);
+                    startActivity(Intent.createChooser(send, "分享诊断日志"));
+                } catch (Throwable t) {
+                    PodApp.report(this, "exportDiagnostics", t);
+                    toast("诊断日志已生成，但无法打开分享面板（已尝试复制到剪贴板）");
+                }
+            });
+        } catch (Throwable t) {
+            PodApp.report(this, "exportDiagnostics.collect", t);
+            toast("诊断日志生成失败");
+        }
+    }
+
+    @Override
     public void openPage(String what, int pid) {
         String w = what == null ? "" : what;
         if ("autostart".equals(w)) {
-            if (tryStart(permissionEditor(pid))) return;
-            Intent auto = new Intent("miui.intent.action.OP_AUTO_START");
-            auto.setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity");
-            if (tryStart(auto)) return;
+            tryVendorAutoStart(pid);
+            return;
+        }
+        if ("background".equals(w)) {
+            tryVendorBackground();
+            return;
+        }
+        if ("permissions".equals(w)) {
             openDetails();
             return;
         }
@@ -886,7 +1130,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 return;
             }
             pendingHrCsv = csv;
-            String name = "PodBridge-heart-rate-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".csv";
+            String name = "TingLan-heart-rate-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".csv";
             Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("text/csv");
@@ -1125,7 +1369,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                         .setNeutralButton("复制", (d, w) -> {
                             try {
                                 android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("PodBridge log", logText));
+                                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("TingLan log", logText));
                                 toast("已复制");
                             } catch (Throwable ignored) {
                             }

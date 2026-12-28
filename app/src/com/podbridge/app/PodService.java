@@ -55,7 +55,7 @@ public final class PodService extends Service {
             app.startForegroundService(new Intent(app, PodService.class).setAction(ACTION_START));
         } catch (Throwable e) {
             starting = false;
-            Log.w("PodBridge", "ensureRunning: " + e);
+            Log.w("TingLan", "ensureRunning: " + e);
         }
     }
 
@@ -69,7 +69,7 @@ public final class PodService extends Service {
             stopPending = true;
             pollStop(app);
         } catch (Throwable e) {
-            Log.w("PodBridge", "stop: " + e);
+            Log.w("TingLan", "stop: " + e);
         }
     }
 
@@ -115,7 +115,7 @@ public final class PodService extends Service {
         try {
             return handleStart(intent, flags, startId);
         } catch (Throwable t) {
-            Log.w("PodBridge", "service start failed", t);
+            Log.w("TingLan", "service start failed", t);
             return START_NOT_STICKY;
         }
     }
@@ -190,7 +190,7 @@ public final class PodService extends Service {
             foregroundActive = true;
             starting = false;
         } catch (Throwable e) {
-            Log.w("PodBridge", "startForeground refused: " + e);
+            Log.w("TingLan", "startForeground refused: " + e);
             foregroundActive = false;
             starting = false;
             running = false;

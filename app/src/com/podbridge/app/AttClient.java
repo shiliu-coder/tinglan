@@ -24,7 +24,7 @@ final class AttClient {
         void onNotification(int handle, byte[] value);
     }
 
-    private static final String TAG = "PodBridge";
+    private static final String TAG = "TingLan";
     private static final int OPEN_TIMEOUT_MS = 10000;
     private static final int REQUEST_TIMEOUT_MS = 2500;
     private static final UUID ZERO_UUID = new UUID(0L, 0L);

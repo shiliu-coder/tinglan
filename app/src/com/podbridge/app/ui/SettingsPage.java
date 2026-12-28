@@ -1,13 +1,20 @@
 package com.podbridge.app.ui;
 
 import android.Manifest;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.pm.PackageManager;
+import android.graphics.Typeface;
 import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.podbridge.app.AppUpdater;
 import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
 import com.podbridge.app.core.AppleAtt;
@@ -63,9 +70,23 @@ public final class SettingsPage extends Page {
     private AppleAtt.HearingAidSettings attHearDraft;
     private TextView attStatus, attErrorView, attRetryBtn;
     private String lastAttValSig = "";
+    // GitHub in-app update card
+    private AppleSwitch swAutoCheckUpdate, swAutoDownloadUpdate, swWifiOnlyUpdate;
+    private TextView updStatus, updDetail, updMsg, updCheckBtn, updActionBtn;
+    private AppleSwitch swDevMode;
+    private final AppUpdater updater;
+    private final AppUpdater.Listener updateListener = this::refresh;
 
     public SettingsPage(Host host) {
         super(host);
+        updater = AppUpdater.get(ctx);
+        updater.addListener(updateListener);
+    }
+
+    @Override
+    public void onDestroy() {
+        updater.removeListener(updateListener);
+        super.onDestroy();
     }
 
     // ---- structure key -----------------------------------------------------
@@ -73,8 +94,9 @@ public final class SettingsPage extends Page {
     protected String key(Session.State st, PodRuntime.Connection conn) {
         StringBuilder k = new StringBuilder();
         k.append(conn.ordinal());
-        if (conn != PodRuntime.Connection.CONNECTED || rt.xiaomiMode()) {
-            return k.append('|').append(rt.xiaomiMode() ? 'x' : '-').toString();
+        k.append('|').append(rt.developerMode() ? 'D' : '-');
+        if (conn != PodRuntime.Connection.CONNECTED || rt.xiaomiMode() || rt.thirdPartyMode()) {
+            return k.append('|').append(rt.xiaomiMode() ? 'x' : rt.thirdPartyMode() ? 't' : '-').toString();
         }
         k.append('|');
         for (Object[] t : CONN_TOGGLES) {
@@ -122,14 +144,32 @@ public final class SettingsPage extends Page {
         attHearDraft = null;
         attStatus = attErrorView = attRetryBtn = null;
         lastAttValSig = "";
+        swAutoCheckUpdate = swAutoDownloadUpdate = swWifiOnlyUpdate = null;
+        updStatus = updDetail = updMsg = updCheckBtn = updActionBtn = null;
+        swDevMode = null;
 
         addLargeTitle("设置");
 
-        // HyperOS permission center
+        // Vendor permission center (HyperOS / ColorOS / HarmonyOS / OriginOS)
         LinearLayout pc = Ui.column(ctx);
-        addPermissionRow(pc, "自启动", "允许开机后自动重连", "autostart", 1624);
-        addPermissionRow(pc, "后台弹出界面", "开盖弹窗需要（HyperOS 默认拒绝）", "hyperos", 1625);
-        addPermissionRow(pc, "蓝牙自主重新配对", "Android 17 / HyperOS 4 新增", "hyperos", 2297);
+        boolean hyperOs = PodRuntime.isHyperOs();
+        boolean colorOs = PodRuntime.isColorOs();
+        boolean harmonyOs = PodRuntime.isHarmonyOs();
+        boolean originOs = PodRuntime.isOriginOs();
+        if (hyperOs) {
+            addPermissionRow(pc, "自启动", "允许开机后自动重连", "autostart", 1624);
+            addPermissionRow(pc, "后台弹出界面", "开盖弹窗需要（HyperOS 默认拒绝）", "hyperos", 1625);
+            addPermissionRow(pc, "蓝牙自主重新配对", "Android 17 / HyperOS 4 新增", "hyperos", 2297);
+        } else if (colorOs) {
+            addPermissionRow(pc, "允许自启动", "ColorOS / 一加 / realme 后台保活", "autostart", 1624);
+            addPermissionRow(pc, "电池与后台运行", "关闭省电限制，允许后台运行", "background", 0);
+        } else if (harmonyOs) {
+            addPermissionRow(pc, "应用启动管理", "HarmonyOS / 荣耀：允许自启动、关联启动与后台活动", "autostart", 1624);
+            addPermissionRow(pc, "电池与后台活动", "避免后台被系统清理", "background", 0);
+        } else if (originOs) {
+            addPermissionRow(pc, "自启动与后台高耗电", "OriginOS / iQOO：允许后台运行", "autostart", 1624);
+            addPermissionRow(pc, "权限管理", "悬浮窗、通知等应用权限", "permissions", 0);
+        }
         permOverlay = addPermissionRow(pc, "显示在其他应用上层", "灵动岛悬浮胶囊（开盖弹窗另需后台弹出界面权限）", "overlay", 0);
         permNotification = addPermissionRow(pc, "通知使用权", "耳机柄媒体控制 / 入耳自动播放暂停（推荐开启）", "notification", 0);
         permNotify = addPermissionRow(pc, "通知权限", "常驻状态通知与低电量提醒", "appnotify", 0);
@@ -137,14 +177,18 @@ public final class SettingsPage extends Page {
         permPhone = Ui.itemRow(ctx, "电话状态与通话权限", "头部手势：来电时点头接听 / 摇头挂断", "授权", false, null);
         Ui.clickable(permPhone.button, host::requestCorePermissions);
         addSeparated(pc, permPhone.view);
-        TextView hint = Ui.text(ctx, PodRuntime.isHyperOs()
-                ? "检测到小米 / HyperOS 系统：以上权限未开启时，弹窗和后台保活会被系统拦截。"
-                : "非 HyperOS 设备：以上入口在部分机型上会回退到应用详情页。", 12, ctx.getColor(R.color.sub), false);
+        String hintText;
+        if (hyperOs) hintText = "检测到小米 / HyperOS 系统：以上权限未开启时，弹窗和后台保活会被系统拦截。";
+        else if (colorOs) hintText = "检测到 OPPO / 一加 / realme（ColorOS）系统：自启动与后台运行入口在不同机型上可能回退到应用详情页，请按系统提示手动允许。";
+        else if (harmonyOs) hintText = "检测到华为 / 荣耀（HarmonyOS）系统：请在应用启动管理中允许自启动与后台活动，并在电池设置中允许后台运行。";
+        else if (originOs) hintText = "检测到 vivo / iQOO（OriginOS）系统：请在自启动/后台高耗电与权限管理中允许本应用后台运行和悬浮窗。";
+        else hintText = "非 HyperOS / ColorOS / HarmonyOS / OriginOS 设备：以上入口在部分机型上会回退到应用详情页。";
+        TextView hint = Ui.text(ctx, hintText, 12, ctx.getColor(R.color.sub), false);
         hint.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams hlp = Ui.matchWrap();
         hlp.topMargin = Ui.dp(ctx, 8);
         pc.addView(hint, hlp);
-        addCard("HyperOS 4 权限引导", pc);
+        addCard(PodRuntime.phoneOsLabel() + " 权限引导", pc);
 
         // appearance
         LinearLayout ac = Ui.column(ctx);
@@ -208,13 +252,92 @@ public final class SettingsPage extends Page {
         addSeparated(ab, Ui.item(ctx, "桌面小组件", "电量 / 设备卡 / 状态条，添加到桌面", "添加", false, true, host::requestPinWidget));
         addCard("本应用行为", ab);
 
-        if (conn == PodRuntime.Connection.CONNECTED && !rt.xiaomiMode()) {
+        if (conn == PodRuntime.Connection.CONNECTED && !rt.xiaomiMode() && !rt.thirdPartyMode()) {
             buildConnectedSections(st);
         }
 
+        // GitHub release update card
+        LinearLayout up = Ui.column(ctx);
+        updStatus = Ui.text(ctx, "", 15, ctx.getColor(R.color.text), true);
+        up.addView(updStatus);
+        updDetail = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
+        updDetail.setLineSpacing(0f, 1.25f);
+        LinearLayout.LayoutParams udlp = Ui.matchWrap();
+        udlp.topMargin = Ui.dp(ctx, 4);
+        up.addView(updDetail, udlp);
+        LinearLayout upRow = Ui.row(ctx);
+        upRow.setPadding(0, Ui.dp(ctx, 8), 0, 0);
+        updCheckBtn = Ui.button(ctx, "检查更新", false);
+        Ui.clickable(updCheckBtn, () -> updater.checkNow(true));
+        upRow.addView(updCheckBtn);
+        updActionBtn = Ui.button(ctx, "下载更新", true);
+        Ui.clickable(updActionBtn, () -> {
+            AppUpdater.State us = updater.state();
+            if (us.readyToInstall) {
+                if (!us.canInstallPackages) updater.openInstallPermissionSettings();
+                else updater.installReady();
+            } else if (us.downloading || us.checking) {
+                // no-op while busy
+            } else if (us.hasUpdate) {
+                updater.downloadNow();
+            } else {
+                updater.checkNow(true);
+            }
+        });
+        LinearLayout.LayoutParams ualp = Ui.wrap();
+        ualp.setMarginStart(Ui.dp(ctx, 8));
+        upRow.addView(updActionBtn, ualp);
+        up.addView(upRow);
+        updMsg = Ui.text(ctx, "", 12, ctx.getColor(R.color.text3), false);
+        updMsg.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams umlp = Ui.matchWrap();
+        umlp.topMargin = Ui.dp(ctx, 6);
+        up.addView(updMsg, umlp);
+        up.addView(Ui.divider(ctx));
+        View ur1 = Ui.switchItem(ctx, "自动检查更新", "启动应用时从 GitHub Releases 检查新版本（30 分钟内不重复请求）", updater.autoCheck(), on -> {
+            if (!binding) updater.setAutoCheck(on);
+        });
+        swAutoCheckUpdate = lastSwitch(ur1);
+        up.addView(ur1);
+        up.addView(Ui.divider(ctx));
+        View ur2 = Ui.switchItem(ctx, "自动下载更新包", "发现新版本后自动从 GitHub 拉取 APK 并校验 SHA-256 与签名", updater.autoDownload(), on -> {
+            if (!binding) updater.setAutoDownload(on);
+        });
+        swAutoDownloadUpdate = lastSwitch(ur2);
+        up.addView(ur2);
+        up.addView(Ui.divider(ctx));
+        View ur3 = Ui.switchItem(ctx, "仅 Wi-Fi 下载", "避免使用移动数据下载安装包", updater.wifiOnly(), on -> {
+            if (!binding) updater.setWifiOnly(on);
+        });
+        swWifiOnlyUpdate = lastSwitch(ur3);
+        up.addView(ur3);
+        addCard("软件更新（GitHub Releases）", up);
+
+        // developer mode
+        LinearLayout dev = Ui.column(ctx);
+        View dr = Ui.switchItem(ctx, "开发者模式", "显示极客遥测条与诊断入口；一键导出运行状态、最近事件、崩溃记录和协议帧，便于排查问题（不上传数据）", rt.developerMode(), on -> {
+            if (!binding) rt.setDeveloperMode(on);
+        });
+        swDevMode = lastSwitch(dr);
+        dev.addView(dr);
+        dev.addView(Ui.divider(ctx));
+        addSeparated(dev, Ui.item(ctx, "导出诊断日志", "自动隐藏序列号与蓝牙地址中间位，不含 IRK/ENC 密钥", "导出", false, true, host::exportDiagnostics));
+        if (rt.developerMode()) {
+            addSeparated(dev, Ui.item(ctx, "最近诊断事件", "连接、协议、固件与更新关键事件（内存 240 条）", "查看", false, true, this::showDiagEventsDialog));
+            addSeparated(dev, Ui.item(ctx, "数据包日志", "AirPods 收发的十六进制帧", "查看", false, true, host::showLogDialog));
+        }
+        TextView devHint = Ui.text(ctx, rt.developerMode()
+                ? "开发者模式已开启：设备页顶部会显示实时遥测条（链路/模式/电量/固件/更新时间）。遇到问题请点击“导出”，把复制的文本或分享内容发给开发者。"
+                : "遇到闪退、连不上或功能异常时，开启开发者模式并导出诊断日志发给开发者即可定位问题。", 12, ctx.getColor(R.color.sub), false);
+        devHint.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams dhlp = Ui.matchWrap();
+        dhlp.topMargin = Ui.dp(ctx, 6);
+        dev.addView(devHint, dhlp);
+        addCard("开发者", dev);
+
         LinearLayout about = Ui.column(ctx);
-        about.addView(Ui.kv(ctx, "PodBridge", appVersion()));
-        TextView desc = Ui.text(ctx, "Java 原生协议核心 + 原生界面；免 root 直连 AirPods 与小米/Redmi 耳机。耳机数据只保存在本机；仅在主动点击“检查固件更新”时联网读取 Apple 支持页与公开固件表，不上传任何数据。", 12, ctx.getColor(R.color.sub), false);
+        about.addView(Ui.kv(ctx, "听澜 TingLan", appVersion()));
+        TextView desc = Ui.text(ctx, "Java 原生协议核心 + 原生界面；免 root 直连 AirPods、小米/Redmi 耳机，并以系统音频 + 标准 BLE 管理 OPPO / 华为 / vivo 等第三方耳机。耳机数据只保存在本机；仅在你主动检查固件或更新时联网访问 Apple 支持页、公开固件表与 GitHub Releases，不上传任何数据。", 12, ctx.getColor(R.color.sub), false);
         desc.setLineSpacing(0f, 1.2f);
         about.addView(desc);
         addCard("关于", about);
@@ -865,9 +988,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.9.14" : v;
+            return v == null ? "1.0.0" : v;
         } catch (Throwable e) {
-            return "0.9.14";
+            return "1.0.0";
         }
     }
 
@@ -906,6 +1029,7 @@ public final class SettingsPage extends Page {
         if (accentChoice != null) accentChoice.setSelected(Math.max(0, Math.min(5, rt.accent())));
         if (bgChoice != null) bgChoice.setSelected(Math.max(0, Math.min(4, rt.backgroundStyle())));
         if (lowBatterySlider != null) lowBatterySlider.bind(rt.lowBatteryThreshold());
+        bindUpdateCard();
 
         if (conn != PodRuntime.Connection.CONNECTED) return;
 
@@ -962,6 +1086,122 @@ public final class SettingsPage extends Page {
         for (Map.Entry<Integer, AppleSwitch> e : unknownSwitches.entrySet()) {
             byte[] raw = st.control(e.getKey());
             if (raw != null && raw.length > 0) syncSwitch(e.getValue(), (raw[0] & 0xFF) == 1);
+        }
+    }
+
+    private void bindUpdateCard() {
+        if (updStatus == null) return;
+        AppUpdater.State us = updater.state();
+        String title;
+        int color;
+        if (us.checking) {
+            title = "正在检查更新…";
+            color = R.color.sub;
+        } else if (us.downloading) {
+            title = "正在下载更新包…";
+            color = R.color.accent;
+        } else if (us.readyToInstall) {
+            title = "更新已下载并通过校验";
+            color = R.color.green;
+        } else if (us.hasUpdate) {
+            title = "发现新版本 v" + us.latestVersion;
+            color = R.color.warn;
+        } else if (!us.error.isEmpty() && us.latestVersion.isEmpty()) {
+            title = "检查更新失败";
+            color = R.color.danger;
+        } else if (us.lastCheckAt > 0) {
+            title = "已是最新版本";
+            color = R.color.green;
+        } else {
+            title = "尚未检查更新";
+            color = R.color.sub;
+        }
+        syncText(updStatus, title);
+        updStatus.setTextColor(ctx.getColor(color));
+        StringBuilder sb = new StringBuilder();
+        sb.append("当前版本：v").append(us.currentVersion);
+        if (!us.latestVersion.isEmpty()) sb.append("\n最新版本：v").append(us.latestVersion);
+        if (us.downloading && us.progress >= 0) sb.append("\n下载进度：").append(us.progress).append("%");
+        else if (us.downloading) sb.append("\n下载进度：正在连接…");
+        if (us.readyToInstall) sb.append("\n安装包：").append(us.assetName).append("（SHA-256 与签名校验通过）");
+        if (!us.releaseNotes.isEmpty()) {
+            String notes = us.releaseNotes.trim();
+            if (notes.length() > 500) notes = notes.substring(0, 500) + "…";
+            sb.append("\n更新说明：").append(notes.replace("\r", ""));
+        }
+        if (us.lastCheckAt > 0) {
+            try {
+                sb.append("\n上次检查：").append(new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+                        .format(new java.util.Date(us.lastCheckAt)));
+            } catch (Throwable ignored) {
+            }
+        }
+        syncText(updDetail, sb.toString());
+        String msg = us.error == null ? "" : us.error;
+        if (us.downloading) {
+            msg = updater.wifiOnly() ? "仅 Wi-Fi 下载已开启；下载完成后会自动校验并提示安装。" : "下载完成后会自动校验并提示安装。";
+        } else if (us.readyToInstall && !us.canInstallPackages) {
+            msg = "需要允许“安装未知应用”才能拉起系统安装器；系统会要求手动点击“安装”。";
+        }
+        syncText(updMsg, msg);
+        boolean busy = us.checking || us.downloading;
+        Ui.styleButton(ctx, updCheckBtn, us.checking ? "检查中…" : "检查更新", false);
+        updCheckBtn.setEnabled(!busy);
+        updCheckBtn.setAlpha(busy ? 0.55f : 1f);
+        String actionLabel;
+        boolean actionPrimary = false;
+        boolean actionEnabled = true;
+        if (us.downloading) {
+            actionLabel = us.progress >= 0 ? "下载中 " + us.progress + "%" : "下载中…";
+            actionEnabled = false;
+        } else if (us.readyToInstall) {
+            actionLabel = us.canInstallPackages ? "安装更新" : "授予安装权限";
+            actionPrimary = true;
+        } else if (us.hasUpdate) {
+            actionLabel = "下载更新";
+            actionPrimary = true;
+            actionEnabled = !us.checking;
+        } else {
+            actionLabel = us.checking ? "检查中…" : "重新检查";
+            actionEnabled = !us.checking;
+        }
+        Ui.styleButton(ctx, updActionBtn, actionLabel, actionPrimary);
+        updActionBtn.setEnabled(actionEnabled);
+        updActionBtn.setAlpha(actionEnabled ? 1f : 0.55f);
+        syncSwitch(swAutoCheckUpdate, updater.autoCheck());
+        syncSwitch(swAutoDownloadUpdate, updater.autoDownload());
+        syncSwitch(swWifiOnlyUpdate, updater.wifiOnly());
+        syncSwitch(swDevMode, rt.developerMode());
+    }
+
+    private void showDiagEventsDialog() {
+        StringBuilder sb = new StringBuilder(rt.diagReport()).append("\n--- 最近事件 ---\n");
+        for (String e : rt.diagEvents()) sb.append(e).append('\n');
+        final String text = sb.toString();
+        TextView tv = Ui.text(ctx, text, 11, ctx.getColor(R.color.sub), false);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        ScrollView sv = new ScrollView(ctx);
+        int pad = Ui.dp(ctx, 18);
+        sv.setPadding(pad, pad / 2, pad, 0);
+        sv.addView(tv);
+        AlertDialog dialog = new AlertDialog.Builder(ctx)
+                .setTitle("开发者诊断")
+                .setView(sv)
+                .setPositiveButton("关闭", null)
+                .setNeutralButton("复制", (d, w) -> {
+                    try {
+                        ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("TingLan diag", text));
+                        host.toast("已复制诊断信息");
+                    } catch (Throwable ignored) {
+                    }
+                })
+                .create();
+        dialog.show();
+        try {
+            if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawableResource(R.drawable.shape_dialog);
+        } catch (Throwable ignored) {
         }
     }
 

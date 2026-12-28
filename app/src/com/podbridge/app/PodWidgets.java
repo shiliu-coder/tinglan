@@ -17,10 +17,15 @@ import com.podbridge.app.core.Session;
 
 import org.json.JSONObject;
 
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+
 /** Home-screen widgets: 2x2 battery, 4x2 device card, 4x1 status strip (standard AppWidget). */
 public final class PodWidgets {
     public static final String ACTION_CYCLE = "com.podbridge.app.action.WIDGET_CYCLE";
     public static final String ACTION_REFRESH = "com.podbridge.app.action.WIDGET_REFRESH";
+    static final String EXTRA_TOKEN = "com.podbridge.app.extra.WIDGET_TOKEN";
+    private static final Object TOKEN_LOCK = new Object();
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile Context pendingCtx;
@@ -30,6 +35,33 @@ public final class PodWidgets {
     };
 
     private PodWidgets() {
+    }
+
+    /**
+     * Per-install random token embedded in widget PendingIntents. Because widget
+     * providers must be exported for AppWidgetManager, this prevents other apps
+     * from forging WIDGET_CYCLE / WIDGET_REFRESH broadcasts.
+     */
+    static String widgetToken(Context ctx) {
+        synchronized (TOKEN_LOCK) {
+            SharedPreferences sp = ctx.getSharedPreferences(PodRuntime.PREFS, Context.MODE_PRIVATE);
+            String t = sp.getString("widget.token", null);
+            if (t != null && t.length() >= 32) return t;
+            byte[] rnd = new byte[16];
+            new SecureRandom().nextBytes(rnd);
+            StringBuilder sb = new StringBuilder(32);
+            for (byte b : rnd) sb.append(String.format(java.util.Locale.ROOT, "%02x", b & 0xFF));
+            t = sb.toString();
+            sp.edit().putString("widget.token", t).apply();
+            return t;
+        }
+    }
+
+    static boolean validWidgetToken(Context ctx, String token) {
+        if (token == null || token.isEmpty()) return false;
+        String expected = widgetToken(ctx);
+        return MessageDigest.isEqual(expected.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                token.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     static final class Snap {
@@ -183,6 +215,7 @@ public final class PodWidgets {
         if (rv.getLayoutId() != R.layout.widget_battery) {
             rv.setViewVisibility(R.id.w_cycle, (!snap.connected && !snap.connecting) ? View.GONE : View.VISIBLE);
             Intent cycle = new Intent(ctx, provider).setAction(ACTION_CYCLE);
+            cycle.putExtra(EXTRA_TOKEN, widgetToken(ctx));
             rv.setOnClickPendingIntent(R.id.w_cycle, PendingIntent.getBroadcast(ctx, 10 + kind, cycle,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         }

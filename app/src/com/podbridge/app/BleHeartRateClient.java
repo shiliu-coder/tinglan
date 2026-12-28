@@ -46,7 +46,7 @@ final class BleHeartRateClient {
         void onClosed(String reason);
     }
 
-    private static final String TAG = "PodBridge";
+    private static final String TAG = "TingLan";
     private static final UUID HR_SERVICE = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb");
     private static final UUID HR_MEASUREMENT = UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb");
     private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
