@@ -88,6 +88,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     private static final int REQ_HC_PERMS = 44;
     private String pendingHrCsv;
     private boolean pendingHcSync;
+    private boolean pendingBleHrPicker;
     private FrameLayout rootView;
     private FrameLayout pageHost;
     private Page[] pages;
@@ -279,7 +280,12 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_PERMISSIONS) {
+            boolean resumePicker = pendingBleHrPicker;
+            pendingBleHrPicker = false;
             refreshCurrent();
+            if (resumePicker && rt != null && hasBleScanPermissions()) {
+                chooseBleHeartRateDevice();
+            }
         } else if (requestCode == REQ_HC_PERMS) {
             boolean granted = grantResults != null && grantResults.length > 0
                     && grantResults[0] == PackageManager.PERMISSION_GRANTED;
@@ -914,11 +920,16 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         }
     }
 
+    private boolean hasBleScanPermissions() {
+        return checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
     @Override
     public void chooseBleHeartRateDevice() {
         try {
-            if (Build.VERSION.SDK_INT >= 31 && (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED
-                    || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)) {
+            if (!hasBleScanPermissions()) {
+                pendingBleHrPicker = true;
                 toast("请先授予蓝牙扫描与位置权限");
                 requestCorePermissions();
                 return;
