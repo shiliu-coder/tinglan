@@ -8,6 +8,12 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.9.11 BLE 心率设备扫描授权后自动续扫
+
+- **自动续扫**：从心率卡片点「选择」打开 BLE 心率设备列表时，若缺少蓝牙扫描/位置权限，原先授权完成后需要用户再点一次「选择」；现在记录 `pendingBleHrPicker`，在权限回调中确认扫描与位置权限已授予后自动继续启动 BLE 心率设备扫描，用户只需完成一次授权操作。
+- 测试：Java 62 项 + Rust 86+1 通过；模拟器撤销扫描/位置权限后点击「选择」走完授权流程，自动进入「扫描 BLE 心率设备」并在 6 秒后显示选择结果对话框，无崩溃。真机回归仍待硬件连接。
+- 版本 0.9.11（versionCode 29）。
+
 ## 0.9.10 通用 BLE 心率设备选择（标准 0x180D）
 
 - **设备选择器**：`BleHeartRateClient.scanCandidates` 做 6 秒低延迟扫描，收集广播标准 Heart Rate Service `0x180D` 或名称含 Beats/Powerbeats 的外设（按 Beats 优先、RSSI 降序排序）；心率卡片新增「BLE 心率设备」行（默认自动发现 Powerbeats HR，「选择」打开扫描结果列表，可切换为任意标准 BLE 心率设备或恢复自动），选择保存在 prefs `hr.ble.addr` / `hr.ble.name`；缺蓝牙扫描/位置权限时跳转权限请求。
@@ -471,15 +477,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.9.10.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.9.11.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.9.10.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.10-debug.apk）
+                  # 产物：dist/PodBridge-v0.9.11.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.11-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -610,6 +616,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.9.11** — BLE 心率设备选择器在权限授予后自动续扫（pendingBleHrPicker），无需再次点击；Java 62 项 + Rust 86+1；模拟器验证授权→扫描→结果对话框，真机回归待硬件。
 - **0.9.10** — 通用 BLE 心率设备选择：6 秒候选扫描（0x180D 或 Beats 名称）、选择/更换/清除并持久化、指定地址连接、通用心率监测脱离 AACP 会话运行与启动自启恢复；Java 62 项 + Rust 86+1；模拟器验证扫描对话框与无会话超时/重试/错误提示，真机回归待硬件。
 - **0.9.9** — Health Connect 调用前增加 SDK>=34 外层隔离，避免旧系统加载 API 34 类；心率上次记录在缺少保存时间时不显示 1970 日期；Java 62 项 + Rust 86+1；模拟器复验，真机回归待硬件。
 - **0.9.8** — 修复听力自测对话框在两次测试音间隔内可重复点击导致同一档提交两次的竞态（提交即锁定按钮/重播），移除死代码；Java 62 项 + Rust 86+1；模拟器双击验证只推进一档，真机回归待硬件。
