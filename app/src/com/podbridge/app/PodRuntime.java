@@ -130,6 +130,45 @@ public final class PodRuntime {
         }
     }
 
+    /** 0.9.0 extended Xiaomi config snapshot (all -1 when the device did not report the item). */
+    public static final class XiaomiAdvanced {
+        public final int adaptiveSound, promptSounds, personalizedNoise, smartNoise, audibilityAdapt;
+        public final int sceneMode, spatialMode, immersion, callAnswer;
+        public final int promptVolume, promptVolumeMin, promptVolumeMax;
+        public final int fitSupport, fitLeft, fitRight;
+        public final boolean fitRunning;
+        public final int cycleLeft, cycleRight;
+
+        XiaomiAdvanced(int adaptiveSound, int promptSounds, int personalizedNoise, int smartNoise,
+                       int audibilityAdapt, int sceneMode, int spatialMode, int immersion, int callAnswer,
+                       int promptVolume, int promptVolumeMin, int promptVolumeMax,
+                       int fitSupport, int fitLeft, int fitRight, boolean fitRunning,
+                       int cycleLeft, int cycleRight) {
+            this.adaptiveSound = adaptiveSound;
+            this.promptSounds = promptSounds;
+            this.personalizedNoise = personalizedNoise;
+            this.smartNoise = smartNoise;
+            this.audibilityAdapt = audibilityAdapt;
+            this.sceneMode = sceneMode;
+            this.spatialMode = spatialMode;
+            this.immersion = immersion;
+            this.callAnswer = callAnswer;
+            this.promptVolume = promptVolume;
+            this.promptVolumeMin = promptVolumeMin;
+            this.promptVolumeMax = promptVolumeMax;
+            this.fitSupport = fitSupport;
+            this.fitLeft = fitLeft;
+            this.fitRight = fitRight;
+            this.fitRunning = fitRunning;
+            this.cycleLeft = cycleLeft;
+            this.cycleRight = cycleRight;
+        }
+    }
+
+    private static XiaomiAdvanced emptyAdvanced() {
+        return new XiaomiAdvanced(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, false, -1, -1);
+    }
+
     /** Immutable snapshot of a connected (or last used) Xiaomi / Redmi / POCO earbud. */
     public static final class XiaomiState {
         public final String name;
@@ -146,6 +185,7 @@ public final class PodRuntime {
         public final int autoAnswer, dualConnection, lowLatency, adaptiveVolume, adaptiveNoise, virtualSurround; // -1 unknown
         public final byte[] touchRaw; // config id 2 triples, null if unsupported
         public final boolean ringing;
+        public final XiaomiAdvanced adv;
         public final long updatedAt;
 
         XiaomiState(String name, String version, String serial, String error, int vendor, int product,
@@ -153,7 +193,7 @@ public final class PodRuntime {
                     boolean caseCharging, int noiseMode, int noiseLevel, int eqPreset, int inEarRaw,
                     int autoAnswer, int dualConnection, int lowLatency, int adaptiveVolume,
                     int adaptiveNoise, int virtualSurround, byte[] touchRaw,
-                    boolean ringing, long updatedAt) {
+                    boolean ringing, XiaomiAdvanced adv, long updatedAt) {
             this.name = name;
             this.version = version;
             this.serial = serial;
@@ -178,6 +218,7 @@ public final class PodRuntime {
             this.virtualSurround = virtualSurround;
             this.touchRaw = touchRaw;
             this.ringing = ringing;
+            this.adv = adv == null ? emptyAdvanced() : adv;
             this.updatedAt = updatedAt;
         }
 
@@ -363,6 +404,15 @@ public final class PodRuntime {
     private int xAdaptiveNoise = -1, xVirtualSurround = -1;
     private byte[] xTouchRaw;
     private boolean xRinging;
+    private int xAdaptiveSound = -1, xPromptSounds = -1, xPersonalizedNoise = -1, xSmartNoise = -1, xAudibilityAdapt = -1;
+    private int xSceneMode = -1, xSpatialMode = -1, xImmersion = -1, xCallAnswer = -1;
+    private int xPromptVolume = -1, xPromptVolumeMin = -1, xPromptVolumeMax = -1;
+    private int xFitSupport = -1, xFitLeft = -1, xFitRight = -1;
+    private int xCycleLeft = -1, xCycleRight = -1;
+    private volatile boolean xFitRunning;
+    private final FitTone fitTone = new FitTone();
+    private Runnable fitTimeout;
+    private Runnable fitDemoResult;
     private long xUpdatedAt;
     private ScheduledFuture<?> xiaomiPoll;
     private volatile boolean xiaomiBatteryAlerted;
@@ -1469,7 +1519,11 @@ public final class PodRuntime {
     public void xiaomiSetConfigBool(final int configId, final boolean on) {
         if (configId != XiaomiProtocol.CONFIG_AUTO_ANSWER && configId != XiaomiProtocol.CONFIG_DUAL_CONNECTION
                 && configId != XiaomiProtocol.CONFIG_VIRTUAL_SURROUND && configId != XiaomiProtocol.CONFIG_AUTO_ANC
-                && configId != XiaomiProtocol.CONFIG_LOW_LATENCY && configId != XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME) {
+                && configId != XiaomiProtocol.CONFIG_LOW_LATENCY && configId != XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME
+                && configId != XiaomiProtocol.CONFIG_ADAPTIVE_SOUND && configId != XiaomiProtocol.CONFIG_PROMPT_SOUNDS
+                && configId != XiaomiProtocol.CONFIG_PERSONALIZED_NOISE
+                && configId != XiaomiProtocol.CONFIG_AUDIBILITY_ADAPTATION
+                && configId != XiaomiProtocol.CONFIG_SMART_NOISE) {
             return;
         }
         if (demoMode) {
@@ -1494,7 +1548,9 @@ public final class PodRuntime {
                     try {
                         Map<Integer, byte[]> cfg = xiaomiClient.getConfig(configId);
                         if (cfg.containsKey(configId)) {
-                            actual = parseBoolConfig(cfg.get(configId));
+                            actual = isNonZeroSwitchConfig(configId)
+                                    ? parseSwitchConfig(cfg.get(configId))
+                                    : parseBoolConfig(cfg.get(configId));
                             readBack = true;
                         }
                     } catch (Throwable ignored) {
@@ -1521,6 +1577,11 @@ public final class PodRuntime {
         });
     }
 
+    private static boolean isNonZeroSwitchConfig(int configId) {
+        return configId == XiaomiProtocol.CONFIG_SMART_NOISE
+                || configId == XiaomiProtocol.CONFIG_AUDIBILITY_ADAPTATION;
+    }
+
     private static String xiaomiAdvancedName(int configId) {
         switch (configId) {
             case XiaomiProtocol.CONFIG_AUTO_ANSWER: return "自动接听";
@@ -1529,6 +1590,11 @@ public final class PodRuntime {
             case XiaomiProtocol.CONFIG_AUTO_ANC: return "自动降噪";
             case XiaomiProtocol.CONFIG_LOW_LATENCY: return "低延迟模式";
             case XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME: return "自适应音量";
+            case XiaomiProtocol.CONFIG_ADAPTIVE_SOUND: return "自适应音效";
+            case XiaomiProtocol.CONFIG_PROMPT_SOUNDS: return "提示音";
+            case XiaomiProtocol.CONFIG_PERSONALIZED_NOISE: return "个性化降噪";
+            case XiaomiProtocol.CONFIG_AUDIBILITY_ADAPTATION: return "可听度自适应";
+            case XiaomiProtocol.CONFIG_SMART_NOISE: return "智能降噪";
             default: return "配置项 " + configId;
         }
     }
@@ -1541,6 +1607,11 @@ public final class PodRuntime {
             case XiaomiProtocol.CONFIG_AUTO_ANC: xAdaptiveNoise = value; break;
             case XiaomiProtocol.CONFIG_LOW_LATENCY: xLowLatency = value; break;
             case XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME: xAdaptiveVolume = value; break;
+            case XiaomiProtocol.CONFIG_ADAPTIVE_SOUND: xAdaptiveSound = value; break;
+            case XiaomiProtocol.CONFIG_PROMPT_SOUNDS: xPromptSounds = value; break;
+            case XiaomiProtocol.CONFIG_PERSONALIZED_NOISE: xPersonalizedNoise = value; break;
+            case XiaomiProtocol.CONFIG_AUDIBILITY_ADAPTATION: xAudibilityAdapt = value; break;
+            case XiaomiProtocol.CONFIG_SMART_NOISE: xSmartNoise = value; break;
             default: break;
         }
     }
@@ -1628,19 +1699,391 @@ public final class PodRuntime {
         xTouchRaw = arr;
     }
 
+    // ---- Xiaomi extended controls (0.9.0) ----------------------------------
+
+    public void xiaomiSetSceneMode(int mode) {
+        final byte[] value = XiaomiProtocol.sceneRenderingValue(mode);
+        if (value == null) return;
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                if (xSceneMode >= 0) xSceneMode = mode;
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiWriteConfigChecked(XiaomiProtocol.CONFIG_SCENE_RENDERING, value, mode, "设置场景渲染",
+                v -> XiaomiProtocol.parseSceneRendering(v), v -> xSceneMode = v);
+    }
+
+    public void xiaomiSetSpatialMode(int mode) {
+        final byte[] value = XiaomiProtocol.spatialAudioModeValue(mode);
+        if (value == null) return;
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                if (xSpatialMode >= 0) xSpatialMode = mode;
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiWriteConfigChecked(XiaomiProtocol.CONFIG_SPATIAL_AUDIO_MODE, value, mode, "设置空间音频模式",
+                v -> XiaomiProtocol.parseSpatialAudioMode(v), v -> xSpatialMode = v);
+    }
+
+    public void xiaomiSetImmersion(int mode) {
+        final byte[] value = XiaomiProtocol.commutingImmersionValue(mode);
+        if (value == null) return;
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                if (xImmersion >= 0) xImmersion = mode;
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        if (connection != Connection.CONNECTED) return;
+        int inEar;
+        synchronized (xiaomiLock) {
+            inEar = xInEar;
+        }
+        if (inEar < 0 || !bothEarsWorn(inEar)) {
+            setXiaomiError("请先佩戴双耳，再切换通勤沉浸模式");
+            xiaomiPublish();
+            return;
+        }
+        xiaomiWriteConfigChecked(XiaomiProtocol.CONFIG_COMMUTING_IMMERSION, value, mode, "设置通勤沉浸模式",
+                v -> XiaomiProtocol.parseCommutingImmersion(v), v -> xImmersion = v);
+    }
+
+    private static boolean bothEarsWorn(int inEarRaw) {
+        XiaomiProtocol.InEarState ie = XiaomiProtocol.parseInEar(inEarRaw);
+        return ie.leftWorn && ie.rightWorn;
+    }
+
+    public void xiaomiSetCallAnswer(int code) {
+        final byte[] value = XiaomiProtocol.autoAnswerDelayValue(code);
+        if (value == null) return;
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                if (xCallAnswer >= 0) xCallAnswer = code;
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiWriteConfigChecked(XiaomiProtocol.CONFIG_AUTO_ANSWER_DELAY, value, code, "设置自动接听延时",
+                v -> XiaomiProtocol.parseAutoAnswerDelay(v), v -> xCallAnswer = v);
+    }
+
+    public void xiaomiSetPromptVolume(int value) {
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                if (xPromptVolume < 0) return;
+                int lo = xPromptVolumeMin >= 0 ? xPromptVolumeMin : 0;
+                int hi = xPromptVolumeMax >= xPromptVolumeMin && xPromptVolumeMax >= 0 ? xPromptVolumeMax : 255;
+                xPromptVolume = Math.max(lo, Math.min(hi, value));
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        int lo, hi, cur;
+        synchronized (xiaomiLock) {
+            lo = xPromptVolumeMin;
+            hi = xPromptVolumeMax;
+            cur = xPromptVolume;
+        }
+        if (lo < 0 || hi < lo) {
+            setXiaomiError("当前机型未提供提示音音量范围");
+            xiaomiPublish();
+            return;
+        }
+        final int v = Math.max(lo, Math.min(hi, value));
+        if (cur == v) return;
+        final byte[] payload = XiaomiProtocol.promptVolumeValue(v);
+        if (payload == null) return;
+        xiaomiWriteConfigChecked(XiaomiProtocol.CONFIG_PROMPT_VOLUME, payload, v, "设置提示音音量",
+                raw -> {
+                    XiaomiProtocol.PromptVolume pv = XiaomiProtocol.parsePromptVolume(raw);
+                    return pv == null ? -1 : pv.current;
+                }, got -> xPromptVolume = got);
+    }
+
+    /** Config 10: long-press noise cycle mask per side (bits 1 off, 2 ANC, 4 transparency). */
+    public void xiaomiSetNoiseCycle(int side, int mask) {
+        final byte[] payload = XiaomiProtocol.noiseCycleValue(side, mask);
+        if (payload == null) return;
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                if (xCycleLeft < 0 || xCycleRight < 0) return;
+                if (side == 0) xCycleLeft = mask;
+                else xCycleRight = mask;
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiExec.execute(() -> {
+            if (!xiaomiMode || connection != Connection.CONNECTED) return;
+            String err = null;
+            try {
+                XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(XiaomiProtocol.CONFIG_NOISE_CYCLE, payload);
+                if (rsp.status() == XiaomiProtocol.STATUS_OK) {
+                    int[] actual = null;
+                    try {
+                        Map<Integer, byte[]> cfg = xiaomiClient.getConfig(XiaomiProtocol.CONFIG_NOISE_CYCLE);
+                        if (cfg.containsKey(XiaomiProtocol.CONFIG_NOISE_CYCLE)) {
+                            actual = XiaomiProtocol.parseNoiseCycle(cfg.get(XiaomiProtocol.CONFIG_NOISE_CYCLE));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (actual == null) {
+                        err = "设置长按降噪循环失败：设备未返回配置项 10";
+                    } else {
+                        int got = side == 0 ? actual[0] : actual[1];
+                        if (got != mask) err = "该机型未接受此循环组合（读回 " + got + "）";
+                        synchronized (xiaomiLock) {
+                            xCycleLeft = actual[0];
+                            xCycleRight = actual[1];
+                            if (err == null) xError = null;
+                            xUpdatedAt = System.currentTimeMillis();
+                            xiaomiSnap = buildXiaomiLocked();
+                        }
+                    }
+                } else {
+                    err = "设置长按降噪循环失败：" + XiaomiProtocol.statusName(rsp.status());
+                }
+            } catch (Throwable t) {
+                err = "设置长按降噪循环异常：" + friendlyXiaomiError(t);
+            }
+            if (err != null) setXiaomiError(err);
+            xiaomiPublish();
+        });
+    }
+
+    /** Shared write + readback + rollback-to-device-value helper for Xiaomi config items. */
+    private void xiaomiWriteConfigChecked(final int configId, final byte[] payload, final int expected,
+                                         final String label,
+                                         final java.util.function.Function<byte[], Integer> parser,
+                                         final java.util.function.IntConsumer apply) {
+        xiaomiExec.execute(() -> {
+            if (!xiaomiMode || connection != Connection.CONNECTED) return;
+            String err = null;
+            try {
+                XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(configId, payload);
+                if (rsp.status() == XiaomiProtocol.STATUS_OK) {
+                    int actual = -1;
+                    boolean readBack = false;
+                    try {
+                        Map<Integer, byte[]> cfg = xiaomiClient.getConfig(configId);
+                        if (cfg.containsKey(configId)) {
+                            Integer parsed = parser.apply(cfg.get(configId));
+                            if (parsed != null && parsed >= 0) {
+                                actual = parsed;
+                                readBack = true;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (!readBack) {
+                        err = label + "失败：设备未返回配置项 " + configId;
+                    } else if (actual != expected) {
+                        err = label + "未生效（读回 " + actual + "）";
+                    }
+                    if (readBack) {
+                        synchronized (xiaomiLock) {
+                            apply.accept(actual);
+                            if (err == null) xError = null;
+                            xUpdatedAt = System.currentTimeMillis();
+                            xiaomiSnap = buildXiaomiLocked();
+                        }
+                    }
+                } else {
+                    err = label + "失败：" + XiaomiProtocol.statusName(rsp.status());
+                }
+            } catch (Throwable t) {
+                err = label + "异常：" + friendlyXiaomiError(t);
+            }
+            if (err != null) setXiaomiError(err);
+            xiaomiPublish();
+        });
+    }
+
+    // ---- Xiaomi ear-tip fit test (config 60/61/62) -------------------------
+
+    public void xiaomiStartFitTest() {
+        if (demoMode) {
+            if (xFitSupport != 1) {
+                setXiaomiError("当前演示机型不支持耳塞贴合度测试");
+                xiaomiPublish();
+                return;
+            }
+            cancelFitTimers();
+            synchronized (xiaomiLock) {
+                xFitRunning = true;
+                xFitLeft = xFitRight = -1;
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            fitDemoResult = () -> {
+                if (!demoMode || !xiaomiMode || !xFitRunning) return;
+                synchronized (xiaomiLock) {
+                    xFitLeft = 1;
+                    xFitRight = 1;
+                    xFitRunning = false;
+                    xError = null;
+                    xUpdatedAt = System.currentTimeMillis();
+                    xiaomiSnap = buildXiaomiLocked();
+                }
+                cancelFitTimers();
+                xiaomiPublish();
+            };
+            main.postDelayed(fitDemoResult, 1800);
+            return;
+        }
+        if (connection != Connection.CONNECTED) return;
+        if (xFitSupport != 1) {
+            setXiaomiError("当前耳机不支持耳塞贴合度测试（配置项 62 未开启）");
+            xiaomiPublish();
+            return;
+        }
+        final long gen = connectGeneration;
+        synchronized (xiaomiLock) {
+            if (xFitRunning) return;
+            xFitRunning = true;
+            xFitLeft = xFitRight = -1;
+            xError = null;
+            xUpdatedAt = System.currentTimeMillis();
+            xiaomiSnap = buildXiaomiLocked();
+        }
+        xiaomiPublish();
+        xiaomiExec.execute(() -> {
+            if (gen != connectGeneration || !xiaomiMode || connection != Connection.CONNECTED) return;
+            try {
+                XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(XiaomiProtocol.CONFIG_FIT_TEST, new byte[]{1});
+                if (rsp.status() != XiaomiProtocol.STATUS_OK) {
+                    failFitTest(gen, "启动贴合度测试失败：" + XiaomiProtocol.statusName(rsp.status()));
+                    return;
+                }
+                startFitToneAndTimeout(gen);
+            } catch (Throwable t) {
+                failFitTest(gen, "启动贴合度测试失败：" + friendlyXiaomiError(t));
+            }
+        });
+    }
+
+    public void xiaomiStopFitTest() {
+        if (demoMode) {
+            if (!xFitRunning) return;
+            cancelFitTimers();
+            synchronized (xiaomiLock) {
+                xFitRunning = false;
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        if (!xFitRunning) return;
+        endFitTest(true);
+        synchronized (xiaomiLock) {
+            xiaomiSnap = buildXiaomiLocked();
+        }
+        xiaomiPublish();
+    }
+
+    private void startFitToneAndTimeout(final long gen) {
+        main.post(() -> {
+            if (gen != connectGeneration || !xiaomiMode || !xFitRunning) return;
+            fitTone.start();
+            removeFitTimeout();
+            fitTimeout = () -> {
+                if (gen != connectGeneration || !xFitRunning) return;
+                endFitTest(true);
+                setXiaomiError("贴合度测试超时：未收到耳机测量结果，请保持双耳佩戴后重试");
+                xiaomiPublish();
+            };
+            main.postDelayed(fitTimeout, 12000);
+        });
+    }
+
+    private void failFitTest(long gen, String msg) {
+        if (gen != connectGeneration) return;
+        endFitTest(false);
+        setXiaomiError(msg);
+        xiaomiPublish();
+    }
+
+    /** Stops tone/timers and optionally asks the earbuds to end the test. */
+    private void endFitTest(boolean sendStop) {
+        cancelFitTimers();
+        boolean wasRunning = xFitRunning;
+        xFitRunning = false;
+        if (sendStop) {
+            xiaomiExec.execute(() -> {
+                if (!xiaomiMode || connection != Connection.CONNECTED) return;
+                try {
+                    xiaomiClient.setConfig(XiaomiProtocol.CONFIG_FIT_TEST, new byte[]{0});
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+    }
+
+    private void cancelFitTimers() {
+        fitTone.stop();
+        removeFitTimeout();
+        Runnable demo = fitDemoResult;
+        fitDemoResult = null;
+        if (demo != null) main.removeCallbacks(demo);
+    }
+
+    private void removeFitTimeout() {
+        Runnable t = fitTimeout;
+        fitTimeout = null;
+        if (t != null) main.removeCallbacks(t);
+    }
+
+    private void resetXiaomiExtrasLocked() {
+        xAdaptiveSound = xPromptSounds = xPersonalizedNoise = xSmartNoise = xAudibilityAdapt = -1;
+        xSceneMode = xSpatialMode = xImmersion = xCallAnswer = -1;
+        xPromptVolume = xPromptVolumeMin = xPromptVolumeMax = -1;
+        xFitSupport = xFitLeft = xFitRight = -1;
+        xCycleLeft = xCycleRight = -1;
+        xFitRunning = false;
+    }
+
     // ---- Xiaomi private helpers (xiaomiExec) -------------------------------
     private static XiaomiState emptyXiaomi() {
         return new XiaomiState(null, null, null, null, -1, -1, -1, -1, -1,
-                false, false, false, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, null, false, 0);
+                false, false, false, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, null, false, null, 0);
     }
 
     private XiaomiState buildXiaomiLocked() {
+        XiaomiAdvanced adv = new XiaomiAdvanced(xAdaptiveSound, xPromptSounds, xPersonalizedNoise, xSmartNoise,
+                xAudibilityAdapt, xSceneMode, xSpatialMode, xImmersion, xCallAnswer,
+                xPromptVolume, xPromptVolumeMin, xPromptVolumeMax,
+                xFitSupport, xFitLeft, xFitRight, xFitRunning, xCycleLeft, xCycleRight);
         return new XiaomiState(xName, xVersion, xSerial, xError, xVendor, xProduct,
                 xLeft, xRight, xCase, xLeftCharging, xRightCharging, xCaseCharging,
                 xNoise, xNoiseLevel, xEqPreset, xInEar,
                 xAutoAnswer, xDualConnection, xLowLatency, xAdaptiveVolume,
                 xAdaptiveNoise, xVirtualSurround, xTouchRaw == null ? null : xTouchRaw.clone(),
-                xRinging, xUpdatedAt);
+                xRinging, adv, xUpdatedAt);
     }
 
     private static int parseBoolConfig(byte[] v) {
@@ -1727,6 +2170,7 @@ public final class PodRuntime {
         prefs.edit().putString(KEY_ADDRESS, target).putString(KEY_BRAND, BRAND_XIAOMI).apply();
         updateScan(); // stop any AirPods BLE proximity/find scanning
         cancelXiaomiPoll();
+        cancelFitTimers();
         xiaomiClient.close();
         postSession(this::teardownSession);
         synchronized (xiaomiLock) {
@@ -1742,6 +2186,7 @@ public final class PodRuntime {
             xTouchRaw = null;
             xLeft = xRight = xCase = -1;
             xLeftCharging = xRightCharging = xCaseCharging = false;
+            resetXiaomiExtrasLocked();
             xiaomiSnap = buildXiaomiLocked();
         }
         PodService.ensureRunning(app);
@@ -1774,13 +2219,20 @@ public final class PodRuntime {
 
     private void handleXiaomiNotified(long gen, Map<Integer, byte[]> config) {
         if (gen != connectGeneration || !xiaomiMode || connection != Connection.CONNECTED || config == null) return;
+        boolean fitResult = XiaomiProtocol.parseFitResult(config.get(XiaomiProtocol.CONFIG_FIT_RESULT)) != null;
+        boolean fitFinished = false;
         synchronized (xiaomiLock) {
             xError = null;
             applyXiaomiLocked(null, config);
             byte[] find = config.get(XiaomiProtocol.CONFIG_FIND_DEVICE);
             if (find != null && find.length > 0) xRinging = (find[0] & 0xFF) != 0;
+            if (fitResult && xFitRunning) {
+                xFitRunning = false;
+                fitFinished = true;
+            }
             xiaomiSnap = buildXiaomiLocked();
         }
+        if (fitFinished) endFitTest(true);
         xiaomiPublish();
     }
 
@@ -1857,8 +2309,79 @@ public final class PodRuntime {
                 int v = parseBoolConfig(config.get(XiaomiProtocol.CONFIG_VIRTUAL_SURROUND));
                 if (v >= 0) xVirtualSurround = v;
             }
+            // 0.9.0 extended configs
+            if (config.containsKey(XiaomiProtocol.CONFIG_ADAPTIVE_SOUND)) {
+                int v = parseBoolConfig(config.get(XiaomiProtocol.CONFIG_ADAPTIVE_SOUND));
+                if (v >= 0) xAdaptiveSound = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_PROMPT_SOUNDS)) {
+                int v = parseBoolConfig(config.get(XiaomiProtocol.CONFIG_PROMPT_SOUNDS));
+                if (v >= 0) xPromptSounds = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_PERSONALIZED_NOISE)) {
+                int v = parseBoolConfig(config.get(XiaomiProtocol.CONFIG_PERSONALIZED_NOISE));
+                if (v >= 0) xPersonalizedNoise = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_SMART_NOISE)) {
+                int v = parseSwitchConfig(config.get(XiaomiProtocol.CONFIG_SMART_NOISE));
+                if (v >= 0) xSmartNoise = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_AUDIBILITY_ADAPTATION)) {
+                int v = parseSwitchConfig(config.get(XiaomiProtocol.CONFIG_AUDIBILITY_ADAPTATION));
+                if (v >= 0) xAudibilityAdapt = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_SCENE_RENDERING)) {
+                int v = XiaomiProtocol.parseSceneRendering(config.get(XiaomiProtocol.CONFIG_SCENE_RENDERING));
+                if (v >= 0) xSceneMode = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_SPATIAL_AUDIO_MODE)) {
+                int v = XiaomiProtocol.parseSpatialAudioMode(config.get(XiaomiProtocol.CONFIG_SPATIAL_AUDIO_MODE));
+                if (v >= 0) xSpatialMode = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_COMMUTING_IMMERSION)) {
+                int v = XiaomiProtocol.parseCommutingImmersion(config.get(XiaomiProtocol.CONFIG_COMMUTING_IMMERSION));
+                if (v >= 0) xImmersion = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_AUTO_ANSWER_DELAY)) {
+                int v = XiaomiProtocol.parseAutoAnswerDelay(config.get(XiaomiProtocol.CONFIG_AUTO_ANSWER_DELAY));
+                if (v >= 0) xCallAnswer = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_PROMPT_VOLUME)) {
+                XiaomiProtocol.PromptVolume pv = XiaomiProtocol.parsePromptVolume(config.get(XiaomiProtocol.CONFIG_PROMPT_VOLUME));
+                if (pv != null) {
+                    xPromptVolume = pv.current;
+                    if (pv.hasRange) {
+                        xPromptVolumeMin = pv.minimum;
+                        xPromptVolumeMax = pv.maximum;
+                    }
+                }
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_FIT_SUPPORT)) {
+                byte[] fs = config.get(XiaomiProtocol.CONFIG_FIT_SUPPORT);
+                if (fs != null && fs.length > 0) xFitSupport = (fs[0] & 0xFF) != 0 ? 1 : 0;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_FIT_RESULT)) {
+                int[] fit = XiaomiProtocol.parseFitResult(config.get(XiaomiProtocol.CONFIG_FIT_RESULT));
+                if (fit != null) {
+                    xFitLeft = fit[0];
+                    xFitRight = fit[1];
+                }
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_NOISE_CYCLE)) {
+                int[] cyc = XiaomiProtocol.parseNoiseCycle(config.get(XiaomiProtocol.CONFIG_NOISE_CYCLE));
+                if (cyc != null) {
+                    xCycleLeft = cyc[0];
+                    xCycleRight = cyc[1];
+                }
+            }
         }
         xUpdatedAt = System.currentTimeMillis();
+    }
+
+    /** Smart-noise/audibility configs use "0 = off, nonzero = on" rather than strict 0/1. */
+    private static int parseSwitchConfig(byte[] v) {
+        if (v == null || v.length == 0) return -1;
+        return (v[0] & 0xFF) != 0 ? 1 : 0;
     }
 
     private void startXiaomiPoll(final long gen) {
@@ -1882,12 +2405,7 @@ public final class PodRuntime {
     private void pollXiaomi(long gen) {
         try {
             XiaomiProtocol.TargetInfo info = xiaomiClient.getTargetInfo();
-            Map<Integer, byte[]> cfg = xiaomiClient.getConfig(
-                    XiaomiProtocol.CONFIG_TOUCH_CONTROLS, XiaomiProtocol.CONFIG_AUTO_ANSWER,
-                    XiaomiProtocol.CONFIG_DUAL_CONNECTION, XiaomiProtocol.CONFIG_EQ_PRESET,
-                    XiaomiProtocol.CONFIG_NOISE_STATE, XiaomiProtocol.CONFIG_IN_EAR,
-                    XiaomiProtocol.CONFIG_VIRTUAL_SURROUND, XiaomiProtocol.CONFIG_AUTO_ANC,
-                    XiaomiProtocol.CONFIG_LOW_LATENCY, XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME);
+            Map<Integer, byte[]> cfg = xiaomiClient.getAllConfig();
             if (gen != connectGeneration) return;
             synchronized (xiaomiLock) {
                 xError = null;
@@ -1903,6 +2421,8 @@ public final class PodRuntime {
     private void handleXiaomiClosed(long gen, String reason) {
         if (gen != connectGeneration) return;
         cancelXiaomiPoll();
+        cancelFitTimers();
+        xFitRunning = false;
         xiaomiClient.close();
         boolean wasConnected = connection == Connection.CONNECTED;
         boolean wasConnecting = connection == Connection.CONNECTING;
@@ -2472,7 +2992,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "PodBridge/0.8.2 (Android)");
+            conn.setRequestProperty("User-Agent", "PodBridge/0.9.0 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -2894,6 +3414,8 @@ public final class PodRuntime {
         clearReconnect();
         clearBondRetry();
         cancelXiaomiPoll();
+        cancelFitTimers();
+        xFitRunning = false;
         xiaomiClient.close();
         synchronized (xiaomiLock) {
             xRinging = false;
@@ -3803,6 +4325,7 @@ public final class PodRuntime {
 
     /** Debug builds only: synthetic Redmi Buds 6 state to preview the Xiaomi UI. */
     public void enableXiaomiDemoState() {
+        cancelFitTimers();
         demoMode = true;
         resetAppleAtt();
         bleHrClient.stop();
@@ -3851,6 +4374,23 @@ public final class PodRuntime {
             xVirtualSurround = 0;
             xTouchRaw = new byte[]{4, 1, 3, 1, 1, 3, 2, 8, 8, 3, 8, 8};
             xRinging = false;
+            xAdaptiveSound = 1;
+            xPromptSounds = 1;
+            xPersonalizedNoise = 0;
+            xSmartNoise = 1;
+            xAudibilityAdapt = 0;
+            xSceneMode = 0;
+            xSpatialMode = 0;
+            xImmersion = 0;
+            xCallAnswer = 10;
+            xPromptVolume = 60;
+            xPromptVolumeMin = 0;
+            xPromptVolumeMax = 100;
+            xFitSupport = 1;
+            xFitLeft = xFitRight = -1;
+            xFitRunning = false;
+            xCycleLeft = 7;
+            xCycleRight = 7;
             xError = null;
             xUpdatedAt = System.currentTimeMillis();
             xiaomiSnap = buildXiaomiLocked();
@@ -3861,6 +4401,7 @@ public final class PodRuntime {
 
     /** Debug builds only: Powerbeats Pro 2 state to preview the BLE heart-rate path. */
     public void enablePowerbeatsDemoState() {
+        cancelFitTimers();
         demoMode = true;
         xiaomiMode = false;
         resetAppleAtt();
@@ -3906,6 +4447,7 @@ public final class PodRuntime {
      * Any real connect/disconnect exits demo mode.
      */
     public void enableDemoState() {
+        cancelFitTimers();
         demoMode = true;
         xiaomiMode = false;
         cancelXiaomiPoll();
@@ -3933,6 +4475,7 @@ public final class PodRuntime {
     }
 
     private void clearDemo() {
+        cancelFitTimers();
         demoMode = false;
         resetAppleAtt();
         bleHrClient.stop();
@@ -3956,6 +4499,7 @@ public final class PodRuntime {
             xTouchRaw = null;
             xRinging = false;
             xError = null;
+            resetXiaomiExtrasLocked();
             xUpdatedAt = 0;
             xiaomiSnap = buildXiaomiLocked();
         }

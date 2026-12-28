@@ -224,18 +224,33 @@ final class XiaomiClient {
     }
 
     private Map<Integer, byte[]> getInitialConfig() throws IOException {
-        return getConfig(
-                XiaomiProtocol.CONFIG_TOUCH_CONTROLS,
-                XiaomiProtocol.CONFIG_AUTO_ANSWER,
-                XiaomiProtocol.CONFIG_DUAL_CONNECTION,
-                XiaomiProtocol.CONFIG_EQ_PRESET,
-                XiaomiProtocol.CONFIG_NOISE_STATE,
-                XiaomiProtocol.CONFIG_IN_EAR,
-                XiaomiProtocol.CONFIG_VIRTUAL_SURROUND,
-                XiaomiProtocol.CONFIG_AUTO_ANC,
-                XiaomiProtocol.CONFIG_SERIAL,
-                XiaomiProtocol.CONFIG_LOW_LATENCY,
-                XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME);
+        return getAllConfig();
+    }
+
+    /**
+     * Reads the full config snapshot (core + 0.9 extras). Some firmwares reject
+     * a request that contains ids they do not know, so an empty/failed batch
+     * retries the baseline ids only; the core flow never regresses because of
+     * an unsupported optional item.
+     */
+    Map<Integer, byte[]> getAllConfig() throws IOException {
+        Map<Integer, byte[]> cfg = null;
+        IOException firstError = null;
+        try {
+            cfg = getConfig(XiaomiProtocol.ALL_CONFIG_IDS);
+        } catch (IOException e) {
+            firstError = e;
+        }
+        if (cfg == null || cfg.isEmpty()) {
+            try {
+                Map<Integer, byte[]> core = getConfig(XiaomiProtocol.CORE_CONFIG_IDS);
+                if (!core.isEmpty() || firstError == null) return core;
+            } catch (IOException e) {
+                if (firstError == null) throw e;
+            }
+            if (firstError != null) throw firstError;
+        }
+        return cfg == null ? new LinkedHashMap<>() : cfg;
     }
 
     void close() {
