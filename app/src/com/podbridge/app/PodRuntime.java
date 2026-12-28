@@ -42,9 +42,11 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Date;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -89,6 +91,8 @@ public final class PodRuntime {
     public static final String KEY_WIDGET = "widget.snapshot";
     public static final String KEY_HEART_RATE = "set.heartRate";
     public static final String KEY_HR_MAX = "set.hr.max";
+    private static final String KEY_HR_LAST = "hr.last";
+    private static final String KEY_HR_LAST_AT = "hr.lastAt";
     public static final String KEY_BRAND = "device.brand";
     public static final String KEY_FW_APPLE = "firmware.apple";
     public static final String KEY_FW_XIAOMI = "firmware.xiaomi";
@@ -461,6 +465,9 @@ public final class PodRuntime {
     private int hrWarmupDone;
     private int hrServiceId = -1;
     private final List<HeartRate.Sample> hrSamples = new ArrayList<>();
+    private List<HeartRate.Sample> hrLastSamples = new ArrayList<>();
+    private long hrLastAt;
+    private int hrPersistTick;
     private volatile HrState hrCached;
 
     // Protocol heart-rate state is only touched on the session thread.
@@ -533,6 +540,7 @@ public final class PodRuntime {
         this.bleHrClient = new BleHeartRateClient(app);
         hrEnabled = prefBool(KEY_HEART_RATE, false);
         hrStatus = hrEnabled ? HrStatus.WAITING_FOR_DEVICE : HrStatus.OFF;
+        loadHrLast();
         synchronized (hrLock) {
             hrCached = buildHrSnapshotLocked();
         }
@@ -669,6 +677,89 @@ public final class PodRuntime {
         notifyChanged();
     }
 
+    // ---- heart-rate last-session persistence and CSV export -----------------
+
+    private void loadHrLast() {
+        List<HeartRate.Sample> out = new ArrayList<>();
+        long at = 0;
+        try {
+            at = prefs.getLong(KEY_HR_LAST_AT, 0);
+            String raw = prefs.getString(KEY_HR_LAST, null);
+            if (raw != null && !raw.isEmpty()) {
+                for (String line : raw.split("\n")) {
+                    int comma = line.indexOf(',');
+                    if (comma <= 0 || comma >= line.length() - 1) continue;
+                    long t = Long.parseLong(line.substring(0, comma).trim());
+                    int bpm = Integer.parseInt(line.substring(comma + 1).trim());
+                    if (t > 0 && bpm >= 20 && bpm <= 250) out.add(new HeartRate.Sample(bpm, 0, t));
+                }
+            }
+        } catch (Throwable ignored) {
+            out.clear();
+        }
+        if (out.size() > 3600) out = new ArrayList<>(out.subList(out.size() - 3600, out.size()));
+        hrLastSamples = out;
+        hrLastAt = at;
+    }
+
+    /** Persists the active session (last hour max) every 10 samples, or immediately when forced. */
+    private void persistHrLast(boolean force) {
+        if (demoMode) return;
+        List<HeartRate.Sample> copy;
+        synchronized (hrLock) {
+            if (hrSamples.isEmpty()) return;
+            if (!force && (hrPersistTick++ % 10) != 0) return;
+            int from = Math.max(0, hrSamples.size() - 3600);
+            copy = new ArrayList<>(hrSamples.subList(from, hrSamples.size()));
+        }
+        StringBuilder sb = new StringBuilder(copy.size() * 14);
+        for (HeartRate.Sample sample : copy) {
+            sb.append(sample.atMillis).append(',').append(sample.bpm).append('\n');
+        }
+        long now = System.currentTimeMillis();
+        prefs.edit().putString(KEY_HR_LAST, sb.toString()).putLong(KEY_HR_LAST_AT, now).apply();
+        synchronized (hrLock) {
+            hrLastSamples = copy;
+            hrLastAt = now;
+        }
+    }
+
+    public int heartRateLastCount() {
+        synchronized (hrLock) {
+            return hrLastSamples.size();
+        }
+    }
+
+    public long heartRateLastSavedAt() {
+        synchronized (hrLock) {
+            return hrLastAt;
+        }
+    }
+
+    /** Active session samples when present, otherwise the persisted last session. */
+    public List<HeartRate.Sample> heartRateSamplesForExport() {
+        synchronized (hrLock) {
+            if (!hrSamples.isEmpty()) return new ArrayList<>(hrSamples);
+            return new ArrayList<>(hrLastSamples);
+        }
+    }
+
+    /** CSV export of the active (or last saved) heart-rate session; empty when there is no data. */
+    public String heartRateCsv() {
+        List<HeartRate.Sample> samples = heartRateSamplesForExport();
+        if (samples.isEmpty()) return "";
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.US);
+        StringBuilder sb = new StringBuilder(samples.size() * 48 + 48);
+        sb.append("epoch_ms,time_iso,bpm\n");
+        for (HeartRate.Sample sample : samples) {
+            if (sample == null || sample.atMillis <= 0) continue;
+            sb.append(sample.atMillis).append(',')
+                    .append(fmt.format(new Date(sample.atMillis))).append(',')
+                    .append(sample.bpm).append('\n');
+        }
+        return sb.toString();
+    }
+
     /** Powerbeats Pro 2 broadcasts standard BLE heart rate under "Powerbeats HR". */
     public static boolean heartRateBleDevice(Session.State st) {
         if (st == null) return false;
@@ -711,7 +802,10 @@ public final class PodRuntime {
             notifyChanged();
         } else {
             hrEnabled = false;
-            if (!demoMode) prefs.edit().putBoolean(KEY_HEART_RATE, false).apply();
+            if (!demoMode) {
+                persistHrLast(true);
+                prefs.edit().putBoolean(KEY_HEART_RATE, false).apply();
+            }
             stopDemoHr();
             synchronized (hrLock) {
                 hrClearDataLocked();
@@ -983,6 +1077,7 @@ public final class PodRuntime {
             hrCached = buildHrSnapshotLocked();
         }
         notifyChanged();
+        persistHrLast(false);
         hrSchedule(15000, gen, () -> hrOnBleTimeout(gen));
     }
 
@@ -1275,6 +1370,7 @@ public final class PodRuntime {
             hrCached = buildHrSnapshotLocked();
         }
         notifyChanged();
+        persistHrLast(false);
         hrSchedule(HR_STALL_TIMEOUT_MS, gen, () -> hrOnWatchdog(gen));
     }
 
@@ -3238,7 +3334,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "PodBridge/0.9.3 (Android)");
+            conn.setRequestProperty("User-Agent", "PodBridge/0.9.4 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);

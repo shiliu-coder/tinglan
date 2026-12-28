@@ -77,6 +77,7 @@ public final class DevicePage extends Page {
     private AppleSwitch earAutoSwitch;
     private AppleSwitch hrSwitch;
     private TextView hrUnsupported, hrStatusView, hrRetryBtn, hrBpmView, hrZoneView, hrGraphSub, hrDurationView;
+    private TextView hrHistoryView, hrExportBtn;
     private LinearLayout hrLiveBox;
     private SparkView hrSpark;
     private float[] hrSparkValues;
@@ -237,6 +238,8 @@ public final class DevicePage extends Page {
         hrUnsupported = null;
         hrStatusView = null;
         hrRetryBtn = null;
+        hrHistoryView = null;
+        hrExportBtn = null;
         hrBpmView = null;
         hrZoneView = null;
         hrGraphSub = null;
@@ -515,6 +518,13 @@ public final class DevicePage extends Page {
         hlp.topMargin = Ui.dp(ctx, 6);
         col.addView(hint, hlp);
 
+        hrHistoryView = Ui.text(ctx, "", 12, ctx.getColor(R.color.text3), false);
+        hrHistoryView.setLineSpacing(0f, 1.2f);
+        hrHistoryView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams hhlp = Ui.matchWrap();
+        hhlp.topMargin = Ui.dp(ctx, 6);
+        col.addView(hrHistoryView, hhlp);
+
         hrLiveBox = Ui.column(ctx);
 
         LinearLayout statusRow = Ui.row(ctx);
@@ -610,6 +620,12 @@ public final class DevicePage extends Page {
         hrLiveBox.addView(spacer, new LinearLayout.LayoutParams(1, Ui.dp(ctx, 4)));
 
         col.addView(hrLiveBox);
+        hrExportBtn = Ui.button(ctx, "导出心率 CSV", false);
+        Ui.clickable(hrExportBtn, () -> { if (!binding) host.exportHeartRateCsv(); });
+        hrExportBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams eblp = Ui.wrap();
+        eblp.topMargin = Ui.dp(ctx, 10);
+        col.addView(hrExportBtn, eblp);
         addCard("心率监测", col);
     }
 
@@ -626,10 +642,23 @@ public final class DevicePage extends Page {
         syncSwitch(hrSwitch, enabled);
         boolean supported = rt.connection() != PodRuntime.Connection.CONNECTED || PodRuntime.heartRateSupported(st);
         if (hrUnsupported != null) hrUnsupported.setVisibility(supported ? View.GONE : View.VISIBLE);
+        PodRuntime.HrState hr = rt.heartRate();
+        int activeN = hr.samples.size();
+        int lastN = rt.heartRateLastCount();
+        long lastAt = rt.heartRateLastSavedAt();
+        boolean hasExport = activeN > 0 || (!rt.isDemo() && lastN > 0);
+        if (hrExportBtn != null) hrExportBtn.setVisibility(hasExport ? View.VISIBLE : View.GONE);
+        if (hrHistoryView != null) {
+            String hist = "";
+            if (!rt.isDemo() && lastN > 0 && (!enabled || activeN == 0)) {
+                hist = "上次记录：" + lastN + " 次采样 · 保存于 " + formatCheckedAt(lastAt);
+            }
+            syncText(hrHistoryView, hist);
+            hrHistoryView.setVisibility(hist.isEmpty() ? View.GONE : View.VISIBLE);
+        }
         if (hrLiveBox != null) hrLiveBox.setVisibility(enabled ? View.VISIBLE : View.GONE);
         if (!enabled) return;
 
-        PodRuntime.HrState hr = rt.heartRate();
         syncText(hrStatusView, hrStatusLabel(hr, PodRuntime.heartRateBleDevice(st)));
         if (hrRetryBtn != null) hrRetryBtn.setVisibility(hr.status == PodRuntime.HrStatus.ERROR ? View.VISIBLE : View.GONE);
         boolean live = hr.status == PodRuntime.HrStatus.LIVE && hr.bpm > 0;
