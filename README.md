@@ -8,6 +8,14 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.9.12 BLE 心率错误提示与授权拒绝反馈细节
+
+- **拒绝授权反馈**：点击「选择/更换」触发权限请求后，若用户未授予蓝牙扫描/位置权限，原先返回应用后无提示；现在权限回调中会提示「未授予蓝牙扫描/位置权限，无法选择 BLE 心率设备」。
+- **服务缺失原因提示**：扫描到并连接了所选/Beats 设备但发现其没有标准心率服务 `0x180D/0x2A37` 时，记录拒绝原因；15 秒超时错误会以「设备未提供标准心率服务 0x180D/0x2A37；未发现所选 BLE 心率设备…」形式同时说明“找到了设备但不兼容”，不再只提示未发现。
+- **不支持文案**：心率卡片的不支持提示更新为「需要 AirPods Pro 3、Powerbeats Pro 2，或选择通用 BLE 心率设备」。
+- 测试：Java 62 项 + Rust 86+1 通过；真机回归仍待硬件连接。
+- 版本 0.9.12（versionCode 30）。
+
 ## 0.9.11 BLE 心率设备扫描授权后自动续扫
 
 - **自动续扫**：从心率卡片点「选择」打开 BLE 心率设备列表时，若缺少蓝牙扫描/位置权限，原先授权完成后需要用户再点一次「选择」；现在记录 `pendingBleHrPicker`，在权限回调中确认扫描与位置权限已授予后自动继续启动 BLE 心率设备扫描，用户只需完成一次授权操作。
@@ -477,15 +485,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.9.11.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.9.12.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.9.11.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.11-debug.apk）
+                  # 产物：dist/PodBridge-v0.9.12.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.12-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -616,6 +624,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.9.12** — BLE 心率细节：权限拒绝提示、连接无 0x180D 服务时在超时错误中附带拒绝原因、不支持文案补充通用 BLE 设备；Java 62 项 + Rust 86+1；真机回归待硬件。
 - **0.9.11** — BLE 心率设备选择器在权限授予后自动续扫（pendingBleHrPicker），无需再次点击；Java 62 项 + Rust 86+1；模拟器验证授权→扫描→结果对话框，真机回归待硬件。
 - **0.9.10** — 通用 BLE 心率设备选择：6 秒候选扫描（0x180D 或 Beats 名称）、选择/更换/清除并持久化、指定地址连接、通用心率监测脱离 AACP 会话运行与启动自启恢复；Java 62 项 + Rust 86+1；模拟器验证扫描对话框与无会话超时/重试/错误提示，真机回归待硬件。
 - **0.9.9** — Health Connect 调用前增加 SDK>=34 外层隔离，避免旧系统加载 API 34 类；心率上次记录在缺少保存时间时不显示 1970 日期；Java 62 项 + Rust 86+1；模拟器复验，真机回归待硬件。

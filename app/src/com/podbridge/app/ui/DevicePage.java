@@ -512,7 +512,7 @@ public final class DevicePage extends Page {
         hrSwitch = lastSwitch(row);
         col.addView(row);
 
-        hrUnsupported = Ui.text(ctx, "当前耳机型号不支持心率监测，需要 AirPods Pro 3 或 Powerbeats Pro 2。", 13, ctx.getColor(R.color.warn), false);
+        hrUnsupported = Ui.text(ctx, "当前耳机型号不支持心率监测，需要 AirPods Pro 3、Powerbeats Pro 2，或选择通用 BLE 心率设备。", 13, ctx.getColor(R.color.warn), false);
         hrUnsupported.setVisibility(View.GONE);
         LinearLayout.LayoutParams ulp = Ui.matchWrap();
         ulp.topMargin = Ui.dp(ctx, 6);
