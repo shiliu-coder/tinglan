@@ -1006,6 +1006,7 @@ public final class XiaomiProtocol {
         String n = name.toLowerCase(java.util.Locale.ROOT);
         return n.contains("redmi") || n.contains("xiaomi") || n.contains("poco")
                 || n.contains("airdots") || n.contains("flipbuds") || n.contains("mibuds")
-                || n.contains("mi buds") || n.contains("openwear");
+                || n.contains("mi buds") || n.contains("openwear")
+                || name.contains("小米") || name.contains("红米");
     }
 }

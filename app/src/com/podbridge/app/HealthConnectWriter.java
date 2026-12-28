@@ -26,7 +26,7 @@ import java.util.List;
  * exist and callers hide the action.
  */
 final class HealthConnectWriter {
-    private static final String TAG = "PodBridge";
+    private static final String TAG = "TingLan";
     static final String WRITE_HEART_RATE = "android.permission.health.WRITE_HEART_RATE";
     private static final int SAMPLES_PER_RECORD = 500;
 
@@ -78,8 +78,8 @@ final class HealthConnectWriter {
         try {
             List<Record> records = new ArrayList<>();
             Device device = new Device.Builder()
-                    .setManufacturer("PodBridge")
-                    .setModel("PodBridge Heart Rate")
+                    .setManufacturer("TingLan")
+                    .setModel("TingLan Heart Rate")
                     .setType(Device.DEVICE_TYPE_PHONE)
                     .build();
             int total = samples.size();

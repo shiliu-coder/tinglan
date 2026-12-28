@@ -1,16 +1,24 @@
 package com.podbridge.app.ui;
 
 import android.Manifest;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
+import com.podbridge.app.core.Brands;
 import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.Controls;
 import com.podbridge.app.core.Firmware;
@@ -110,9 +118,13 @@ public final class DevicePage extends Page {
     private int[] xmEqDraft;
     private String xmEqStateSig = "";
 
+    // OPPO / HUAWEI / vivo / generic third-party page
+    private TextView tpStatus, tpName, tpSub, tpBattery, tpBatteryHint, tpError, tpRenameBtn, tpRefreshBtn, tpGuide, tpInfo;
+    private BatteryIconView tpBatteryIcon;
+
     // Firmware update card (AirPods or Xiaomi, one per page build)
     private boolean fwIsXiaomi;
-    private TextView fwStatus, fwDetail, fwMsg, fwButton;
+    private TextView fwStatus, fwDetail, fwMsg, fwButton, fwDetailsBtn, fwGuideBtn, fwOpenAppBtn;
 
     public DevicePage(Host host) {
         super(host);
@@ -121,6 +133,12 @@ public final class DevicePage extends Page {
     // ---- structure key -----------------------------------------------------
     @Override
     protected String key(Session.State st, PodRuntime.Connection conn) {
+        if (rt.thirdPartyMode()) {
+            PodRuntime.ThirdPartyState ts = rt.thirdParty();
+            return "T|" + conn.ordinal() + '|' + ts.brandKey + '|' + (ts.battery >= 0 ? 'b' : '-')
+                    + '|' + ts.name + '\u0001' + ts.model + '\u0001' + ts.manufacturer + '\u0001'
+                    + ts.firmware + '\u0001' + ts.serial + '|' + (rt.heartRateEnabled() || rt.hasGenericBleHeartRate() ? 'h' : '-');
+        }
         if (rt.xiaomiMode()) {
             PodRuntime.XiaomiState xs = rt.xiaomi();
             StringBuilder x = new StringBuilder("X|");
@@ -284,10 +302,16 @@ public final class DevicePage extends Page {
         Arrays.fill(xmCaseSoundSliders, null);
         xmEqDraft = null;
         xmEqStateSig = "";
-        fwStatus = fwDetail = fwMsg = fwButton = null;
+        tpStatus = tpName = tpSub = tpBattery = tpBatteryHint = tpError = tpRenameBtn = tpRefreshBtn = tpGuide = tpInfo = null;
+        tpBatteryIcon = null;
+        fwStatus = fwDetail = fwMsg = fwButton = fwDetailsBtn = fwGuideBtn = fwOpenAppBtn = null;
 
         addLargeTitle("设备");
 
+        if (rt.thirdPartyMode()) {
+            rebuildThirdParty(conn);
+            return;
+        }
         if (rt.xiaomiMode()) {
             rebuildXiaomi(conn);
             return;
@@ -807,6 +831,230 @@ public final class DevicePage extends Page {
             return String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60);
         }
         return String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60);
+    }
+
+    // ---- OPPO / HUAWEI / vivo / generic BLE layout -------------------------
+    private void rebuildThirdParty(PodRuntime.Connection conn) {
+        PodRuntime.ThirdPartyState ts = rt.thirdParty();
+        Brands.Brand brand = ts.brand();
+        if (conn != PodRuntime.Connection.CONNECTED) {
+            LinearLayout col = Ui.column(ctx);
+            tpStatus = Ui.text(ctx, conn == PodRuntime.Connection.CONNECTING ? "正在连接第三方耳机…" : "未连接",
+                    20, ctx.getColor(R.color.text), true);
+            col.addView(tpStatus);
+            TextView sub = Ui.text(ctx,
+                    conn == PodRuntime.Connection.CONNECTING
+                            ? (ts.address == null ? "" : ts.address)
+                            : "请在“连接”页选择已配对的 OPPO / 一加 / realme / 华为 / 荣耀 / vivo / iQOO 耳机；未配对可在连接页使用应用内扫描配对。第三方耳机使用系统音频与标准 BLE（0x180F/0x180A）读取电量与设备信息。",
+                    14, ctx.getColor(R.color.sub), false);
+            sub.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams slp = Ui.matchWrap();
+            slp.topMargin = Ui.dp(ctx, 4);
+            col.addView(sub, slp);
+            TextView btn = Ui.button(ctx, "去连接页", true);
+            Ui.clickable(btn, () -> host.switchTab(2));
+            LinearLayout.LayoutParams lp = Ui.wrap();
+            lp.topMargin = Ui.dp(ctx, 12);
+            col.addView(btn, lp);
+            addCard(null, col);
+        }
+
+        LinearLayout dev = Ui.column(ctx);
+        LinearLayout nameRow = Ui.row(ctx);
+        LinearLayout nameCol = Ui.column(ctx);
+        tpName = Ui.text(ctx, ts.displayName(), 22, ctx.getColor(R.color.text), true);
+        nameCol.addView(tpName);
+        tpSub = Ui.text(ctx, Brands.label(brand) + " · " + (ts.address.isEmpty() ? "地址未知" : ts.address),
+                13, ctx.getColor(R.color.sub), false);
+        nameCol.addView(tpSub);
+        nameRow.addView(nameCol, Ui.weight());
+        if (conn == PodRuntime.Connection.CONNECTED) {
+            tpRenameBtn = Ui.button(ctx, "重命名", false);
+            Ui.clickable(tpRenameBtn, () -> host.showRenameDialog(ts.displayName()));
+            LinearLayout.LayoutParams rlp = Ui.wrap();
+            rlp.setMarginStart(Ui.dp(ctx, 10));
+            nameRow.addView(tpRenameBtn, rlp);
+        }
+        dev.addView(nameRow);
+        dev.addView(Ui.divider(ctx));
+        LinearLayout batRow = Ui.row(ctx);
+        batRow.setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 6));
+        batRow.setGravity(Gravity.CENTER_VERTICAL);
+        tpBattery = Ui.text(ctx, ts.battery >= 0 ? ts.battery + "%" : "--", 32, ctx.getColor(R.color.text), true);
+        tpBattery.setTypeface(Ui.font(600));
+        batRow.addView(tpBattery);
+        tpBatteryIcon = new BatteryIconView(ctx);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(ctx, 32), Ui.dp(ctx, 16));
+        ilp.setMarginStart(Ui.dp(ctx, 8));
+        batRow.addView(tpBatteryIcon, ilp);
+        tpBatteryHint = Ui.text(ctx, "", 12, ctx.getColor(R.color.sub), false);
+        LinearLayout.LayoutParams bhlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bhlp.setMarginStart(Ui.dp(ctx, 10));
+        batRow.addView(tpBatteryHint, bhlp);
+        dev.addView(batRow);
+        tpError = Ui.text(ctx, "", 13, ctx.getColor(R.color.warn), false);
+        tpError.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams elp = Ui.matchWrap();
+        elp.topMargin = Ui.dp(ctx, 4);
+        dev.addView(tpError, elp);
+        addCard(null, dev);
+
+        // device information
+        LinearLayout info = Ui.column(ctx);
+        tpInfo = Ui.text(ctx, "", 14, ctx.getColor(R.color.text), false);
+        tpInfo.setLineSpacing(0f, 1.35f);
+        tpInfo.setText("品牌：" + Brands.label(brand)
+                + "\n型号：" + emptyDash(ts.model)
+                + "\n制造商：" + emptyDash(ts.manufacturer)
+                + "\n固件版本：" + emptyDash(ts.firmware)
+                + "\n序列号：" + emptyDash(ts.serial)
+                + "\n蓝牙地址：" + emptyDash(ts.address)
+                + "\nBLE 数据通道：" + (ts.gattConnected ? "已连接" : "未连接")
+                + (ts.updatedAt > 0 ? "\n更新时间：" + formatCheckedAt(ts.updatedAt) : ""));
+        info.addView(tpInfo);
+        LinearLayout actRow = Ui.row(ctx);
+        actRow.setPadding(0, Ui.dp(ctx, 8), 0, 0);
+        tpRefreshBtn = Ui.button(ctx, "刷新电量", false);
+        Ui.clickable(tpRefreshBtn, () -> rt.refreshThirdParty());
+        actRow.addView(tpRefreshBtn);
+        TextView sysBtn = Ui.button(ctx, "系统蓝牙", false);
+        Ui.clickable(sysBtn, () -> host.openPage("bluetooth", 0));
+        LinearLayout.LayoutParams slp2 = Ui.wrap();
+        slp2.setMarginStart(Ui.dp(ctx, 8));
+        actRow.addView(sysBtn, slp2);
+        info.addView(actRow);
+        addCard("设备信息", info);
+
+        // firmware guidance (read-only assistant; no vendor OTA flashing or downloads)
+        LinearLayout fw = Ui.column(ctx);
+        tpGuide = Ui.text(ctx, thirdPartyFirmwareGuide(ts), 13, ctx.getColor(R.color.sub), false);
+        tpGuide.setLineSpacing(0f, 1.3f);
+        fw.addView(tpGuide);
+        if (brand == Brands.Brand.OPPO || brand == Brands.Brand.HUAWEI || brand == Brands.Brand.VIVO
+                || brand == Brands.Brand.XIAOMI) {
+            TextView openOfficial = Ui.button(ctx, "打开官方 App", true);
+            Ui.clickable(openOfficial, () -> openVendorApp(brand));
+            LinearLayout.LayoutParams olp = Ui.wrap();
+            olp.topMargin = Ui.dp(ctx, 8);
+            fw.addView(openOfficial, olp);
+        }
+        addCard("固件与升级", fw);
+
+        // standard BLE capabilities & boundaries
+        LinearLayout caps = Ui.column(ctx);
+        TextView capText = Ui.text(ctx,
+                "✓ 已支持：系统音频播放/通话（由系统 A2DP/HFP 路由）、标准 BLE 电量、厂商/型号/固件/序列号读取、应用内重命名与别名写入尝试。\n"
+                        + "• 边界：OPPO（欢律/HeyMelody）、华为（智慧生活/AI Life）、vivo 的降噪、通透、均衡器等私有控制协议未公开；为保证稳定与合规，本应用不猜测性写入厂商私有通道。\n"
+                        + "• 如需完整降噪/均衡控制，请使用对应品牌官方 App；本应用可与官方 App 共存。",
+                13, ctx.getColor(R.color.sub), false);
+        capText.setLineSpacing(0f, 1.3f);
+        caps.addView(capText);
+        addCard("兼容范围与能力边界", caps);
+
+        if (rt.heartRateEnabled() || rt.hasGenericBleHeartRate()) {
+            LinearLayout hr = Ui.column(ctx);
+            String hrName = rt.genericBleHeartRateName();
+            String hrAddr = rt.genericBleHeartRateAddress();
+            TextView hrText = Ui.text(ctx, "通用 BLE 心率设备：" + (hrName == null || hrName.isEmpty()
+                    ? (hrAddr == null || hrAddr.isEmpty() ? "未选择" : hrAddr) : hrName + "（" + hrAddr + "）")
+                    + "\n可在第三方耳机连接期间同时使用独立 BLE 心率传感器（0x180D）。", 13, ctx.getColor(R.color.sub), false);
+            hrText.setLineSpacing(0f, 1.25f);
+            hr.addView(hrText);
+            LinearLayout hrRow = Ui.row(ctx);
+            hrRow.setPadding(0, Ui.dp(ctx, 8), 0, 0);
+            TextView pick = Ui.button(ctx, "选择心率设备", false);
+            Ui.clickable(pick, () -> host.chooseBleHeartRateDevice());
+            hrRow.addView(pick);
+            if (rt.hasGenericBleHeartRate()) {
+                TextView clear = Ui.button(ctx, "清除", false);
+                Ui.clickable(clear, () -> rt.clearGenericBleHeartRateDevice());
+                LinearLayout.LayoutParams clp = Ui.wrap();
+                clp.setMarginStart(Ui.dp(ctx, 8));
+                hrRow.addView(clear, clp);
+            }
+            hr.addView(hrRow);
+            LinearLayout hrRow2 = Ui.row(ctx);
+            hrRow2.setPadding(0, Ui.dp(ctx, 8), 0, 0);
+            TextView export = Ui.button(ctx, "导出 CSV", false);
+            Ui.clickable(export, () -> host.exportHeartRateCsv());
+            hrRow2.addView(export);
+            TextView hc = Ui.button(ctx, "同步健康", false);
+            Ui.clickable(hc, () -> host.syncHeartRateToHealthConnect());
+            LinearLayout.LayoutParams hclp = Ui.wrap();
+            hclp.setMarginStart(Ui.dp(ctx, 8));
+            hrRow2.addView(hc, hclp);
+            hr.addView(hrRow2);
+            addCard("心率监测（通用 BLE）", hr);
+        }
+    }
+
+    private static String emptyDash(String s) {
+        return s == null || s.isEmpty() ? "未上报" : s;
+    }
+
+    private static String thirdPartyFirmwareGuide(PodRuntime.ThirdPartyState ts) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("型号：").append(emptyDash(ts.model)).append('\n');
+        sb.append("品牌：").append(Brands.label(ts.brand())).append("\n\n");
+        sb.append(firmwareGuideBody(ts.brand(), ts.firmware));
+        return sb.toString();
+    }
+
+    /** Read-only firmware assistant: checklist + official guidance; never flashes or downloads firmware. */
+    private static String firmwareGuideBody(Brands.Brand brand, String currentFw) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("当前固件：").append(emptyDash(currentFw)).append("\n\n");
+        sb.append("为什么不在应用内直接刷写固件？\n")
+                .append("耳机固件刷写依赖厂商私有 OTA 协议、签名校验与防回滚机制；第三方刷写工具多为非官方实现，跨区域或错误型号可能导致功能异常甚至永久损坏，且没有通用恢复手段。本应用只做版本识别、官方升级指引与官方 App 跳转，不下载、不刷写固件。\n\n");
+        sb.append("升级前检查清单：\n")
+                .append("1. 核对耳机具体型号与区域版本（CHINA / GLOBAL 等），不要混用其他区域固件。\n")
+                .append("2. 电量保持 50% 以上（最好充满），并把双耳放回充电盒、保持开盖/靠近手机。\n")
+                .append("3. 升级时让官方 App 保持前台、屏幕常亮，不要断开蓝牙、关闭耳机或清理后台。\n")
+                .append("4. 第三方耳机升级前先在本应用断开连接，避免控制通道冲突（AirPods 请忽略此条）。\n")
+                .append("5. 升级完成后耳机会重启；重新连接后可回到本应用点击“检查固件更新”确认版本。\n")
+                .append("6. 官方 App 通常不支持降级/回滚；如非必要不要跨区域或刷入非官方包。\n\n");
+        if (brand == Brands.Brand.APPLE) {
+            sb.append("AirPods / Beats：\n")
+                    .append("• 固件由 iOS / iPadOS / macOS / Android 系统自动推送，没有第三方手动刷写通道。\n")
+                    .append("• 将耳机与已配对的 iPhone 等设备连接并充电、保持靠近，等待系统后台完成更新。\n")
+                    .append("• 可在“固件详情”打开 Apple 官方支持页核对最新版本。");
+        } else if (brand == Brands.Brand.XIAOMI) {
+            sb.append("小米 / Redmi / POCO：\n")
+                    .append("• 打开「小米耳机」官方 App → 选择设备 → 固件更新，按提示升级；本应用提供“打开小米耳机”快捷入口。\n")
+                    .append("• “固件详情”里的版本目录来自社区维护的 MiBudsM8 固件索引，仅用于版本对照，不保证官方性或完整性，本应用不提供固件下载链接。\n")
+                    .append("• 小米官方 App 不支持降级；跨区域刷写可能导致不可逆的区域变更，请以官方 App 识别结果为准。");
+        } else if (brand == Brands.Brand.OPPO || brand == Brands.Brand.HUAWEI || brand == Brands.Brand.VIVO) {
+            sb.append(Brands.officialAppName(brand)).append("：\n• ").append(Brands.firmwareGuide(brand)).append('\n')
+                    .append("• 本应用不通过私有通道写入厂商固件；请通过官方 App 或系统蓝牙更新。\n")
+                    .append("• 当前版本通过标准 BLE 设备信息服务（0x2A26）读取，若设备未开放该服务则无法显示。");
+        } else {
+            sb.append("其他品牌：\n• ").append(Brands.firmwareGuide(brand));
+        }
+        return sb.toString();
+    }
+
+    private void bindThirdParty(PodRuntime.Connection conn) {
+        PodRuntime.ThirdPartyState ts = rt.thirdParty();
+        if (tpStatus != null) {
+            syncText(tpStatus, conn == PodRuntime.Connection.CONNECTING ? "正在连接第三方耳机…" : "未连接");
+        }
+        syncText(tpName, ts.displayName());
+        syncText(tpSub, Brands.label(ts.brand()) + " · " + (ts.address.isEmpty() ? "地址未知" : ts.address));
+        syncText(tpBattery, ts.battery >= 0 ? ts.battery + "%" : "--");
+        if (tpBatteryIcon != null) tpBatteryIcon.set(ts.battery, false);
+        syncText(tpBatteryHint, ts.battery >= 0 ? "标准 BLE 电池服务（0x2A19）" : "设备未上报标准 BLE 电量");
+        if (tpError != null) {
+            String err = ts.error == null ? "" : ts.error;
+            syncText(tpError, err);
+            tpError.setVisibility(err.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (tpRefreshBtn != null) {
+            boolean busy = conn == PodRuntime.Connection.CONNECTING;
+            Ui.styleButton(ctx, tpRefreshBtn, busy ? "连接中…" : "刷新电量", false);
+            tpRefreshBtn.setEnabled(!busy);
+            tpRefreshBtn.setAlpha(busy ? 0.55f : 1f);
+        }
+        if (tpRenameBtn != null) tpRenameBtn.setEnabled(conn == PodRuntime.Connection.CONNECTED);
     }
 
     // ---- Xiaomi / Redmi / POCO layout --------------------------------------
@@ -1481,7 +1729,131 @@ public final class DevicePage extends Page {
         mlp.setMarginStart(Ui.dp(ctx, 10));
         row.addView(fwMsg, mlp);
         col.addView(row);
+        LinearLayout row2 = Ui.row(ctx);
+        row2.setPadding(0, Ui.dp(ctx, 8), 0, 0);
+        fwDetailsBtn = Ui.button(ctx, "固件详情", false);
+        Ui.clickable(fwDetailsBtn, () -> showFirmwareDetailsDialog(fwIsXiaomi));
+        row2.addView(fwDetailsBtn);
+        fwGuideBtn = Ui.button(ctx, "升级指引", false);
+        Ui.clickable(fwGuideBtn, () -> showFirmwareGuideDialog(fwIsXiaomi));
+        LinearLayout.LayoutParams glp = Ui.wrap();
+        glp.setMarginStart(Ui.dp(ctx, 8));
+        row2.addView(fwGuideBtn, glp);
+        if (xiaomi) {
+            fwOpenAppBtn = Ui.button(ctx, "打开小米耳机", false);
+            Ui.clickable(fwOpenAppBtn, () -> openVendorApp(Brands.Brand.XIAOMI));
+            LinearLayout.LayoutParams olp = Ui.wrap();
+            olp.setMarginStart(Ui.dp(ctx, 8));
+            row2.addView(fwOpenAppBtn, olp);
+        }
+        col.addView(row2);
         addCard("固件更新", col);
+    }
+
+    private void showFirmwareDetailsDialog(boolean xiaomi) {
+        Firmware.Result r = xiaomi ? rt.xiaomiFirmwareResult() : rt.appleFirmwareResult();
+        StringBuilder sb = new StringBuilder();
+        sb.append("当前固件：").append(r.current == null || r.current.isEmpty() ? "未上报" : r.current);
+        if (r.latest != null) sb.append("\n目录最新：").append(r.latest);
+        if (r.source != null) sb.append("\n来源：").append(r.source);
+        if (r.note != null && !r.note.isEmpty()) sb.append("\n说明：").append(r.note);
+        if (xiaomi) {
+            List<Firmware.XiaomiEntry> entries = rt.xiaomiFirmwareEntries();
+            sb.append("\n\n匹配目录条目（").append(entries.size()).append("）：");
+            if (entries.isEmpty()) {
+                sb.append("\n• 暂无匹配条目，请点击“检查固件更新”刷新在线目录。");
+            } else {
+                for (Firmware.XiaomiEntry e : entries) {
+                    sb.append("\n• 版本 ").append(e.version);
+                    if (e.region != null && !e.region.isEmpty()) sb.append(" · 区域 ").append(e.region);
+                }
+            }
+            sb.append("\n\n说明：以上目录来自社区维护的 MiBudsM8 固件版本索引，仅用于版本对照；社区索引与 MD5 不能证明固件经过厂商签名或授权，本应用不提供固件下载、不解压也不刷写。请打开「小米耳机」官方 App 完成升级。");
+            showFirmwareDialog("小米固件详情", sb.toString(), "", "", "", Brands.Brand.XIAOMI);
+        } else {
+            sb.append("\n官方支持页：").append(Firmware.APPLE_FW_PAGE);
+            sb.append("\n\n升级方式：AirPods / Beats 固件由 iOS / iPadOS / macOS 或 Android 系统在后台自动推送（连接并充电时）。安卓上没有官方手动刷写通道，本应用只检查目录版本并提示，不执行刷写。若长时间未更新，可参考 Apple 官方支持页。");
+            showFirmwareDialog("AirPods 固件详情", sb.toString(), Firmware.APPLE_FW_PAGE, "复制支持页链接", "打开官方支持页", null);
+        }
+    }
+
+    private void showFirmwareGuideDialog(boolean xiaomi) {
+        Brands.Brand brand = xiaomi ? Brands.Brand.XIAOMI : Brands.Brand.APPLE;
+        String current = xiaomi ? rt.xiaomi().version : rt.state().firmwareVersion();
+        String body = firmwareGuideBody(brand, current);
+        if (xiaomi) {
+            body += "\n\n官方 App：小米耳机（包名 com.mi.earphone）。点击下方按钮可直接打开已安装的官方 App。";
+        } else {
+            body += "\n\n官方支持页：" + Firmware.APPLE_FW_PAGE;
+        }
+        showFirmwareDialog("固件升级指引", body, "", "", "", xiaomi ? Brands.Brand.XIAOMI : null);
+    }
+
+    private void showFirmwareDialog(String title, String body, String link, String copyLabel, String openLabel,
+                                    Brands.Brand appBrand) {
+        ScrollView sv = new ScrollView(ctx);
+        int pad = Ui.dp(ctx, 18);
+        sv.setPadding(pad, pad / 2, pad, 0);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        TextView tv = Ui.text(ctx, body, 13, ctx.getColor(R.color.text), false);
+        tv.setLineSpacing(0f, 1.3f);
+        sv.addView(tv);
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx).setTitle(title).setView(sv);
+        if (link != null && !link.isEmpty()) {
+            b.setPositiveButton(openLabel, (d, w) -> openExternalLink(link));
+            b.setNeutralButton(copyLabel, (d, w) -> copyFirmwareText(link, copyLabel.replace("复制", "")));
+            b.setNegativeButton("关闭", null);
+        } else if (appBrand != null && Brands.officialAppPackages(appBrand).length > 0) {
+            b.setPositiveButton("打开官方 App", (d, w) -> openVendorApp(appBrand));
+            b.setNegativeButton("关闭", null);
+        } else {
+            b.setPositiveButton("关闭", null);
+        }
+        AlertDialog dialog = b.create();
+        dialog.show();
+        try {
+            if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawableResource(R.drawable.shape_dialog);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void openVendorApp(Brands.Brand brand) {
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            for (String pkg : Brands.officialAppPackages(brand)) {
+                Intent i = pm.getLaunchIntentForPackage(pkg);
+                if (i != null) {
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(i);
+                    host.toast("已打开" + Brands.officialAppName(brand) + "，请按应用内指引升级");
+                    return;
+                }
+            }
+            host.toast("未安装「" + Brands.officialAppName(brand) + "」，请先在官方应用商店安装");
+        } catch (Throwable t) {
+            host.toast("无法打开官方 App");
+        }
+    }
+
+    private void openExternalLink(String link) {
+        try {
+            if (link == null || !(link.startsWith("https://") || link.startsWith("http://"))) return;
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(link));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+        } catch (Throwable t) {
+            host.toast("无法打开链接，请复制后在浏览器访问");
+        }
+    }
+
+    private void copyFirmwareText(String text, String label) {
+        try {
+            ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("TingLan", text));
+            host.toast("已复制" + label);
+        } catch (Throwable t) {
+            host.toast("复制失败");
+        }
     }
 
     private void bindFirmwareCard() {
@@ -1569,6 +1941,10 @@ public final class DevicePage extends Page {
     // ---- bind (in place) ---------------------------------------------------
     @Override
     protected void bind(Session.State st, PodRuntime.Connection conn) {
+        if (rt.thirdPartyMode()) {
+            bindThirdParty(conn);
+            return;
+        }
         if (rt.xiaomiMode()) {
             bindXiaomi(conn);
             return;

@@ -51,7 +51,7 @@ final class XiaomiClient {
         void onClosed(String reason);
     }
 
-    private static final String TAG = "PodBridge";
+    private static final String TAG = "TingLan";
     private static final UUID[] SERVICE_UUIDS = {
             UUID.fromString("0000fd2d-0000-1000-8000-00805f9b34fb"),
             UUID.fromString("00001101-0000-1000-8000-008584d01810"),

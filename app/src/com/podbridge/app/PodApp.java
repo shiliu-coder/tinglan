@@ -40,7 +40,7 @@ public final class PodApp extends Application {
 
     public static void report(Context ctx, String where, Throwable t) {
         try {
-            Log.e("PodBridge", where, t);
+            Log.e("TingLan", where, t);
             writeCrash(ctx, where, Log.getStackTraceString(t));
         } catch (Throwable ignored) {
         }

@@ -47,7 +47,7 @@ final class L2capClient {
     }
 
     static final int PSM = 0x1001;
-    private static final String TAG = "PodBridge";
+    private static final String TAG = "TingLan";
     private static final int CONNECT_TIMEOUT_MS = 8000;
     /** BluetoothSocket.TYPE_L2CAP (classic BR/EDR connection-oriented channel). */
     private static final int TYPE_L2CAP = 3;

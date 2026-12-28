@@ -17,7 +17,7 @@ import org.lsposed.hiddenapibypass.HiddenApiBypass;
  * in-app pairing completes.
  */
 final class HiddenApi {
-    private static final String TAG = "PodBridge";
+    private static final String TAG = "TingLan";
     private static boolean prepared = false;
     private static boolean ok = false;
 
@@ -67,6 +67,64 @@ final class HiddenApi {
             connectProfile(ctx, adapter, device, BluetoothProfile.HEADSET);
         } catch (Throwable t) {
             Log.w(TAG, "connectProfiles failed: " + t);
+        }
+    }
+
+    /** Best-effort disconnect of A2DP/HEADSET for third-party earbuds. */
+    static void disconnectProfiles(Context ctx, BluetoothDevice device) {
+        if (device == null) return;
+        prepare();
+        try {
+            android.bluetooth.BluetoothManager bm =
+                    (android.bluetooth.BluetoothManager) ctx.getSystemService(Context.BLUETOOTH_SERVICE);
+            final BluetoothAdapter adapter = bm == null ? null : bm.getAdapter();
+            if (adapter == null) return;
+            for (final int profile : new int[]{BluetoothProfile.A2DP, BluetoothProfile.HEADSET}) {
+                try {
+                    adapter.getProfileProxy(ctx, new BluetoothProfile.ServiceListener() {
+                        @Override
+                        public void onServiceConnected(int p, BluetoothProfile proxy) {
+                            try {
+                                if (p == BluetoothProfile.A2DP && proxy instanceof BluetoothA2dp) {
+                                    HiddenApiBypass.invoke(BluetoothA2dp.class, proxy, "disconnect", device);
+                                } else if (p == BluetoothProfile.HEADSET && proxy instanceof BluetoothHeadset) {
+                                    HiddenApiBypass.invoke(BluetoothHeadset.class, proxy, "disconnect", device);
+                                }
+                            } catch (Throwable ignored) {
+                            } finally {
+                                try {
+                                    adapter.closeProfileProxy(p, proxy);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
+
+                        @Override
+                        public void onServiceDisconnected(int p) {
+                        }
+                    }, profile);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "disconnectProfiles failed: " + t);
+        }
+    }
+
+    /** System-level Bluetooth alias for third-party earbuds (best effort). */
+    static boolean setAlias(BluetoothDevice device, String alias) {
+        if (device == null || alias == null) return false;
+        prepare();
+        try {
+            Object r = HiddenApiBypass.invoke(BluetoothDevice.class, device, "setAlias", alias);
+            if (r instanceof Integer && ((Integer) r) == 0) return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            return device.setAlias(alias) == 0;
+        } catch (Throwable t) {
+            Log.w(TAG, "setAlias failed: " + t);
+            return false;
         }
     }
 

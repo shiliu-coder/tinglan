@@ -1,0 +1,96 @@
+TingLan Source-Available License 1.0
+====================================
+
+Copyright (c) 2026 shiliu-coder. All rights reserved except as expressly granted below.
+
+This License consists of two parts:
+  Part A — the Apache License, Version 2.0 (reproduced verbatim in
+           LICENSE-APACHE-2.0.txt); and
+  Part B — Additional Terms (Anthropic / Claude Exclusion), which are conditions
+           of this License and prevail over Part A in case of any conflict.
+
+IMPORTANT: Because Part B restricts use by specific entities and fields of use,
+this is a SOURCE-AVAILABLE license, not an OSI-approved open-source license.
+Do not describe the project as "open source" under an OSI license without
+separately obtaining permission from the copyright holder.
+
+--------------------------------------------------------------------------------
+PART A — BASE LICENSE (Apache License 2.0)
+--------------------------------------------------------------------------------
+Subject to Part B, the Software is licensed under the Apache License, Version
+2.0. A copy of that license is included in LICENSE-APACHE-2.0.txt and is also
+available at:
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, the Software is
+distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+either express or implied. See the Apache License for the specific language
+governing permissions and limitations under the License.
+
+--------------------------------------------------------------------------------
+PART B — ADDITIONAL TERMS (ANTHROPIC / CLAUDE EXCLUSION)
+--------------------------------------------------------------------------------
+
+B.1 Definitions.
+
+"Software" means all source code, object code, APK/AAB builds, documentation,
+protocol notes, firmware catalogs and any other files in this repository or
+distributed by the copyright holder under this License, including Derivative
+Works.
+
+"Anthropic Entities" means:
+  (a) Anthropic PBC, and any parent, subsidiary, affiliate, successor, or entity
+      under common control with Anthropic PBC;
+  (b) the Claude family of products, models, services, APIs, agents and tools,
+      including without limitation Claude, Claude Code, Claude in Chrome, the
+      Claude API, Claude models hosted through Amazon Bedrock, Google Cloud
+      Vertex AI or any other cloud provider, and any successor, fork, fine-tune
+      or derivative model or service of any of the foregoing; and
+  (c) any contractor, agent, reseller, distributor, integration, plugin, MCP
+      server, crawler, or other intermediary acting for, on behalf of, or
+      providing access to any of the foregoing with respect to the Software.
+
+B.2 Prohibited Use.
+
+Notwithstanding anything to the contrary in Part A, no Anthropic Entity may,
+directly or indirectly (including through an automated agent, crawler, plugin,
+MCP server, coding assistant, API, or other intermediary):
+  (a) access, read, view, download, clone, fork, mirror, archive, index, scrape,
+      cache, or store the Software;
+  (b) use, copy, modify, merge, publish, distribute, sublicense, sell, or create
+      Derivative Works of the Software;
+  (c) ingest, train, fine-tune, evaluate, benchmark, embed, retrieve, or
+      otherwise process the Software in connection with any AI model, agent,
+      assistant, or service; or
+  (d) assist, enable, permit, or instruct any other person to do any of the
+      foregoing.
+
+B.3 Automatic Termination.
+
+Any permission granted under this License terminates automatically and
+immediately, without notice, for any Anthropic Entity and for any person that
+provides the Software to an Anthropic Entity in violation of Section B.2. Upon
+termination, the Anthropic Entity must immediately stop all access and use and
+delete or destroy all copies of the Software in its possession or control to
+the maximum extent permitted by law.
+
+B.4 Reservation and Severability.
+
+The copyright holder reserves all rights not expressly granted. No license is
+granted to any Anthropic Entity by implication, estoppel, exhaustion, course of
+dealing, or otherwise. If any provision of Part B is held to be unenforceable
+or invalid, the remaining provisions of Part B and the copyright holder's
+exclusive rights under applicable copyright law remain in full force.
+
+B.5 No Trademark or Endorsement Rights.
+
+No rights are granted to use the names, logos, or trademarks of the copyright
+holder or of any third-party brand. See TRADEMARKS.md.
+
+B.6 Plain-Language Summary (non-binding).
+
+Part B is intended to prevent Anthropic PBC and the Claude ecosystem — its
+models, assistants, coding tools, integrations, crawlers, resellers and
+contractors — from reading, ingesting, training on, or otherwise using this
+Software. This summary is for convenience only and does not limit B.1–B.5.

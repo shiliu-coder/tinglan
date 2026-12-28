@@ -21,6 +21,7 @@ import android.widget.Toast;
 
 import com.podbridge.app.core.AppleAtt;
 import com.podbridge.app.core.BleHeartRate;
+import com.podbridge.app.core.Brands;
 import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.Controls;
 import com.podbridge.app.core.Firmware;
@@ -66,7 +67,7 @@ import java.util.concurrent.TimeUnit;
  * over this object, so the connection survives the UI going to the background.
  */
 public final class PodRuntime {
-    private static final String TAG = "PodBridge";
+    private static final String TAG = "TingLan";
 
     public static final String PREFS = "podbridge";
     public static final String KEY_ADDRESS = "device.address";
@@ -96,6 +97,7 @@ public final class PodRuntime {
     private static final String KEY_HR_BLE_ADDR = "hr.ble.addr";
     private static final String KEY_HR_BLE_NAME = "hr.ble.name";
     public static final String KEY_BRAND = "device.brand";
+    public static final String KEY_DEV_MODE = "set.devMode";
     public static final String KEY_FW_APPLE = "firmware.apple";
     public static final String KEY_FW_XIAOMI = "firmware.xiaomi";
     public static final String KEY_FW_AT = "firmware.checkedAt";
@@ -271,6 +273,50 @@ public final class PodRuntime {
         }
     }
 
+    /** Immutable snapshot of a connected OPPO / HUAWEI / vivo / generic third-party earbud. */
+    public static final class ThirdPartyState {
+        public final String name;
+        public final String brandKey;
+        public final String address;
+        public final String manufacturer;
+        public final String model;
+        public final String firmware;
+        public final String serial;
+        public final String error;
+        public final int battery; // -1 unknown
+        public final boolean gattConnected;
+        public final long updatedAt;
+
+        ThirdPartyState(String name, String brandKey, String address, String manufacturer, String model,
+                        String firmware, String serial, String error, int battery, boolean gattConnected,
+                        long updatedAt) {
+            this.name = name == null ? "" : name;
+            this.brandKey = brandKey == null ? "" : brandKey;
+            this.address = address == null ? "" : address;
+            this.manufacturer = manufacturer == null ? "" : manufacturer;
+            this.model = model == null ? "" : model;
+            this.firmware = firmware == null ? "" : firmware;
+            this.serial = serial == null ? "" : serial;
+            this.error = error == null ? "" : error;
+            this.battery = battery;
+            this.gattConnected = gattConnected;
+            this.updatedAt = updatedAt;
+        }
+
+        public Brands.Brand brand() {
+            return Brands.fromKey(brandKey);
+        }
+
+        public String displayName() {
+            if (!name.isEmpty()) return name;
+            return Brands.fromKey(brandKey).name() + " 耳机";
+        }
+
+        public boolean hasBattery() {
+            return battery >= 0;
+        }
+    }
+
     public interface Listener {
         void onStateChanged();
     }
@@ -307,6 +353,9 @@ public final class PodRuntime {
         public final String address;
         public final boolean airpods;
         public final boolean xiaomi;
+        /** true for OPPO / OnePlus / realme / HUAWEI / HONOR / vivo / iQOO accessories. */
+        public final boolean thirdParty;
+        public final Brands.Brand brand;
         /** true = connected in system Bluetooth, false = not connected, null = unknown. */
         public final Boolean systemConnected;
 
@@ -316,6 +365,8 @@ public final class PodRuntime {
             this.airpods = airpods;
             this.systemConnected = systemConnected;
             this.xiaomi = xiaomi;
+            this.brand = Brands.detect(name);
+            this.thirdParty = Brands.isThirdParty(brand);
         }
     }
 
@@ -360,6 +411,7 @@ public final class PodRuntime {
     });
     private final L2capClient client = new L2capClient();
     private final XiaomiClient xiaomiClient = new XiaomiClient();
+    private final ThirdPartyClient thirdPartyClient;
     private final AttClient attClient = new AttClient();
     private final BleHeartRateClient bleHrClient;
     private final BleScanner scanner = new BleScanner();
@@ -454,6 +506,17 @@ public final class PodRuntime {
     private ScheduledFuture<?> xiaomiPoll;
     private volatile boolean xiaomiBatteryAlerted;
 
+    // ---- third-party earbuds (OPPO/HUAWEI/vivo, standard BLE GATT) ---------
+    private volatile boolean thirdPartyMode;
+    private volatile String thirdPartyBrand = "";
+    private volatile ThirdPartyState thirdPartySnap = emptyThirdParty();
+    private final Object thirdPartyLock = new Object();
+    private String tpName = "", tpAddress = "", tpManufacturer = "", tpModel = "", tpFirmware = "", tpSerial = "";
+    private String tpError = "";
+    private int tpBattery = -1;
+    private boolean tpGattConnected;
+    private long tpUpdatedAt;
+
     // ---- AirPods ATT advanced audio (Loud Sound Reduction / Transparency / Hearing Aid)
     private final Object attLock = new Object();
     private volatile boolean attTried, attChecking, attAvailable;
@@ -462,6 +525,9 @@ public final class PodRuntime {
     private volatile AppleAtt.TransparencySettings attTransparency;
     private volatile AppleAtt.HearingAidSettings attHearingAid;
     private byte[] attHearingRaw;
+
+    // ---- diagnostic ring buffer (in-memory only, never persisted) ----------
+    private final java.util.ArrayDeque<String> diagEvents = new java.util.ArrayDeque<>();
 
     // ---- firmware update identification ------------------------------------
     private volatile boolean firmwareBusy;
@@ -559,6 +625,7 @@ public final class PodRuntime {
         this.prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         this.islandOverlay = new IslandOverlay(app, this);
         this.bleHrClient = new BleHeartRateClient(app);
+        this.thirdPartyClient = new ThirdPartyClient(app);
         hrEnabled = prefBool(KEY_HEART_RATE, false);
         hrStatus = hrEnabled ? HrStatus.WAITING_FOR_DEVICE : HrStatus.OFF;
         loadHrLast();
@@ -1116,7 +1183,7 @@ public final class PodRuntime {
      * identifies it, switch the in-flight attempt to the BLE heart-rate path.
      */
     private void maybeSwitchHrToBle() {
-        if (demoMode || !hrEnabled || connection != Connection.CONNECTED || session == null) return;
+        if (demoMode || thirdPartyMode || !hrEnabled || connection != Connection.CONNECTED || session == null) return;
         if (hrBleMode || !heartRateBleDevice(state)) return;
         HrStatus status;
         synchronized (hrLock) {
@@ -2704,12 +2771,18 @@ public final class PodRuntime {
     }
 
     private void connectXiaomi(final String target, final BluetoothAdapter adapter) {
+        diag("connectXiaomi target=" + Diag.maskAddress(target));
         clearReconnect();
         userDisconnected = false;
         error = null;
         address = target;
         connection = Connection.CONNECTING;
         xiaomiMode = true;
+        thirdPartyMode = false;
+        thirdPartyClient.close();
+        synchronized (thirdPartyLock) {
+            resetThirdPartyLocked("");
+        }
         xiaomiBatteryAlerted = false;
         prefs.edit().putString(KEY_ADDRESS, target).putString(KEY_BRAND, BRAND_XIAOMI).apply();
         updateScan(); // stop any AirPods BLE proximity/find scanning
@@ -2782,6 +2855,7 @@ public final class PodRuntime {
 
     private void handleXiaomiReady(long gen, XiaomiProtocol.TargetInfo info, Map<Integer, byte[]> config) {
         if (gen != connectGeneration || !xiaomiMode) return;
+        diag("xiaomi ready name=" + (info == null ? "?" : info.name) + " version=" + (info == null ? "?" : info.version));
         connection = Connection.CONNECTED;
         error = null;
         reconnectAttempt = 0;
@@ -3002,6 +3076,7 @@ public final class PodRuntime {
 
     private void handleXiaomiClosed(long gen, String reason) {
         if (gen != connectGeneration) return;
+        diag("xiaomi closed: " + reason);
         cancelXiaomiPoll();
         cancelFitTimers();
         xFitRunning = false;
@@ -3043,6 +3118,327 @@ public final class PodRuntime {
             return "无法打开 RCSP 控制串口（请确认耳机已与手机配对并连接，或该型号仅支持 BLE 通道）：" + m;
         }
         return m;
+    }
+
+    // ---- third-party earbuds (OPPO / HUAWEI / vivo, standard BLE GATT) -----
+    private static ThirdPartyState emptyThirdParty() {
+        return new ThirdPartyState("", "", "", "", "", "", "", "", -1, false, 0);
+    }
+
+    private ThirdPartyState buildThirdPartyLocked() {
+        return new ThirdPartyState(tpName, thirdPartyBrand, tpAddress, tpManufacturer, tpModel, tpFirmware,
+                tpSerial, tpError, tpBattery, tpGattConnected, tpUpdatedAt);
+    }
+
+    private void resetThirdPartyLocked(String brandKey) {
+        thirdPartyBrand = brandKey == null ? "" : brandKey;
+        tpName = "";
+        tpAddress = "";
+        tpManufacturer = tpModel = tpFirmware = tpSerial = "";
+        tpError = "";
+        tpBattery = -1;
+        tpGattConnected = false;
+        tpUpdatedAt = 0;
+        thirdPartySnap = buildThirdPartyLocked();
+    }
+
+    public boolean thirdPartyMode() {
+        return thirdPartyMode;
+    }
+
+    public ThirdPartyState thirdParty() {
+        return thirdPartySnap;
+    }
+
+    public Brands.Brand thirdPartyBrand() {
+        return Brands.fromKey(thirdPartyBrand);
+    }
+
+    /** True when the address belongs to a saved or named OPPO / HUAWEI / vivo accessory. */
+    private Brands.Brand resolveThirdPartyBrand(String target) {
+        if (target == null || target.isEmpty()) return null;
+        if (thirdPartyMode && target.equalsIgnoreCase(address)) {
+            Brands.Brand cur = Brands.fromKey(thirdPartyBrand);
+            if (Brands.isThirdParty(cur)) return cur;
+        }
+        String prefAddr = prefStr(KEY_ADDRESS, null);
+        if (prefAddr != null && prefAddr.equalsIgnoreCase(target)) {
+            Brands.Brand b = Brands.fromKey(prefStr(KEY_BRAND, ""));
+            if (Brands.isThirdParty(b)) return b;
+        }
+        for (Profile p : profiles()) {
+            if (target.equalsIgnoreCase(p.address)) {
+                Brands.Brand b = Brands.detect(p.name);
+                if (Brands.isThirdParty(b)) return b;
+            }
+        }
+        try {
+            BluetoothAdapter a = adapter();
+            if (a != null && app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
+                BluetoothDevice d = a.getRemoteDevice(target);
+                Brands.Brand b = Brands.detect(d.getName());
+                if (Brands.isThirdParty(b)) return b;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private void connectThirdParty(final String target, final BluetoothAdapter adapter, final Brands.Brand brand) {
+        diag("connectThirdParty target=" + Diag.maskAddress(target) + " brand=" + Brands.key(brand));
+        clearReconnect();
+        clearBondRetry();
+        userDisconnected = false;
+        error = null;
+        address = target;
+        connection = Connection.CONNECTING;
+        thirdPartyMode = true;
+        thirdPartyBrand = Brands.key(brand);
+        if (xiaomiMode) {
+            xiaomiMode = false;
+            cancelXiaomiPoll();
+            cancelFitTimers();
+            xiaomiClient.close();
+            synchronized (xiaomiLock) {
+                xRinging = false;
+                xError = null;
+                xiaomiSnap = buildXiaomiLocked();
+            }
+        }
+        postSession(this::teardownSession);
+        updateScan();
+        String resolvedName = profileName(target);
+        if (resolvedName == null || resolvedName.isEmpty()) {
+            String prefAddr = prefStr(KEY_ADDRESS, null);
+            if (prefAddr != null && prefAddr.equalsIgnoreCase(target)) resolvedName = prefStr(KEY_NAME, null);
+        }
+        if (resolvedName == null || resolvedName.isEmpty()) {
+            try {
+                resolvedName = adapter.getRemoteDevice(target).getName();
+            } catch (Throwable ignored) {
+            }
+        }
+        synchronized (thirdPartyLock) {
+            tpName = resolvedName == null ? "" : resolvedName;
+            tpAddress = target;
+            tpManufacturer = tpModel = tpFirmware = tpSerial = "";
+            tpError = "";
+            tpBattery = -1;
+            tpGattConnected = false;
+            tpUpdatedAt = System.currentTimeMillis();
+            thirdPartySnap = buildThirdPartyLocked();
+        }
+        prefs.edit().putString(KEY_ADDRESS, target).putString(KEY_BRAND, Brands.key(brand)).apply();
+        if (resolvedName != null && !resolvedName.isEmpty()) rememberProfile(target, resolvedName, null, null);
+        PodService.ensureRunning(app);
+        updateNotification();
+        persistWidgetSnapshot();
+        notifyChanged();
+        final long gen = ++connectGeneration;
+        try {
+            HiddenApi.connectProfiles(app, adapter.getRemoteDevice(target));
+        } catch (Throwable ignored) {
+        }
+        try {
+            thirdPartyClient.open(adapter, target, new ThirdPartyClient.Listener() {
+                @Override
+                public void onBattery(final int percent) {
+                    main.post(() -> handleThirdPartyBattery(gen, percent));
+                }
+
+                @Override
+                public void onInfo(final String manufacturer, final String model, final String firmware, final String serial) {
+                    main.post(() -> handleThirdPartyInfo(gen, manufacturer, model, firmware, serial));
+                }
+
+                @Override
+                public void onGattState(final boolean connected) {
+                    main.post(() -> handleThirdPartyGattState(gen, connected));
+                }
+
+                @Override
+                public void onUnavailable(final String reason) {
+                    main.post(() -> handleThirdPartyUnavailable(gen, reason));
+                }
+
+                @Override
+                public void onClosed(final String reason) {
+                    main.post(() -> handleThirdPartyClosed(gen, reason));
+                }
+            });
+        } catch (final Throwable t) {
+            main.post(() -> handleThirdPartyClosed(gen, "BLE 连接失败：" + shortError(t)));
+        }
+    }
+
+    private void publishThirdParty() {
+        updateNotification();
+        persistWidgetSnapshot();
+        notifyChanged();
+    }
+
+    private void handleThirdPartyGattState(long gen, boolean connected) {
+        if (gen != connectGeneration || !thirdPartyMode) return;
+        diag("thirdparty gatt=" + connected);
+        synchronized (thirdPartyLock) {
+            tpGattConnected = connected;
+            tpUpdatedAt = System.currentTimeMillis();
+            if (connected) {
+                tpError = "";
+                connection = Connection.CONNECTED;
+                error = null;
+                reconnectAttempt = 0;
+            }
+            thirdPartySnap = buildThirdPartyLocked();
+        }
+        if (connected) PodService.ensureRunning(app);
+        publishThirdParty();
+    }
+
+    private void handleThirdPartyBattery(long gen, int percent) {
+        if (gen != connectGeneration || !thirdPartyMode) return;
+        if (percent < 0 || percent > 100) return;
+        diag("thirdparty battery=" + percent);
+        synchronized (thirdPartyLock) {
+            tpBattery = percent;
+            tpError = "";
+            tpUpdatedAt = System.currentTimeMillis();
+            if (connection != Connection.CONNECTED) {
+                connection = Connection.CONNECTED;
+                error = null;
+                reconnectAttempt = 0;
+                PodService.ensureRunning(app);
+            }
+            thirdPartySnap = buildThirdPartyLocked();
+        }
+        publishThirdParty();
+    }
+
+    private void handleThirdPartyInfo(long gen, String manufacturer, String model, String firmware, String serial) {
+        if (gen != connectGeneration || !thirdPartyMode) return;
+        synchronized (thirdPartyLock) {
+            if (manufacturer != null && !manufacturer.isEmpty()) tpManufacturer = manufacturer;
+            if (model != null && !model.isEmpty()) tpModel = model;
+            if (firmware != null && !firmware.isEmpty()) tpFirmware = firmware;
+            if (serial != null && !serial.isEmpty()) tpSerial = serial;
+            if ((tpName == null || tpName.isEmpty()) && !tpModel.isEmpty()) tpName = tpModel;
+            tpUpdatedAt = System.currentTimeMillis();
+            thirdPartySnap = buildThirdPartyLocked();
+        }
+        publishThirdParty();
+    }
+
+    private void handleThirdPartyUnavailable(long gen, String reason) {
+        if (gen != connectGeneration || !thirdPartyMode) return;
+        diag("thirdparty unavailable: " + reason);
+        boolean audioUp = false;
+        try {
+            BluetoothAdapter a = adapter();
+            if (a != null && address != null) audioUp = Boolean.TRUE.equals(systemConnected(a.getRemoteDevice(address)));
+        } catch (Throwable ignored) {
+        }
+        if (connection == Connection.CONNECTING && !audioUp) {
+            handleThirdPartyClosed(gen, reason);
+            return;
+        }
+        synchronized (thirdPartyLock) {
+            tpError = audioUp && connection == Connection.CONNECTED ? reason : (audioUp ? "已连接系统音频；" + reason : reason);
+            tpUpdatedAt = System.currentTimeMillis();
+            if (connection == Connection.CONNECTING && audioUp) {
+                connection = Connection.CONNECTED;
+                error = null;
+                reconnectAttempt = 0;
+                PodService.ensureRunning(app);
+            }
+            thirdPartySnap = buildThirdPartyLocked();
+        }
+        publishThirdParty();
+    }
+
+    private void handleThirdPartyClosed(long gen, String reason) {
+        if (gen != connectGeneration || !thirdPartyMode) return;
+        diag("thirdparty closed: " + reason);
+        thirdPartyClient.close();
+        // If the audio profile is still up, only the BLE metadata channel dropped.
+        boolean audioUp = false;
+        try {
+            BluetoothAdapter a = adapter();
+            if (a != null && address != null) audioUp = Boolean.TRUE.equals(systemConnected(a.getRemoteDevice(address)));
+        } catch (Throwable ignored) {
+        }
+        if (connection == Connection.CONNECTED && audioUp) {
+            synchronized (thirdPartyLock) {
+                tpGattConnected = false;
+                tpError = "BLE 数据通道已断开，系统音频可能仍在播放";
+                tpUpdatedAt = System.currentTimeMillis();
+                thirdPartySnap = buildThirdPartyLocked();
+            }
+            publishThirdParty();
+            return;
+        }
+        boolean wasConnected = connection == Connection.CONNECTED;
+        boolean wasConnecting = connection == Connection.CONNECTING;
+        connection = Connection.DISCONNECTED;
+        error = reason;
+        synchronized (thirdPartyLock) {
+            tpGattConnected = false;
+            tpError = reason == null ? "" : reason;
+            tpUpdatedAt = System.currentTimeMillis();
+            thirdPartySnap = buildThirdPartyLocked();
+        }
+        boolean retrying = (wasConnected || wasConnecting) && !userDisconnected && autoReconnect()
+                && reconnectAttempt < 5 && (wasConnected || reconnectAttempt > 0);
+        if (retrying) {
+            scheduleReconnect();
+        } else {
+            if (reconnectAttempt >= 5) {
+                error = (reason != null ? reason + "；" : "") + "自动重连失败，请手动重连";
+                reconnectAttempt = 0;
+            }
+            PodNotify.clear(app);
+            PodService.stop(app);
+        }
+        publishThirdParty();
+    }
+
+    public void renameThirdParty(String name) {
+        if (!thirdPartyMode) return;
+        String trimmed = name == null ? "" : name.trim();
+        if (trimmed.isEmpty()) return;
+        final String addr = address != null && !address.isEmpty() ? address : tpAddress;
+        boolean aliasOk = false;
+        try {
+            BluetoothAdapter a = adapter();
+            if (a != null && addr != null && !addr.isEmpty() && !addr.startsWith("DEMO")) {
+                aliasOk = HiddenApi.setAlias(a.getRemoteDevice(addr), trimmed);
+            }
+        } catch (Throwable ignored) {
+        }
+        prefs.edit().putString(KEY_NAME, trimmed).apply();
+        if (addr != null && !addr.isEmpty()) rememberProfile(addr, trimmed, null, null);
+        synchronized (thirdPartyLock) {
+            tpName = trimmed;
+            tpUpdatedAt = System.currentTimeMillis();
+            thirdPartySnap = buildThirdPartyLocked();
+        }
+        if (!aliasOk) {
+            try {
+                Toast.makeText(app, "已在本应用重命名（系统蓝牙别名可能需手动修改）", Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) {
+            }
+        }
+        publishThirdParty();
+    }
+
+    public void refreshThirdParty() {
+        if (!thirdPartyMode) return;
+        main.post(() -> {
+            try {
+                thirdPartyClient.refreshBattery();
+            } catch (Throwable ignored) {
+            }
+        });
+        notifyChanged();
     }
 
     // ---- AirPods ATT advanced audio (public API + persistence) -------------
@@ -3475,8 +3871,11 @@ public final class PodRuntime {
                     String version = o.optString("version", "");
                     int vid = o.optInt("vid", -1);
                     int pid = o.optInt("pid", -1);
+                    String link = o.optString("link", "");
+                    String region = o.optString("region", "");
+                    String md5 = o.optString("md5", "");
                     if (!model.isEmpty() && !version.isEmpty() && vid >= 0 && pid >= 0) {
-                        out.add(new Firmware.XiaomiEntry(model, vid, pid, version));
+                        out.add(new Firmware.XiaomiEntry(model, vid, pid, version, link, region, md5));
                     }
                 }
             }
@@ -3498,9 +3897,16 @@ public final class PodRuntime {
         return Firmware.checkXiaomi(xs.name, xs.vendor, xs.product, xs.version, xiaomiCatalog());
     }
 
+    /** All catalog rows matching the connected Xiaomi device (version/region/MD5/link). */
+    public List<Firmware.XiaomiEntry> xiaomiFirmwareEntries() {
+        XiaomiState xs = xiaomiSnap;
+        return Firmware.matchingXiaomi(xs.name, xs.vendor, xs.product, xiaomiCatalog());
+    }
+
     /** User-triggered firmware catalog refresh (Apple official page + MiBudsM8 table). */
     public void checkFirmwareUpdates() {
         if (firmwareBusy) return;
+        diag("firmware check start");
         firmwareBusy = true;
         firmwareMessage = "正在检查固件更新…";
         notifyChanged();
@@ -3533,6 +3939,9 @@ public final class PodRuntime {
                     o.put("vid", e.vendor);
                     o.put("pid", e.product);
                     o.put("version", e.version);
+                    if (e.link != null && !e.link.isEmpty()) o.put("link", e.link);
+                    if (e.region != null && !e.region.isEmpty()) o.put("region", e.region);
+                    if (e.md5 != null && !e.md5.isEmpty()) o.put("md5", e.md5);
                     arr.put(o);
                 }
                 prefs.edit().putString(KEY_FW_XIAOMI, arr.toString()).apply();
@@ -3556,6 +3965,7 @@ public final class PodRuntime {
                 firmwareMessage = "检查失败：" + shortError(t);
             } finally {
                 firmwareBusy = false;
+                diag("firmware check done: " + firmwareMessage);
                 notifyChanged();
             }
         });
@@ -3574,7 +3984,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "PodBridge/0.9.14 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/0.9.14 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -3627,6 +4037,146 @@ public final class PodRuntime {
     public boolean autoReconnect() { return prefBool(KEY_AUTO_RECONNECT, true); }
     public int lowBatteryThreshold() { return prefInt(KEY_LOW_BATTERY, 20); }
     public boolean island() { return prefBool(KEY_ISLAND, false); }
+    public boolean developerMode() { return prefBool(KEY_DEV_MODE, false); }
+
+    public void setDeveloperMode(boolean v) {
+        prefs.edit().putBoolean(KEY_DEV_MODE, v).apply();
+        diag("developerMode=" + v);
+        notifyChanged();
+    }
+
+    /** Appends a compact timestamped event to the in-memory diagnostic ring. */
+    public void diag(String msg) {
+        if (msg == null) return;
+        String line;
+        try {
+            line = new SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT).format(new Date()) + " " + msg;
+        } catch (Throwable t) {
+            line = msg;
+        }
+        synchronized (diagEvents) {
+            diagEvents.addLast(line);
+            while (diagEvents.size() > 240) diagEvents.removeFirst();
+        }
+    }
+
+    public List<String> diagEvents() {
+        synchronized (diagEvents) {
+            return new ArrayList<>(diagEvents);
+        }
+    }
+
+    /** Text summary of runtime state for developer mode / crash reports. No keys or tokens. */
+    public String diagReport() {
+        StringBuilder sb = new StringBuilder();
+        String appVersion = "";
+        try {
+            appVersion = app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName;
+        } catch (Throwable ignored) {
+        }
+        sb.append("App: ").append(appVersion).append(" (").append(app.getPackageName()).append(")\n");
+        sb.append("设备: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+                .append(" · Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT)
+                .append(") · ROM ").append(phoneOsLabel()).append(" · incremental=").append(Build.VERSION.INCREMENTAL)
+                .append('\n');
+        sb.append("连接: mode=").append(thirdPartyMode ? "third-party" : xiaomiMode ? "xiaomi" : demoMode ? "demo" : "airpods")
+                .append(" state=").append(connection)
+                .append(" error=").append(error == null ? "" : error)
+                .append(" address=").append(Diag.maskAddress(address))
+                .append(" reconnectAttempt=").append(reconnectAttempt)
+                .append(" userDisconnected=").append(userDisconnected)
+                .append(" developerMode=").append(developerMode()).append('\n');
+        if (thirdPartyMode) {
+            ThirdPartyState ts = thirdPartySnap;
+            sb.append("第三方耳机: brand=").append(ts.brandKey).append(" name=").append(ts.name)
+                    .append(" address=").append(Diag.maskAddress(ts.address))
+                    .append(" battery=").append(ts.battery).append(" gattConnected=").append(ts.gattConnected)
+                    .append(" manufacturer=").append(ts.manufacturer).append(" model=").append(ts.model)
+                    .append(" firmware=").append(ts.firmware).append(" serial=").append(Diag.maskSerial(ts.serial))
+                    .append(" error=").append(ts.error).append('\n');
+        } else if (xiaomiMode) {
+            XiaomiState xs = xiaomiSnap;
+            sb.append("小米耳机: name=").append(xs.name).append(" version=").append(xs.version)
+                    .append(" serial=").append(Diag.maskSerial(xs.serial))
+                    .append(" vendor=").append(String.format(Locale.ROOT, "%04X", xs.vendor))
+                    .append(" product=").append(String.format(Locale.ROOT, "%04X", xs.product))
+                    .append(" battery=").append(xs.left).append('/').append(xs.right).append('/').append(xs.caseLevel)
+                    .append(" charging=").append(xs.leftCharging).append('/').append(xs.rightCharging).append('/').append(xs.caseCharging)
+                    .append(" noise=").append(xs.noiseMode).append(" level=").append(xs.noiseLevel)
+                    .append(" eq=").append(xs.eqPreset).append(" inEar=").append(xs.inEarRaw)
+                    .append(" touch=").append(xs.touchRaw == null ? "none" : Bytes.hex(xs.touchRaw))
+                    .append(" error=").append(xs.error).append('\n');
+            XiaomiAdvanced adv = xs.adv;
+            sb.append("小米高级: adaptiveSound=").append(adv.adaptiveSound).append(" promptSounds=").append(adv.promptSounds)
+                    .append(" personalizedNoise=").append(adv.personalizedNoise).append(" smartNoise=").append(adv.smartNoise)
+                    .append(" audibilityAdapt=").append(adv.audibilityAdapt).append(" scene=").append(adv.sceneMode)
+                    .append(" spatial=").append(adv.spatialMode).append(" immersion=").append(adv.immersion)
+                    .append(" callAnswer=").append(adv.callAnswer).append(" promptVol=").append(adv.promptVolume)
+                    .append(" fit=").append(adv.fitSupport).append('/').append(adv.fitLeft).append('/').append(adv.fitRight)
+                    .append(" running=").append(adv.fitRunning).append(" cycle=").append(adv.cycleLeft).append('/').append(adv.cycleRight)
+                    .append(" assistantWake=").append(adv.assistantWake).append(" dialogue=").append(adv.dialogueDuration)
+                    .append(" spatialRaw=").append(adv.spatialAudioRaw).append(" personalSpatial=").append(adv.personalSpatialReady).append('/').append(adv.personalSpatialOn)
+                    .append(" swim=").append(adv.swimLength)
+                    .append(" caseVol=").append(adv.caseVolumes[0]).append('/').append(adv.caseVolumes[1]).append('/').append(adv.caseVolumes[2])
+                    .append(" caseSteps=").append(adv.caseSteps[0]).append('/').append(adv.caseSteps[1]).append('/').append(adv.caseSteps[2])
+                    .append(" customEq=").append(xs.customEq == null ? "none" : xs.customEq.bandCount + "x" + xs.customEq.maxDb)
+                    .append('\n');
+        } else {
+            Session.State st = state;
+            Models.Model m = st.model();
+            sb.append("AirPods: name=").append(st.name()).append(" model=").append(m == null ? "?" : m.kind + "/" + m.name)
+                    .append(" firmware=").append(st.firmwareVersion()).append(" serial=").append(Diag.maskSerial(st.serialNumber()))
+                    .append(" battery=")
+                    .append(st.batteryLeft == null ? "-" : st.batteryLeft.level).append('/')
+                    .append(st.batteryRight == null ? "-" : st.batteryRight.level).append('/')
+                    .append(st.batteryCase == null ? "-" : st.batteryCase.level).append('/')
+                    .append(st.batterySingle == null ? "-" : st.batterySingle.level)
+                    .append(" mode=").append(st.listeningMode()).append(" ear=").append(st.earSummary())
+                    .append(" info=").append(maskedInfo(st.infoFields)).append('\n');
+            sb.append("ATT: tried=").append(attTried).append(" checking=").append(attChecking)
+                    .append(" available=").append(attAvailable).append(" error=").append(attError == null ? "" : attError)
+                    .append(" loud=").append(attHasLoud).append('/').append(attLoudEnabled)
+                    .append(" trans=").append(attHasTransparency).append(" hearing=").append(attHasHearing).append('\n');
+        }
+        HrState hr = hrCached;
+        sb.append("心率: enabled=").append(hrEnabled).append(" status=").append(hr == null ? "?" : hr.status)
+                .append(" bpm=").append(hr == null ? -1 : hr.bpm).append(" samples=").append(hr == null || hr.samples == null ? 0 : hr.samples.size())
+                .append(" error=").append(hr == null || hr.error == null ? "" : hr.error)
+                .append(" genericBle=").append(hasGenericBleHeartRate() ? (genericBleHeartRateName() + "@" + Diag.maskAddress(genericBleHeartRateAddress())) : "none")
+                .append(" bleActive=").append(heartRateBleActive()).append('\n');
+        sb.append("固件: busy=").append(firmwareBusy).append(" msg=").append(firmwareMessage)
+                .append(" checkedAt=").append(firmwareCheckedAt).append('\n');
+        try {
+            Firmware.Result ar = appleFirmwareResult();
+            sb.append("  Apple: ").append(ar.status).append(" current=").append(ar.current).append(" latest=").append(ar.latest).append(" src=").append(ar.source).append('\n');
+            Firmware.Result xr = xiaomiFirmwareResult();
+            sb.append("  Xiaomi: ").append(xr.status).append(" current=").append(xr.current).append(" latest=").append(xr.latest).append(" src=").append(xr.source).append('\n');
+        } catch (Throwable t) {
+            sb.append("  firmware lookup failed: ").append(t).append('\n');
+        }
+        try {
+            AppUpdater.State us = AppUpdater.get(app).state();
+            sb.append("更新: current=").append(us.currentVersion).append(" latest=").append(us.latestVersion)
+                    .append(" hasUpdate=").append(us.hasUpdate).append(" downloading=").append(us.downloading)
+                    .append(" progress=").append(us.progress).append(" ready=").append(us.readyToInstall)
+                    .append(" canInstall=").append(us.canInstallPackages).append(" error=").append(us.error).append('\n');
+        } catch (Throwable t) {
+            sb.append("更新状态读取失败: ").append(t).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private static String maskedInfo(List<String> info) {
+        if (info == null || info.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < info.size(); i++) {
+            if (sb.length() > 0) sb.append('|');
+            String v = info.get(i);
+            if (i == 3 || i == 8 || i == 9) v = Diag.maskSerial(v);
+            sb.append(v == null ? "" : v);
+        }
+        return sb.toString();
+    }
     /** 0 = follow system, 1 = light, 2 = dark. */
     public int appearance() { return prefInt(KEY_APPEARANCE, 0); }
 
@@ -3743,7 +4293,7 @@ public final class PodRuntime {
         if (addr == null || addr.isEmpty()) return;
         try {
             String n = device == null ? null : device.getName();
-            if (XiaomiProtocol.isXiaomiName(n)) {
+            if (XiaomiProtocol.isXiaomiName(n) || Brands.isThirdParty(Brands.detect(n))) {
                 prefs.edit().putString(KEY_NAME, n).apply();
                 rememberProfile(addr, n, null, null);
             }
@@ -3828,6 +4378,19 @@ public final class PodRuntime {
         try {
             Session.State st = state;
             JSONObject o = new JSONObject();
+            if (thirdPartyMode) {
+                ThirdPartyState ts = thirdPartySnap;
+                o.put("name", ts.displayName());
+                o.put("connected", connection == Connection.CONNECTED);
+                o.put("connecting", connection == Connection.CONNECTING);
+                o.put("mode", 0);
+                o.put("ear", "unknown");
+                if (ts.battery >= 0) o.put("single", ts.battery);
+                o.put("at", System.currentTimeMillis());
+                prefs.edit().putString(KEY_WIDGET, o.toString()).apply();
+                PodWidgets.updateAll(app);
+                return;
+            }
             if (xiaomiMode) {
                 XiaomiState xs = xiaomiSnap;
                 o.put("name", xs.displayName());
@@ -3895,15 +4458,54 @@ public final class PodRuntime {
         return a != null && a.isEnabled();
     }
 
+    private static String makerLower() {
+        return Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase(Locale.ROOT);
+    }
+
+    private static String incrementalLower() {
+        return Build.VERSION.INCREMENTAL == null ? "" : Build.VERSION.INCREMENTAL.toLowerCase(Locale.ROOT);
+    }
+
     public static boolean isHyperOs() {
-        String maker = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase(Locale.ROOT);
+        String maker = makerLower();
         if (maker.equals("xiaomi") || maker.equals("redmi")) return true;
-        String inc = Build.VERSION.INCREMENTAL == null ? "" : Build.VERSION.INCREMENTAL.toLowerCase(Locale.ROOT);
+        String inc = incrementalLower();
         return inc.contains("hyperos") || inc.contains("miui");
+    }
+
+    public static boolean isColorOs() {
+        String maker = makerLower();
+        if (maker.equals("oppo") || maker.equals("oneplus") || maker.equals("realme")) return true;
+        String inc = incrementalLower();
+        return inc.contains("coloros") || inc.contains("realmeui") || inc.contains("oxygenos");
+    }
+
+    public static boolean isHarmonyOs() {
+        String maker = makerLower();
+        if (maker.equals("huawei") || maker.equals("honor")) return true;
+        String inc = incrementalLower();
+        return inc.contains("harmony") || inc.contains("magic");
+    }
+
+    public static boolean isOriginOs() {
+        String maker = makerLower();
+        if (maker.equals("vivo") || maker.equals("iqoo")) return true;
+        String inc = incrementalLower();
+        return inc.contains("originos") || inc.contains("funtouch");
+    }
+
+    /** Human-readable phone ROM name used by the permission center. */
+    public static String phoneOsLabel() {
+        if (isHyperOs()) return "HyperOS 4";
+        if (isColorOs()) return "ColorOS";
+        if (isHarmonyOs()) return "HarmonyOS";
+        if (isOriginOs()) return "OriginOS";
+        return "Android";
     }
 
     public void autoConnectIfEnabled() {
         if (demoMode) return;
+        diag("autoConnectIfEnabled");
         if (!autoConnect()) return;
         String saved = prefStr(KEY_ADDRESS, null);
         if (saved == null || saved.isEmpty()) return;
@@ -3913,6 +4515,7 @@ public final class PodRuntime {
     }
 
     private void failConnect(String message) {
+        diag("failConnect: " + message);
         error = message;
         connection = Connection.DISCONNECTED;
         PodNotify.clear(app);
@@ -3923,6 +4526,7 @@ public final class PodRuntime {
 
     public void connect(String target) {
         if (demoMode) clearDemo();
+        diag("connect target=" + Diag.maskAddress(target));
         if (target == null || target.isEmpty() || connection == Connection.CONNECTING) return;
         final BluetoothAdapter adapter = adapter();
         if (adapter == null) {
@@ -3941,6 +4545,11 @@ public final class PodRuntime {
             connectXiaomi(target, adapter);
             return;
         }
+        Brands.Brand tpBrand = resolveThirdPartyBrand(target);
+        if (tpBrand != null) {
+            connectThirdParty(target, adapter, tpBrand);
+            return;
+        }
         if (xiaomiMode) {
             xiaomiMode = false;
             cancelXiaomiPoll();
@@ -3949,6 +4558,13 @@ public final class PodRuntime {
                 xRinging = false;
                 xError = null;
                 xiaomiSnap = buildXiaomiLocked();
+            }
+        }
+        if (thirdPartyMode) {
+            thirdPartyMode = false;
+            thirdPartyClient.close();
+            synchronized (thirdPartyLock) {
+                resetThirdPartyLocked("");
             }
         }
         clearReconnect();
@@ -3986,6 +4602,7 @@ public final class PodRuntime {
 
     /** User-initiated disconnect: cancels reconnects and stops the service. */
     public void disconnect() {
+        diag("disconnect");
         if (demoMode) {
             clearDemo();
             return;
@@ -4003,6 +4620,14 @@ public final class PodRuntime {
             xRinging = false;
             xError = null;
             xiaomiSnap = buildXiaomiLocked();
+        }
+        thirdPartyClient.close();
+        synchronized (thirdPartyLock) {
+            tpGattConnected = false;
+            tpError = "";
+            tpBattery = -1;
+            tpUpdatedAt = System.currentTimeMillis();
+            thirdPartySnap = buildThirdPartyLocked();
         }
         gestureActive = false;
         gestureStatus = "";
@@ -4032,6 +4657,7 @@ public final class PodRuntime {
         connection = Connection.CONNECTED;
         error = null;
         reconnectAttempt = 0;
+        diag("airpods L2CAP open");
         state = s.state.copy();
         hrConn = new HeartRate.Connection();
         hrRetryCount = 0;
@@ -4242,6 +4868,7 @@ public final class PodRuntime {
 
     private void handleClosed(String reason) {
         if (connection == Connection.DISCONNECTED && session == null) return; // already handled
+        diag("airpods closed: " + reason);
         Session s = session;
         boolean wasConnected = connection == Connection.CONNECTED;
         boolean wasConnecting = connection == Connection.CONNECTING;
@@ -4304,6 +4931,7 @@ public final class PodRuntime {
 
     // ---- commands ----------------------------------------------------------
     public void apply(int id, int... value) {
+        if (thirdPartyMode) return;
         if (demoMode) {
             Session.State st = state.copy();
             Controls.Command cmd = new Controls.Command(id, value);
@@ -4323,6 +4951,7 @@ public final class PodRuntime {
     }
 
     public void toggle(int id, boolean on) {
+        if (thirdPartyMode) return;
         if (id == Controls.PPE_TOGGLE_CONFIG) apply(id, on ? 1 : 0);
         else apply(id, on ? 1 : 2);
     }
@@ -4332,6 +4961,7 @@ public final class PodRuntime {
     }
 
     public void cycleListeningMode() {
+        if (thirdPartyMode) return;
         if (xiaomiMode) {
             int cur;
             synchronized (xiaomiLock) {
@@ -4358,6 +4988,10 @@ public final class PodRuntime {
     }
 
     public void rename(String name) {
+        if (thirdPartyMode) {
+            renameThirdParty(name);
+            return;
+        }
         if (demoMode) {
             String trimmed = name == null ? "" : name.trim();
             Session.State st = state.copy();
@@ -4376,6 +5010,7 @@ public final class PodRuntime {
     }
 
     public void setEq(boolean enabled, int low, int mid, int high) {
+        if (thirdPartyMode) return;
         if (demoMode) {
             Session.State st = state.copy();
             st.hasEq = true;
@@ -4397,6 +5032,7 @@ public final class PodRuntime {
     }
 
     public void setTone(boolean phone, boolean media, float[] eq) {
+        if (thirdPartyMode) return;
         if (demoMode) {
             Session.State st = state.copy();
             st.hasPme = true;
@@ -4417,6 +5053,7 @@ public final class PodRuntime {
     }
 
     public void request(int req) {
+        if (thirdPartyMode) return;
         if (demoMode) {
             notifyChanged();
             return;
@@ -4428,6 +5065,10 @@ public final class PodRuntime {
     }
 
     public void refresh() {
+        if (thirdPartyMode) {
+            refreshThirdParty();
+            return;
+        }
         if (demoMode) {
             notifyChanged();
             return;
@@ -4444,7 +5085,7 @@ public final class PodRuntime {
 
     /** Hands the last [max] packet-log entries to [cb] on the main thread. */
     public void packetLog(int max, java.util.function.Consumer<List<Session.LogEntry>> cb) {
-        if (demoMode) {
+        if (demoMode || thirdPartyMode) {
             main.post(() -> {
                 try {
                     cb.accept(Collections.emptyList());
@@ -4471,6 +5112,20 @@ public final class PodRuntime {
     private void updateNotification() {
         if (demoMode) return;
         Connection c = connection;
+        if (thirdPartyMode) {
+            ThirdPartyState ts = thirdPartySnap;
+            if (c == Connection.CONNECTED) {
+                String text = ts.battery >= 0 ? "电量 " + ts.battery + "%" : "已连接";
+                PodNotify.show(app, ts.displayName(), text, ts.battery);
+            } else if (c == Connection.CONNECTING) {
+                PodNotify.show(app, "TingLan", "正在连接 " + ts.displayName() + "…");
+            } else if (error != null && error.contains("重连")) {
+                PodNotify.show(app, "TingLan", error);
+            } else {
+                PodNotify.clear(app);
+            }
+            return;
+        }
         if (xiaomiMode) {
             XiaomiState xs = xiaomiSnap;
             if (c == Connection.CONNECTED) {
@@ -4488,9 +5143,9 @@ public final class PodRuntime {
                 if (minLevel < 0) minLevel = xs.caseLevel;
                 PodNotify.show(app, xs.displayName(), text, minLevel);
             } else if (c == Connection.CONNECTING) {
-                PodNotify.show(app, "PodBridge", "正在连接小米耳机…");
+                PodNotify.show(app, "TingLan", "正在连接小米耳机…");
             } else if (error != null && error.contains("重连")) {
-                PodNotify.show(app, "PodBridge", error);
+                PodNotify.show(app, "TingLan", error);
             } else {
                 PodNotify.clear(app);
             }
@@ -4512,9 +5167,9 @@ public final class PodRuntime {
             if (text.isEmpty()) text = "已连接";
             PodNotify.show(app, st.name(), text, st.headlineBattery());
         } else if (c == Connection.CONNECTING) {
-            PodNotify.show(app, "PodBridge", "正在连接…");
+            PodNotify.show(app, "TingLan", "正在连接…");
         } else if (error != null && error.contains("重连")) {
-            PodNotify.show(app, "PodBridge", error);
+            PodNotify.show(app, "TingLan", error);
         } else {
             PodNotify.clear(app);
         }
@@ -4669,6 +5324,8 @@ public final class PodRuntime {
         if (demoMode) {
             if (xiaomiMode) {
                 out.add(new DeviceEntry("Redmi Buds 6（演示）", address == null ? "DEMO-XIAOMI" : address, false, Boolean.TRUE, true));
+            } else if (thirdPartyMode) {
+                out.add(new DeviceEntry("OPPO Enco X3（演示）", address == null ? "DEMO-OPPO" : address, false, Boolean.TRUE, false));
             } else {
                 out.add(new DeviceEntry("AirPods Pro（演示）", address == null ? "DEMO" : address, true, Boolean.TRUE, false));
             }
@@ -4684,8 +5341,10 @@ public final class PodRuntime {
             devices.sort((x, y) -> {
                 String nx = x.getName() == null ? "" : x.getName();
                 String ny = y.getName() == null ? "" : y.getName();
-                int rx = isAirpods(nx) ? 2 : XiaomiProtocol.isXiaomiName(nx) ? 1 : 0;
-                int ry = isAirpods(ny) ? 2 : XiaomiProtocol.isXiaomiName(ny) ? 1 : 0;
+                int rx = isAirpods(nx) ? 3 : XiaomiProtocol.isXiaomiName(nx) ? 2
+                        : Brands.isThirdParty(Brands.detect(nx)) ? 1 : 0;
+                int ry = isAirpods(ny) ? 3 : XiaomiProtocol.isXiaomiName(ny) ? 2
+                        : Brands.isThirdParty(Brands.detect(ny)) ? 1 : 0;
                 if (rx != ry) return ry - rx;
                 boolean cx = Boolean.TRUE.equals(connStates.get(x.getAddress()));
                 boolean cy = Boolean.TRUE.equals(connStates.get(y.getAddress()));
@@ -4717,7 +5376,7 @@ public final class PodRuntime {
     }
 
     private void updateScanOnMain() {
-        if (demoMode || xiaomiMode) {
+        if (demoMode || xiaomiMode || thirdPartyMode) {
             scanner.stop();
             lidOpen = false;
             return;
@@ -4912,6 +5571,11 @@ public final class PodRuntime {
         resetAppleAtt();
         bleHrClient.stop();
         stopDemoHr();
+        thirdPartyClient.close();
+        thirdPartyMode = false;
+        synchronized (thirdPartyLock) {
+            resetThirdPartyLocked("");
+        }
         hrEnabled = false;
         synchronized (hrLock) {
             hrClearDataLocked();
@@ -4997,6 +5661,11 @@ public final class PodRuntime {
         cancelFitTimers();
         demoMode = true;
         xiaomiMode = false;
+        thirdPartyClient.close();
+        thirdPartyMode = false;
+        synchronized (thirdPartyLock) {
+            resetThirdPartyLocked("");
+        }
         resetAppleAtt();
         cancelPoll();
         cancelXiaomiPoll();
@@ -5034,6 +5703,53 @@ public final class PodRuntime {
         notifyChanged();
     }
 
+    /** Debug builds only: synthetic OPPO Enco state to preview the third-party UI. */
+    public void enableThirdPartyDemoState() {
+        cancelFitTimers();
+        demoMode = true;
+        xiaomiMode = false;
+        resetAppleAtt();
+        cancelPoll();
+        cancelXiaomiPoll();
+        bleHrClient.stop();
+        xiaomiClient.close();
+        thirdPartyClient.close();
+        client.close();
+        session = null;
+        stopDemoHr();
+        hrEnabled = false;
+        synchronized (hrLock) {
+            hrClearDataLocked();
+            hrStatus = HrStatus.OFF;
+            hrCached = buildHrSnapshotLocked();
+        }
+        userDisconnected = false;
+        finding = false;
+        scanRssi = 0;
+        scanRssiAt = 0;
+        error = null;
+        address = "DEMO-OPPO";
+        thirdPartyMode = true;
+        thirdPartyBrand = Brands.key(Brands.Brand.OPPO);
+        state = new Session.State();
+        connection = Connection.CONNECTED;
+        synchronized (thirdPartyLock) {
+            tpName = "OPPO Enco X3";
+            tpAddress = "DEMO-OPPO";
+            tpManufacturer = "OPPO";
+            tpModel = "ETEE1";
+            tpFirmware = "1.0.0.120";
+            tpSerial = "DEMO-OPPO-0001";
+            tpError = "";
+            tpBattery = 76;
+            tpGattConnected = true;
+            tpUpdatedAt = System.currentTimeMillis();
+            thirdPartySnap = buildThirdPartyLocked();
+        }
+        persistWidgetSnapshot();
+        notifyChanged();
+    }
+
     /**
      * Debug builds only: populates a realistic connected state so every
      * connected-only page can be inspected on an emulator without AirPods.
@@ -5043,6 +5759,11 @@ public final class PodRuntime {
         cancelFitTimers();
         demoMode = true;
         xiaomiMode = false;
+        thirdPartyClient.close();
+        thirdPartyMode = false;
+        synchronized (thirdPartyLock) {
+            resetThirdPartyLocked("");
+        }
         cancelXiaomiPoll();
         bleHrClient.stop();
         xiaomiClient.close();
@@ -5074,7 +5795,19 @@ public final class PodRuntime {
         bleHrClient.stop();
         cancelXiaomiPoll();
         xiaomiClient.close();
+        thirdPartyClient.close();
         xiaomiMode = BRAND_XIAOMI.equals(prefStr(KEY_BRAND, ""));
+        Brands.Brand savedBrand = Brands.fromKey(prefStr(KEY_BRAND, ""));
+        boolean tpSaved = Brands.isThirdParty(savedBrand);
+        synchronized (thirdPartyLock) {
+            resetThirdPartyLocked(tpSaved ? Brands.key(savedBrand) : "");
+            if (tpSaved) {
+                tpName = prefStr(KEY_NAME, "");
+                tpAddress = prefStr(KEY_ADDRESS, "");
+                thirdPartySnap = buildThirdPartyLocked();
+            }
+        }
+        thirdPartyMode = tpSaved;
         synchronized (xiaomiLock) {
             xName = prefStr(KEY_NAME, "小米耳机");
             xVersion = null;

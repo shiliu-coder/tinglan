@@ -3,7 +3,7 @@ package com.podbridge.app;
 import android.service.notification.NotificationListenerService;
 
 /**
- * Minimal notification listener. Its only purpose is to grant PodBridge the
+ * Minimal notification listener. Its only purpose is to grant TingLan the
  * MediaSessionManager trusted-controller capability (without the signature
  * MEDIA_CONTENT_CONTROL permission): that is how ear detection and stem presses
  * play / pause / skip the currently active media app on modern Android.

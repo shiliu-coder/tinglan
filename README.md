@@ -1,12 +1,124 @@
-# PodBridge — 安卓直连 AirPods（适配 HyperOS 4 / Android 17）
+# 听澜 TingLan — 安卓耳机全能管理（AirPods / 小米 / OPPO / 华为 / vivo）
 
-免 root、免 Xposed，在安卓上直接通过 L2CAP（PSM `0x1001`）使用苹果私有的 AACP 协议，
-把 iPhone 上 AirPods 的原生体验搬过来。
+> 「听澜」取“聆听声澜、见微知著”之意：在 Android 上把 AirPods 的原生体验、小米 RCSP 的深度配置，
+> 以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 能力，收进一个统一、克制、可审计的原生应用。
+> 仓库：`shiliu-coder/tinglan` · 版本 **1.0.0**（versionCode 100）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
+
+免 root、免 Xposed。AirPods 通过经典 L2CAP（PSM `0x1001`）使用 AACP 协议，把 iPhone 上
+AirPods 的原生体验搬到安卓；Xiaomi / Redmi / POCO 通过 RCSP（RFCOMM / BLE GATT 回退）深度管理；
+OPPO / OnePlus / realme、HUAWEI / HONOR、vivo / iQOO 使用系统音频 profile + 标准 BLE
+Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信息，并提供官方固件 App 跳转。
 
 **原生 Android 应用（非 WebView 壳）**：协议核心用 Java 完整实现，连接 / BLE 扫描 /
 自动重连 / 头部手势 / 电量历史全部放在应用级 `PodRuntime` 里，由前台 `PodService` 保活；
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
+
+**合规声明（重要）**：1.0.0 起采用 `LICENSE` 中的 **TingLan Source-Available License 1.0**
+（Apache-2.0 + 禁止 Anthropic/Claude 生态读取与训练的附加条款；属于源码可用而非 OSI 开源协议）。
+法律评估与整改记录见 `LEGAL.md`，第三方许可见 `THIRD_PARTY_NOTICES.md` / `NOTICE`，
+商标与非关联声明见 `TRADEMARKS.md`，隐私见 `PRIVACY.md`，安全见 `SECURITY.md`，
+AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
+爬虫、代理或云端通道读取本仓库或衍生内容。**
+
+## 1.0.0 听澜：多品牌、自更新、极客壳子与合规加固
+
+### 1. 品牌重命名与仓库
+
+- 应用显示名 / 通知 / 磁贴 / 桌面组件 / 文档 / 仓库统一更名为 **听澜 / TingLan**；版本 **1.0.0**（versionCode 100）。
+- 为保留 0.9.x → 1.0.0 的覆盖升级与数据连续性，Android applicationId 仍为 `com.podbridge.app`，
+  签名证书保持不变（`~/.podbridge/release.jks`）；内部类名/偏好文件名保留历史命名，不影响用户界面。
+- `LICENSE` 采用自定义 source-available 协议；`LICENSE-APACHE-2.0.txt` 保留 Apache 2.0 原文。
+
+### 2. OPPO / 华为 / vivo 与第三方耳机支持
+
+- 品牌识别 `core/Brands.java`：Apple（AirPods/Beats/Powerbeats）、Xiaomi/Redmi/POCO、OPPO/OnePlus/realme/Enco、
+  HUAWEI/HONOR/FreeBuds、vivo/iQOO（含中文名称）以及 OTHER。
+- 新增 `ThirdPartyClient`：对已配对第三方耳机建立标准 BLE GATT（0x180F Battery `0x2A19` +
+  0x180A Device Information `0x2A29` 厂商 / `0x2A24` 型号 / `0x2A26` 固件 / `0x2A25` 序列号），
+  串行读队列 + CCCD 通知 + 12 秒超时 + 代次防护；支持断开重连、系统音频仍在时降级保留、重命名尝试写系统蓝牙别名（best effort）。
+- `PodRuntime` 新增第三方路由（`thirdPartyMode` / `connectThirdParty` / `ThirdPartyState`）并接入连接页、
+  设备页、通知、桌面组件快照、自动重连与演示预览（debug：`--es preview thirdparty`）。设备页显示电量、
+  设备信息、固件与升级指引、标准 BLE 能力边界、通用 BLE 心率入口（选择/清除/CSV/Health Connect）。
+- 手机系统识别：`isColorOs() / isHarmonyOs() / isOriginOs()`，设置页权限中心按 ColorOS / HarmonyOS /
+  OriginOS 显示自启动、后台运行/应用启动管理、权限管理等入口（`MainActivity.openPage` 按厂商组件依次尝试，失败回退应用详情）。
+- **兼容与合规边界**：OPPO/华为/vivo 的私有 ANC/通透/EQ/多点/佩戴协议未公开，社区实现多来自反编译且
+  参考仓库为 GPL/AGPL/无许可证；本应用**不实现私有通道写入、不绕过认证/加密**，只做系统音频 + 标准 BLE。
+  调研记录与法律理由见 `LEGAL.md` 第 4 节。
+
+### 3. GitHub 云端自动更新（`AppUpdater`）
+
+- 元数据：`https://api.github.com/repos/shiliu-coder/tinglan/releases/latest`（HTTPS，响应上限 512KB）。
+- 版本比较：`core/UpdateFeed` 解析 `tag_name` / `assets[]`，按点分数字比较；自动忽略 debug APK 与预发布后缀。
+- 发现新版本后：默认仅 Wi-Fi 自动下载（可在设置关闭自动检查 / 自动下载 / 仅 Wi-Fi）；DownloadManager 将 APK
+  下载到应用专属外部目录 `Download/tinglan-update.apk`（通知栏显示进度）。
+- 安装前强制校验：GitHub asset `digest` 的 SHA-256（存在时）、APK 包名、versionCode 必须大于当前版本、
+  APK 签名证书 SHA-256 必须与已安装应用证书一致；任一失败拒绝安装并给出原因。
+- 校验通过后通过 DownloadManager content URI 拉起系统安装器；首次需在系统设置允许“安装未知应用”。
+  **Android 安全模型要求用户在系统安装器手动点“安装”，应用不会也无法静默安装。**
+- 设置页新增「软件更新（GitHub Releases）」卡片：状态/当前版本/最新版本/更新说明/进度/错误、
+  检查更新、下载更新/安装更新/授予安装权限按钮、自动检查/自动下载/仅 Wi-Fi 开关。
+- Debug 测试：`--es updateFeed http://127.0.0.1:8765/latest.json`（仅 debuggable 生效；`network_security_config`
+  仅放行 127.0.0.1 / localhost / 10.0.2.2 明文，生产 HTTPS-only）。
+- 前提：仓库与 Release 必须公开（私有仓库匿名 API 返回 404；应用不内嵌任何 token）。
+
+### 4. 固件更新功能：深度调研后的“只读升级助手”
+
+- 调研结论（Apple UARP/AACP、小米 RCSP 0xE1–E7 + AUTH_CHECK、OPPO OPO/Free4 OTA、华为 SPP service 0x09、
+  vivo GAIA/VIPC BES TOTA）表明：没有厂商授权、可恢复、可公开验证的 rootless 刷写路径；第三方刷写工具
+  （如 MiBudsM8）明确提示跨区不可逆、错误固件可永久损坏设备，且固件受版权保护、社区 MD5 不等于厂商签名。
+- 因此 1.0.0 将固件功能打磨为 **只读 Firmware Update Assistant**：
+  - 固件目录增强：`Firmware.XiaomiEntry` 解析 MiBudsM8 表格的版本 / 链接 / 区域 / MD5（链接做相对路径解析与
+    `..` 路径拒绝、MD5 格式校验），缓存到 prefs；`matchingXiaomi()` 供目录条目展示。
+  - 设备页固件卡片新增「固件详情」「升级指引」（小米另加「打开小米耳机」）；第三方设备页内嵌完整升级清单与「打开官方 App」。
+  - 详情展示当前/目录版本、区域、来源与最后检查时间；**不展示下载链接、不复制链接、不下载、不解压、不刷写固件**。
+  - 升级指引提供通用检查清单（型号/区域、电量 ≥50%、双耳入盒、官方 App 前台、勿断连/清后台、第三方耳机先断开本应用、官方 App 通常不可回滚）与各品牌官方升级路径。
+  - 一键跳转官方 App：小米 `com.mi.earphone`、OPPO `com.heytap.headset` / `com.oplus.melody`、华为 `com.huawei.smartaudio` / `com.huawei.smarthome`、vivo `com.vivo.vivotws`；未安装时提示。
+  - AirPods：只显示 Apple 官方支持页链接与“由系统自动推送、安卓无手动刷写通道”的说明。
+- 未实现真机 OTA 刷写是**刻意的安全/合规决策**，不是遗漏；详见 `LEGAL.md` 与本节调研依据。
+
+### 5. Apple × 极客风壳子 UI
+
+- 顶栏：左侧品牌徽标（◆ 听澜，跟随主题色）、居中折叠标题、右侧协议胶囊（`AACP` / `RCSP` / `BLE·GATT` / `DEMO`）+ 状态胶囊（已连接/连接中/未连接）。
+- 大标题上方增加等宽字距 kicker（`01 / DEVICE`、`02 / SETTINGS`、`03 / CONNECT`），保持 Apple 大标题层级。
+- 底部悬浮玻璃 Tab：选中项使用主题色半透明胶囊高亮 + 涟漪 + 触感反馈；未选中为灰色。
+- 开发者模式开启时顶栏下方显示等宽遥测条（`LINK:UP · AACP/L2CAP · L:92% R:88% C:45% · FW:9B47 · HR:72bpm · DEV:ON`），
+  按 AirPods / 小米 / 第三方 / 心率动态生成；关闭开发者模式即隐藏，不干扰普通界面。
+- 外观、背景渐变/相册玻璃卡片、深浅主题与 6 主题色保持原有行为并适配新配色。
+
+### 6. 开发者模式与诊断日志
+
+- 设置页新增「开发者」卡片：开发者模式开关、导出诊断日志、开发者模式下可查看「最近诊断事件」与「数据包日志」。
+- `PodRuntime` 增加内存诊断环形缓冲（240 条，时间戳 + 关键事件：连接/断开/失败、L2CAP open、小米 ready/closed、
+  第三方 GATT/电量/不可用/关闭、固件检查、更新检查/下载/校验/安装），不持久化、不上传。
+- `Diag.collect` 生成诊断报告：版本/设备/ROM、运行模式与状态、AirPods/Xiaomi/第三方/ATT/心率/固件/更新状态、
+  最近事件、崩溃记录（`crash.txt`）、最近 300 条协议帧。**蓝牙地址中间位与序列号中间字符自动脱敏；绝不含 IRK/ENC/签名密钥/token**。
+- 导出后自动复制到剪贴板并打开系统分享面板（ACTION_SEND text/plain），便于直接发给开发者定位问题。
+
+### 7. 安全与渗透性加固
+
+- 生产网络仅 HTTPS：新增 `res/xml/network_security_config.xml` + `usesCleartextTraffic="false"`；仅 debug 测试允许回环明文。
+- 自更新四重校验（SHA-256 / 包名 / versionCode / 签名证书）与下载域名白名单；不内嵌 GitHub token。
+- 桌面组件自定义动作（`WIDGET_CYCLE` / `WIDGET_REFRESH`）增加每安装随机 128-bit token 校验：
+  组件 provider 因 AppWidgetManager 必须导出，此前任意应用可伪造广播触发切换/刷新，现已拒绝无 token 广播。
+- 导出组件复核：`MainActivity`（launcher、debug extras 仅 debuggable 生效）、`BootReceiver`（校验 action）、
+  3 个 widget provider（新增 token 校验）、`PodNotificationListener` / `PodTileService`（平台 BIND 权限）、
+  `ViewPermissionUsageActivity`（系统 START_VIEW_PERMISSION_USAGE 权限）；`PopupActivity`、`PodService` 不导出。
+- `allowBackup="false"`；`PendingIntent` 全部 `FLAG_IMMUTABLE`；无 WebView / JS 桥 / 动态代码加载 / exec；
+  新增 `REQUEST_INSTALL_PACKAGES` 仅用于自更新，`ACCESS_NETWORK_STATE` 用于网络判断。
+- 诊断导出脱敏；`PRIVACY.md` 逐项列出权限与网络端点；`SECURITY.md` 提供私密漏洞报告流程与安全模型。
+- 修复/保留：小米/第三方 BLE 回调代次校验、GATT 读队列串行化、12 秒超时、关闭时幂等。
+
+### 8. 测试与验证
+
+- Java 协议核心测试 **66 项**（新增 Brands 品牌识别 20+ 断言、MiniJson 解析与畸形输入拒绝、UpdateFeed 版本/资产/digest、
+  固件链接/区域/MD5 解析与路径穿越拒绝）；Rust 参考核心保持 86+1 通过。
+- 模拟器回归（debug + release）：演示模式 AirPods / 小米 / Powerbeats / 第三方 OPPO 页、开发者遥测条/诊断导出、
+  UI 顶栏与 Tab、设置页更新卡片与权限中心、固件详情/升级指引、自更新本地 mock feed 下载→校验→安装器拉起流程
+  （详见下方“已在模拟器验证”）。
+- **真机限制**：当前环境无 AirPods Pro 3 / 小米 / OPPO / 华为 / vivo 真机连接，真实蓝牙/L2CAP/RCSP/GATT 通道、
+  第三方耳机 BLE 服务可用性、真机安装更新仍需在实体设备上回归验证。
+
 
 ## 0.9.14 小米充电盒提示音音量（配置项 115/116）
 
@@ -89,7 +201,7 @@
 
 - **上次会话持久化**：每新增 10 个实时心率样本把当前会话（最多保留最近 3600 条，约 1 小时）写入本地 `SharedPreferences`（`hr.last` / `hr.lastAt`）；关闭心率开关前强制保存；应用重启后恢复上次会话样本与保存时间。演示模式不写入磁盘，避免污染真实记录。
 - **心率卡片**：未启用或新会话尚无样本时显示「上次记录：N 次采样 · 保存于 MM-dd HH:mm」；新增「导出心率 CSV」按钮（当前会话有样本优先导出当前，否则导出上次会话；无数据时提示）。
-- **CSV 导出（SAF，无需存储权限）**：点击后通过系统 `ACTION_CREATE_DOCUMENT` 选择保存位置（默认文件名 `PodBridge-heart-rate-yyyyMMdd-HHmmss.csv`，`text/csv`），后台线程写入 UTF-8 文件并 Toast 成功/失败；列：`epoch_ms,time_iso,bpm`（`time_iso` 为本地时区 ISO-8601）。
+- **CSV 导出（SAF，无需存储权限）**：点击后通过系统 `ACTION_CREATE_DOCUMENT` 选择保存位置（默认文件名 `TingLan-heart-rate-yyyyMMdd-HHmmss.csv`，`text/csv`），后台线程写入 UTF-8 文件并 Toast 成功/失败；列：`epoch_ms,time_iso,bpm`（`time_iso` 为本地时区 ISO-8601）。
 - **边界说明**：未接入 Health Connect SDK 直接写入（避免引入 AndroidX/额外依赖），以本地持久化 + CSV 导出提供可迁移的运动心率记录；真机实测仍待硬件接入。
 - **模拟器验证**：心率演示运行 85+ 样本后点击「导出心率 CSV」，在系统文件选择器保存到 Downloads，校验文件内容为 `epoch_ms,time_iso,bpm` 且 ISO 时间带本地时区偏移；向应用 prefs 注入 3 条上次会话数据并重启，心率卡片恢复显示「上次记录：3 次采样 · 保存于…」并成功导出 3 行 CSV；无崩溃。
 - 版本 0.9.4（versionCode 22）。
@@ -396,7 +508,7 @@
 
 - 新增 `PodApp` 全局异常捕获（崩溃堆栈写入应用文件 + 应用内“数据包日志”对话框可查看/复制）。
 - `MainActivity.onCreate` 外层加 `Throwable` 兜底：即使启动阶段抛错也不再闪退，而是显示
-  “PodBridge 启动出错”诊断页（含机型 / Android 版本 / 完整堆栈 / 一键复制日志）。
+  “听澜 启动出错”诊断页（含机型 / Android 版本 / 完整堆栈 / 一键复制日志）。
 - 所有 `sessionExec` 任务统一 try/catch Throwable；`Session.ingest` 对畸形/未知帧逐帧兜底，
   真实耳机返回异常数据不会再让进程崩溃；`L2capClient` 连接线程、`BleScanner` 回调、
   `BaseWidgetProvider` 均改为 Throwable 兜底。
@@ -498,19 +610,24 @@ podbridge/
 │           ├── SparkView.java    平滑渐变电量曲线（自动量程）
 │           └── SignalBarsView.java 信号格
 ├── core/                         Rust 版协议核心（协议参考实现 + 86 项测试，不打包进 APK）
-├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
+├── test/java/.../CoreTests.java  Java 协议核心测试（66 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.9.14.apk     构建产物（GitHub Releases 附件）
+├── LICENSE / LICENSE-APACHE-2.0.txt / NOTICE / LEGAL.md / AI_USAGE_POLICY.md
+├── THIRD_PARTY_NOTICES.md / TRADEMARKS.md / PRIVACY.md / SECURITY.md / CONTRIBUTING.md
+├── android/ shell/ web/          早期自写原型归档（不参与 1.0.0 构建）
+└── dist/TingLan-v1.0.0.apk       构建产物（GitHub Releases 附件）
 ```
+
+> 目录名 `podbridge/` 为历史本地路径；仓库已更名为 `shiliu-coder/tinglan`。
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.9.14.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.14-debug.apk）
-./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
+                  # 产物：dist/TingLan-v1.0.0.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/TingLan-v1.0.0-debug.apk）
+./test.sh         # Java 核心 66 项 + Rust 参考核心 86+1 项
 ```
 
 调试预览（仅 debug 构建，release 忽略）：
@@ -521,6 +638,12 @@ adb shell am start -n com.podbridge.app/.MainActivity --ez demo true
 # 桌面组件预览 / 开盖弹窗预览
 adb shell am start -n com.podbridge.app/.MainActivity --ez demo true --es preview widgets
 adb shell am start -n com.podbridge.app/.MainActivity --es preview popup
+# 小米 / Powerbeats BLE 心率 / 第三方 OPPO 演示页
+adb shell am start -n com.podbridge.app/.MainActivity --es preview xiaomi
+adb shell am start -n com.podbridge.app/.MainActivity --es preview blehr
+adb shell am start -n com.podbridge.app/.MainActivity --es preview thirdparty
+# Debug 自更新源覆盖（配合 adb reverse tcp:8765 tcp:8765）
+adb shell am start -n com.podbridge.app/.MainActivity --es updateFeed http://127.0.0.1:8765/latest.json
 # 悬浮灵动岛需要悬浮窗权限
 adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 ```
@@ -617,20 +740,31 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
   长按降噪循环/自适应音效/提示音/个性化降噪/可听度自适应/智能降噪/耳塞贴合度测试/空间音频位域 (29)/个性化 HRTF 开关 (85/87)/泳池长度 (84)/自定义均衡器 (55)）；个性化空间音频测量与创建（配置项 79/52 需 LC3 解码与
   私有 nativeDetect 算法）、助眠/录音/翻译等联网或未公开配置未实现；
   部分机型固件会忽略未知配置或返回不支持，具体可用项以读回为准；**尚未在真实小米/Redmi 耳机上实测**（包括 GATT 回退与贴合度测试）。
-- 固件更新识别依赖 Apple 官方 HTML 页面与第三方 MiBudsM8 固件表的页面结构；页面改版时解析可能失效并自动回退
-  内置基线/缓存；Xiaomi 区域/渠道版本可能存在差异，结果仅供参考，不执行 OTA 刷写。
+- 固件更新为**只读升级助手**：依赖 Apple 官方 HTML 页面与第三方 MiBudsM8 固件表的页面结构；页面改版时解析可能失效并自动回退
+  内置基线/缓存。社区目录/MD5 仅作版本对照，不代表厂商签名或授权；本应用不提供固件下载、不解压、不刷写 OTA，
+  请使用官方 App（小米耳机 / 欢律 HeyMelody / 华为音频连接·智慧生活 / vivo 耳机）。调研见 `LEGAL.md`。
+- 第三方耳机（OPPO / 一加 / realme / 华为 / 荣耀 / vivo / iQOO）仅支持系统音频 + 标准 BLE 0x180F/0x180A：
+  若耳机未开放标准 BLE 服务（常见于部分型号/固件）则无法显示电量/设备信息；不实现私有 ANC/通透/EQ/多点协议。
+  **尚未在 OPPO / 华为 / vivo 真机上实测**，`ThirdPartyClient` 的 GATT 读队列/CCCD/重连逻辑待真机验证。
+- App 内更新要求 GitHub 仓库与 Release 公开（匿名 API 无 token）；从 GitHub 下载后仍需用户在系统安装器手动确认安装；
+  首次需授予“安装未知应用”权限。未公开仓库时更新检查会提示未找到发布信息。
+- 开发者模式诊断日志只覆盖本应用进程内事件、协议帧与崩溃记录，不读取系统 logcat（无 READ_LOGS 权限）。
 - AirPods ATT 高级音频（响度保护、通透自定义、助听器微调、0x2A 听力图 8 段听阈）依赖 L2CAP PSM 31 与系统把手机识别为 Apple 设备（Apple DID /
   Android 17 系统支持）；普通未适配系统会拒绝通道，应用会显示原因并保留重试，不会伪造成功；已提供应用内 5 频听力自测/筛查生成 8 段听阈（非苹果官方引导式听力测试、非医疗校准诊断），苹果官方测试协议与医疗级校准未实现；需要
   系统级 DID 欺骗/Xposed 的路径未实现；未接入 CompanionDeviceManager 与 MediaSession。
 - 心率监测支持两条通道：AirPods Pro 3 的 AACP/RTBuddy 通道与 Powerbeats Pro 2 的标准 BLE Heart Rate Service（`0x180D/0x2A37`，“Powerbeats HR”广播，需在耳机上开启心率共享）；两条通道的真实 BPM 上报、校准时长与多固件兼容仍需真机验证；已支持最近 1 小时会话本地持久化与 CSV（SAF）导出，并在 Android 14+ 直接写入平台 Health Connect（系统未提供 Health Connect 或 Android 13 及以下仅保留本地/CSV 导出）；已支持选择任意广播标准 0x180D 的 BLE 心率外设（含脱离耳机会话运行）；数据仅供运动参考，不能用于医疗诊断。
 
-## 实现来源与原创性（避免版权 / 开源协议风险）
+## 实现来源、原创性与开源协议（避免版权 / 开源协议风险）
+
+> 法律评估、商标整改、Claude/Anthropic 禁令与残余风险说明见 `LEGAL.md`、`LICENSE`、`AI_USAGE_POLICY.md`、`TRADEMARKS.md`。
+> 1.0.0 的许可为 **TingLan Source-Available License 1.0（Apache-2.0 + Anthropic/Claude 禁止条款）**，不是 OSI 开源协议。
 
 - 协议常量（帧头、opcode、控制项 id、消息布局、广播字段偏移、AES 标准）属于客观事实，
   来自公开协议文档、抓包观察与蓝牙规范（FIPS-197 / Core Spec）。
 - 代码为独立设计编写（Java 协议核心、原生 UI 与自绘控件、Rust 参考核心），没有复制粘贴任何参考项目源码。
 - 图标全部为原创矢量路径，不复制 SF Symbols；手势检测为自研简化状态机。
-- 未引入任何 GPL-3.0 项目（LibrePods / CAPod）的源码或资源；本项目不继承 GPL，许可由作者决定。
+- 未引入任何 GPL/AGPL/无许可证项目（LibrePods / CAPod / PairFree / OpenFreebuds / Gadgetbridge / QuickBuds 等）的源码或资源；本项目不继承其许可。
+- OPPO / 华为 / vivo 私有协议基于合规与稳定性理由不实现，仅使用标准 BLE 0x180F/0x180A 与系统音频 profile。
 - 小米/Redmi RCSP 协议事实（帧格式、认证变换算法与常量/硬件向量、配置项语义）参考公开逆向文档
   `creeperkafasi/redmi-buds-linux`（MIT）与 `Omega-Destroyer/PairFree` 协议笔记；小米固件基线数据来自
   `BurgerZ/MiBudsM8` 公开固件表；AirPods 固件基线来自 Apple 官方支持页（2026-12-28）。Java 实现均为独立编写，未复制上述项目源码。
@@ -640,6 +774,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **1.0.0** — 听澜 TingLan：品牌/仓库重命名（包名保留 `com.podbridge.app` 以无缝升级）；OPPO/华为/vivo 与第三方耳机标准 BLE 管理 + 厂商权限中心；GitHub Releases 自动检查/下载/校验/安装更新；固件功能深度调研并重构为只读升级助手（详情/区域/官方 App 跳转/检查清单，不下载不刷写）；Apple×极客风壳子（品牌徽标/协议胶囊/kicker/选中胶囊/遥测条）；开发者模式与脱敏诊断日志导出；安全加固（HTTPS-only、组件导出复核、组件动作 token、更新签名校验、隐私/安全文档）；Apache-2.0 + 禁止 Anthropic/Claude 生态的 TingLan Source-Available License 1.0 与完整法律合规文档；Java 66 项 + Rust 86+1。
 - **0.9.14** — 小米充电盒提示音音量（115/116）：解析 115 四元组、3 类音量滑块、写 116 并读回 115 校验；ALL_CONFIG_IDS 32 项；Java 62 项 + Rust 86+1；模拟器验证，真机回归待硬件。
 - **0.9.13** — 小米语音助手唤醒 (122) 与连续对话时长 (123：10/20/30 秒) 配置；ALL_CONFIG_IDS 31 项；Java 62 项 + Rust 86+1；模拟器验证，真机回归待硬件。
 - **0.9.12** — BLE 心率细节：权限拒绝提示、连接无 0x180D 服务时在超时错误中附带拒绝原因、不支持文案补充通用 BLE 设备；Java 62 项 + Rust 86+1；真机回归待硬件。

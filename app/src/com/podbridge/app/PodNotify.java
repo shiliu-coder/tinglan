@@ -22,7 +22,7 @@ final class PodNotify {
     private static final String CHANNEL = "podbridge";
     private static final String ALERT_CHANNEL = "podbridge.alerts";
 
-    private static volatile String lastTitle = "PodBridge";
+    private static volatile String lastTitle = "TingLan";
     private static volatile String lastText = "未连接";
     private static volatile int lastLevel = -1;
 
@@ -144,7 +144,7 @@ final class PodNotify {
     }
 
     static void show(Context ctx, String title, String text, int level) {
-        lastTitle = title == null ? "PodBridge" : title;
+        lastTitle = title == null ? "TingLan" : title;
         lastText = text == null ? "" : text;
         lastLevel = level;
         try {
@@ -169,7 +169,7 @@ final class PodNotify {
             PendingIntent pi = PendingIntent.getActivity(ctx, 0, open, PendingIntent.FLAG_IMMUTABLE);
             Notification n = new Notification.Builder(ctx, ALERT_CHANNEL)
                     .setSmallIcon(R.drawable.ic_notification)
-                    .setContentTitle(title == null ? "PodBridge" : title)
+                    .setContentTitle(title == null ? "TingLan" : title)
                     .setContentText(text == null ? "" : text)
                     .setContentIntent(pi)
                     .setAutoCancel(true)

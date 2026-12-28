@@ -68,6 +68,7 @@ public final class CoreTests {
         testAppleAttAndBleHeartRate();
         testXiaomiAdvanced();
         testHearingTest();
+        testBrandsAndUpdateFeed();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -1658,6 +1659,110 @@ public final class CoreTests {
             ok(Firmware.compareVersions("1.1.3.10", "1.1.3.2") > 0, "numeric segment compare");
             ok(Firmware.compareVersions("2.0", "2.0.0.0") == 0, "missing segments are zero");
             ok(Firmware.compareVersions("1.0.9", "1.0.10") < 0, "10 > 9 numerically");
+        });
+        check("firmware Xiaomi table keeps link, region, MD5 and resolves relative URLs", () -> {
+            String md5 = "A7410000000000000000000000000000";
+            String md = "# Redmi Buds 6\n"
+                    + "| VID | PID | Version | Link | Region | MD5 |\n|---|---|---|---|---|---|\n"
+                    + "| 2717 | 509f | 1.1.7.8 | [1.1.7.8](./china/o77cn/o77cn_1.1.7.8.bin) | CHINA | " + md5 + " |\n"
+                    + "| 2717 | 509f | 1.1.8.0 | https://example.com/fw.bin | GLOBAL | not-an-md5 |\n";
+            List<Firmware.XiaomiEntry> parsed = Firmware.parseXiaomiReadme(md);
+            eq(parsed.size(), 1, "one entry per vid:pid");
+            Firmware.XiaomiEntry e = parsed.get(0);
+            eq(e.version, "1.1.8.0", "highest version kept");
+            eq(e.link, "https://example.com/fw.bin", "absolute link kept");
+            eq(e.region, "GLOBAL", "region kept");
+            eq(e.md5, "", "invalid md5 dropped");
+            String md2 = "# Redmi Buds 6\n| 2717 | 509f | 1.1.7.8 | [1.1.7.8](./china/o77cn/o77cn_1.1.7.8.bin) | CHINA | " + md5 + " |\n";
+            Firmware.XiaomiEntry rel = Firmware.parseXiaomiReadme(md2).get(0);
+            eq(rel.link, Firmware.XIAOMI_FW_BASE + "china/o77cn/o77cn_1.1.7.8.bin", "relative link resolved");
+            eq(rel.region, "CHINA", "region");
+            eq(rel.md5, md5.toLowerCase(), "md5 lowered");
+            eq(Firmware.matchingXiaomi("Redmi Buds 6", 0x2717, 0x509F, parsed).size(), 1, "matching entries");
+            eq(Firmware.matchingXiaomi("Other", 0x2717, 0x509F, parsed).size(), 1, "vid:pid priority");
+            String evil = "# X\n| 2717 | 509F | 1.0.0.1 | ../../etc/passwd | R | - |\n";
+            eq(Firmware.parseXiaomiReadme(evil).get(0).link, "", "parent traversal link rejected");
+        });
+    }
+
+    // ---- Brands / JSON / update feed ---------------------------------------
+    static void testBrandsAndUpdateFeed() {
+        check("brand detection for Apple, Xiaomi, OPPO, HUAWEI, vivo", () -> {
+            eq(Brands.detect("AirPods Pro 3"), Brands.Brand.APPLE, "airpods");
+            eq(Brands.detect("Powerbeats Pro 2"), Brands.Brand.APPLE, "beats");
+            eq(Brands.detect("Redmi Buds 6"), Brands.Brand.XIAOMI, "redmi");
+            eq(Brands.detect("小米 Buds 5 Pro"), Brands.Brand.XIAOMI, "xiaomi cn");
+            eq(Brands.detect("OPPO Enco X3"), Brands.Brand.OPPO, "oppo");
+            eq(Brands.detect("OnePlus Buds Pro 3"), Brands.Brand.OPPO, "oneplus");
+            eq(Brands.detect("realme Buds Air 7"), Brands.Brand.OPPO, "realme");
+            eq(Brands.detect("HUAWEI FreeBuds Pro 4"), Brands.Brand.HUAWEI, "huawei");
+            eq(Brands.detect("荣耀亲选耳机"), Brands.Brand.HUAWEI, "honor cn");
+            eq(Brands.detect("vivo TWS 4"), Brands.Brand.VIVO, "vivo");
+            eq(Brands.detect("iQOO TWS 2"), Brands.Brand.VIVO, "iqoo");
+            eq(Brands.detect("Generic Speaker"), Brands.Brand.OTHER, "other");
+            ok(Brands.isThirdParty(Brands.Brand.OPPO), "oppo third party");
+            ok(Brands.isThirdParty(Brands.Brand.HUAWEI), "huawei third party");
+            ok(Brands.isThirdParty(Brands.Brand.VIVO), "vivo third party");
+            ok(!Brands.isThirdParty(Brands.Brand.APPLE), "apple dedicated");
+            ok(!Brands.isThirdParty(Brands.Brand.XIAOMI), "xiaomi dedicated");
+            for (Brands.Brand b : Brands.Brand.values()) {
+                eq(Brands.fromKey(Brands.key(b)), b, "brand key round trip " + b);
+                ok(!Brands.label(b).isEmpty(), "label " + b);
+                ok(!Brands.firmwareGuide(b).isEmpty(), "guide " + b);
+            }
+            eq(Brands.fromKey("OnePlus"), Brands.Brand.OPPO, "fromKey oneplus");
+            eq(Brands.fromKey("honor"), Brands.Brand.HUAWEI, "fromKey honor");
+            eq(Brands.fromKey("iqoo"), Brands.Brand.VIVO, "fromKey iqoo");
+            eq(Brands.fromKey("nope"), Brands.Brand.OTHER, "fromKey unknown");
+        });
+        check("MiniJson parses releases, escapes and rejects malformed input", () -> {
+            Object parsed = MiniJson.parse("{\"a\":1,\"b\":[true,false,null,\"x\\n\\u4e2d\"],\"c\":1.5}");
+            ok(parsed instanceof Map, "object");
+            Map<?, ?> m = (Map<?, ?>) parsed;
+            eq(m.get("a"), 1L, "int as long");
+            eq(m.get("c"), 1.5, "double");
+            List<?> b = (List<?>) m.get("b");
+            eq(b.get(0), Boolean.TRUE, "bool");
+            eq(b.get(2), null, "null");
+            eq(b.get(3), "x\n中", "escapes");
+            for (String bad : new String[]{"", "{", "{\"a\":}", "[1,]", "{\"a\":1} trailing", "\"unterminated", "{\"a\":01x}"}) {
+                try {
+                    MiniJson.parse(bad);
+                    throw new AssertionError("should reject: " + bad);
+                } catch (IllegalArgumentException expected) {
+                }
+            }
+        });
+        check("UpdateFeed parses GitHub release and compares versions", () -> {
+            String json = "{\"tag_name\":\"v1.0.0\",\"name\":\"听澜 1.0.0\","
+                    + "\"body\":\"notes\",\"html_url\":\"https://github.com/x/y/releases/tag/v1.0.0\","
+                    + "\"published_at\":\"2026-12-28T10:00:00Z\",\"assets\":["
+                    + "{\"name\":\"TingLan-v1.0.0.apk\",\"browser_download_url\":\"https://example.com/TingLan-v1.0.0.apk\","
+                    + "\"size\":123,\"digest\":\"sha256:ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789\",\"content_type\":\"application/vnd.android.package-archive\"},"
+                    + "{\"name\":\"TingLan-v1.0.0-debug.apk\",\"browser_download_url\":\"https://example.com/d.apk\",\"size\":1,\"digest\":\"\"},"
+                    + "{\"name\":\"notes.txt\",\"browser_download_url\":\"https://example.com/n.txt\",\"size\":1,\"digest\":\"\"}]}";
+            UpdateFeed.Release r = UpdateFeed.parseRelease(json);
+            ok(r != null, "release parsed");
+            eq(r.tag, "v1.0.0", "tag");
+            eq(r.version(), "1.0.0", "normalized version");
+            eq(r.assets.size(), 3, "assets");
+            UpdateFeed.Asset apk = UpdateFeed.pickApk(r);
+            ok(apk != null, "apk picked");
+            eq(apk.name, "TingLan-v1.0.0.apk", "non-debug apk");
+            eq(apk.size, 123L, "size");
+            eq(apk.sha256(), "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", "sha256");
+            ok(UpdateFeed.isNewer("0.9.14", r), "newer than 0.9.14");
+            ok(!UpdateFeed.isNewer("1.0.0", r), "same version not newer");
+            ok(!UpdateFeed.isNewer("1.0.1", r), "older version not newer");
+            ok(UpdateFeed.compareVersions("1.0.10", "1.0.9") > 0, "numeric compare");
+            ok(UpdateFeed.compareVersions("v1.2", "1.2.0") == 0, "missing segments zero");
+            eq(UpdateFeed.normalizeTag("V2.0.0-beta+1"), "2.0.0", "normalizeTag");
+            eq(UpdateFeed.sha256FromDigest("sha256:abc"), null, "short digest rejected");
+            ok(UpdateFeed.parseRelease("{}") == null, "missing tag");
+            ok(UpdateFeed.parseRelease(null) == null, "null release");
+            eq(UpdateFeed.pickApk(null), null, "null apk");
+            UpdateFeed.Release pre = UpdateFeed.parseRelease("{\"tag_name\":\"v0.9.0-rc1\",\"assets\":[]}");
+            ok(pre != null && !pre.version().contains("rc"), "prerelease stripped");
         });
     }
 }

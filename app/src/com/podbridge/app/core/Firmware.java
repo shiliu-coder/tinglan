@@ -47,17 +47,35 @@ public final class Firmware {
         }
     }
 
+    public static final String XIAOMI_FW_BASE =
+            "https://raw.githubusercontent.com/BurgerZ/MiBudsM8/master/firmwares/";
+    public static final String APPLE_FW_PAGE = "https://support.apple.com/en-us/106340";
+
     public static final class XiaomiEntry {
         public final String model;
         public final int vendor;
         public final int product;
         public final String version;
+        /** Resolved download URL for the firmware archive, or "" when the source has none. */
+        public final String link;
+        /** Region column from the MiBudsM8 table (e.g. CHINA / GLOBAL), or "". */
+        public final String region;
+        /** MD5 column from the MiBudsM8 table (lower-case 32 hex), or "". */
+        public final String md5;
 
         public XiaomiEntry(String model, int vendor, int product, String version) {
+            this(model, vendor, product, version, "", "", "");
+        }
+
+        public XiaomiEntry(String model, int vendor, int product, String version,
+                           String link, String region, String md5) {
             this.model = model;
             this.vendor = vendor;
             this.product = product;
             this.version = version;
+            this.link = link == null ? "" : link;
+            this.region = region == null ? "" : region;
+            this.md5 = md5 == null ? "" : md5;
         }
     }
 
@@ -163,10 +181,28 @@ public final class Firmware {
         return out;
     }
 
-    private static final Pattern XIAOMI_ROW = Pattern.compile(
-            "^\\|\\s*([0-9A-Fa-f]{4})\\s*\\|\\s*([0-9A-Fa-f]{4})\\s*\\|\\s*([0-9]+(?:\\.[0-9]+)+)\\s*\\|.*$");
+    private static final Pattern MD5_HEX = Pattern.compile("[0-9a-fA-F]{32}");
+    private static final Pattern MD_LINK = Pattern.compile("\\((\\S+?)\\)");
 
-    /** Parses the MiBudsM8 firmware README markdown (# Model headings + VID | PID | Version tables). */
+    private static String resolveFirmwareLink(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.isEmpty()) return "";
+        Matcher lm = MD_LINK.matcher(s);
+        if (lm.find()) s = lm.group(1);
+        s = s.replace("<", "").replace(">", "").trim();
+        if (s.isEmpty()) return "";
+        if (s.startsWith("http://") || s.startsWith("https://")) return s;
+        while (s.startsWith("./")) s = s.substring(2);
+        if (s.startsWith("/")) s = s.substring(1);
+        if (s.contains("..")) return "";
+        return XIAOMI_FW_BASE + s;
+    }
+
+    /**
+     * Parses the MiBudsM8 firmware README markdown
+     * (# Model headings + | VID | PID | Version | Link | Region | MD5 | tables).
+     * Keeps the highest version per model+VID:PID together with its link, region and MD5.
+     */
     public static List<XiaomiEntry> parseXiaomiReadme(String markdown) {
         List<XiaomiEntry> out = new ArrayList<>();
         if (markdown == null) return out;
@@ -178,17 +214,29 @@ public final class Firmware {
                 model = line.substring(2).trim();
                 continue;
             }
-            if (model == null) continue;
-            Matcher m = XIAOMI_ROW.matcher(line);
-            if (!m.matches()) continue;
+            if (model == null || !line.startsWith("|")) continue;
+            String body = line;
+            if (body.startsWith("|")) body = body.substring(1);
+            if (body.endsWith("|")) body = body.substring(0, body.length() - 1);
+            String[] cols = body.split("\\|", -1);
+            if (cols.length < 3) continue;
+            String vidHex = cols[0].trim();
+            String pidHex = cols[1].trim();
+            String version = cols[2].trim();
+            if (!vidHex.matches("[0-9A-Fa-f]{4}") || !pidHex.matches("[0-9A-Fa-f]{4}")
+                    || !version.matches("[0-9]+(?:\\.[0-9]+)+")) continue;
             try {
-                int vid = Integer.parseInt(m.group(1), 16);
-                int pid = Integer.parseInt(m.group(2), 16);
-                String version = m.group(3);
+                int vid = Integer.parseInt(vidHex, 16);
+                int pid = Integer.parseInt(pidHex, 16);
+                String link = cols.length > 3 ? resolveFirmwareLink(cols[3]) : "";
+                String region = cols.length > 4 ? cols[4].trim() : "";
+                if (region.matches("-+")) region = "";
+                String md5 = cols.length > 5 ? cols[5].trim().toLowerCase(Locale.ROOT) : "";
+                if (!MD5_HEX.matcher(md5).matches()) md5 = "";
                 String key = model + "|" + vid + "|" + pid;
                 XiaomiEntry existing = best.get(key);
                 if (existing == null || compareVersions(version, existing.version) > 0) {
-                    best.put(key, new XiaomiEntry(model, vid, pid, version));
+                    best.put(key, new XiaomiEntry(model, vid, pid, version, link, region, md5));
                 }
             } catch (Throwable ignored) {
             }
@@ -197,12 +245,10 @@ public final class Firmware {
         return out;
     }
 
-    public static Result checkXiaomi(String modelName, int vendor, int product, String currentVersion,
-                                     List<XiaomiEntry> catalog) {
-        String current = currentVersion == null ? "" : currentVersion.trim();
-        if (current.isEmpty()) return Result.unknown(null, "设备尚未上报固件版本");
+    /** All catalog rows matching the device's VID:PID (fallback: normalized model name). */
+    public static List<XiaomiEntry> matchingXiaomi(String modelName, int vendor, int product,
+                                                   List<XiaomiEntry> catalog) {
         List<XiaomiEntry> cat = catalog == null || catalog.isEmpty() ? xiaomiBaseline() : catalog;
-        boolean localOnly = cat == null || catalog == null || catalog.isEmpty();
         List<XiaomiEntry> matches = new ArrayList<>();
         if (vendor >= 0 && product >= 0) {
             for (XiaomiEntry e : cat) {
@@ -215,6 +261,16 @@ public final class Firmware {
                 if (normalizeModel(e.model).equals(wanted)) matches.add(e);
             }
         }
+        return matches;
+    }
+
+    public static Result checkXiaomi(String modelName, int vendor, int product, String currentVersion,
+                                     List<XiaomiEntry> catalog) {
+        String current = currentVersion == null ? "" : currentVersion.trim();
+        if (current.isEmpty()) return Result.unknown(null, "设备尚未上报固件版本");
+        List<XiaomiEntry> cat = catalog == null || catalog.isEmpty() ? xiaomiBaseline() : catalog;
+        boolean localOnly = cat == null || catalog == null || catalog.isEmpty();
+        List<XiaomiEntry> matches = matchingXiaomi(modelName, vendor, product, cat);
         if (matches.isEmpty()) return Result.unknown(current, "固件目录暂无该型号条目");
         XiaomiEntry pick = matches.get(0);
         for (XiaomiEntry e : matches) {
