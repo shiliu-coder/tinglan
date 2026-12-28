@@ -767,7 +767,8 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 实现来源、原创性与开源协议（避免版权 / 开源协议风险）
 
-> 法律评估、商标整改、Claude/Anthropic 禁令与残余风险说明见 `LEGAL.md`、`LICENSE`、`AI_USAGE_POLICY.md`、`TRADEMARKS.md`。
+> 法律评估、商标整改、Claude/Anthropic 禁令与残余风险说明见 `LEGAL.md`、`LICENSE`、`AI_USAGE_POLICY.md`、`TRADEMARKS.md`；
+> 未来发展方向、竞品/技术路线图与版本规划见 `FUTURE_DIRECTIONS.md`。
 > 1.0.0 的许可为 **TingLan Source-Available License 1.0（Apache-2.0 + Anthropic/Claude 禁止条款）**，不是 OSI 开源协议。
 
 - 协议常量（帧头、opcode、控制项 id、消息布局、广播字段偏移、AES 标准）属于客观事实，
