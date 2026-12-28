@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
+import android.util.Log;
 
 /**
  * Foreground service that keeps the process (and with it the WebView + WASM
@@ -89,11 +90,18 @@ public final class PodService extends Service {
     }
 
     private void startForegroundCompat() {
-        Notification notification = PodNotify.build(this);
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(PodNotify.ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-        } else {
-            startForeground(PodNotify.ID, notification);
+        try {
+            Notification notification = PodNotify.build(this);
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(PodNotify.ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            } else {
+                startForeground(PodNotify.ID, notification);
+            }
+        } catch (Exception e) {
+            // e.g. SecurityException when the connectedDevice prerequisite is missing
+            Log.w("PodBridge", "startForeground refused: " + e);
+            running = false;
+            stopSelf();
         }
     }
 }

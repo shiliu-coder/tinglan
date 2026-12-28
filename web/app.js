@@ -292,9 +292,11 @@
     batteryAlerted: false,
     userDisconnected: false,
     reconnectAttempt: 0,
+    showAllDevices: false,
   };
 
   let reconnectTimer = 0;
+  let connectTimer = 0;
 
   function clearReconnect() {
     if (reconnectTimer) {
@@ -584,6 +586,7 @@
   function connect(address) {
     if (!address || S.connecting) return;
     clearReconnect();
+    clearTimeout(connectTimer);
     S.connecting = true;
     S.connected = false;
     S.error = '';
@@ -593,11 +596,23 @@
     setPref(PREFS.addr, address);
     render();
     ncall('connect', address);
+    // Safety net in case the native side never calls back.
+    connectTimer = setTimeout(() => {
+      if (!S.connecting) return;
+      ncall('disconnect');
+      S.connecting = false;
+      S.connected = false;
+      S.error = '连接超时（15 秒无响应）';
+      ncall('keepAlive', false);
+      render();
+    }, 15000);
   }
 
   function disconnect() {
     stopTimers();
     clearReconnect();
+    clearTimeout(connectTimer);
+    connectTimer = 0;
     S.userDisconnected = true;
     S.reconnectAttempt = 0;
     gesture.active = false;
@@ -788,7 +803,15 @@
   const ACT = {
     tab(el) {
       S.tab = el.dataset.tab;
+      if (S.tab === 'connect' && N) refreshPlatform();
       render();
+    },
+    toggleAllDevices() {
+      S.showAllDevices = !S.showAllDevices;
+      render();
+    },
+    cancelConnect() {
+      disconnect();
     },
     perm() {
       ncall('requestPermissions');
@@ -800,7 +823,9 @@
       disconnect();
     },
     refresh() {
-      refresh();
+      if (N) refreshPlatform();
+      if (S.connected) refresh();
+      render();
     },
     mode(el) {
       setMode(el.dataset.key);
@@ -1194,18 +1219,56 @@
 
   function renderConnect() {
     const p = S.platform || {};
+    const all = S.devices || [];
+    const apple = all.filter((d) => d.airpods);
+    const shown = S.showAllDevices ? all : apple;
+    const permOk = !N || (
+      ncall('hasPermission', 'android.permission.BLUETOOTH_CONNECT') === true &&
+      ncall('hasPermission', 'android.permission.BLUETOOTH_SCAN') === true
+    );
+    const btOff = !!N && p.bluetooth === false;
+
     let devs;
     if (!N) devs = '<p class="muted">浏览器预览模式：没有原生蓝牙桥接。</p>';
-    else if (!S.devices.length) devs = '<p class="muted">没有找到已配对的设备。请先在系统蓝牙设置里配对 AirPods。</p>';
-    else {
-      devs = S.devices.map((d) => {
-        const connectedThis = S.connected && d.address === pref(PREFS.addr, '');
-        const action = connectedThis
-          ? '<button class="btn" data-act="disconnect">断开</button>'
-          : `<button class="btn primary" data-act="connect" data-addr="${esc(d.address)}">连接</button>`;
-        return `<div class="row"><div class="grow"><div>${esc(d.name)}</div><div class="sub">${esc(d.address)}</div></div>${action}</div>`;
+    else if (btOff) devs = '<p class="muted">蓝牙未开启，请先打开系统蓝牙。</p>';
+    else if (!shown.length) {
+      devs = '<p class="muted">未发现 AirPods / Beats 设备。请先在系统“蓝牙”里配对耳机；' +
+        '如果你的耳机改过名，可以点下方“显示其他设备”。</p>';
+    } else {
+      devs = shown.map((d) => {
+        const connectingThis = S.connecting && S.address === d.address;
+        const connectedThis = S.connected && S.address === d.address;
+        let action;
+        if (connectingThis) {
+          action = '<button class="btn" data-act="cancelConnect">取消</button>';
+        } else if (connectedThis) {
+          action = '<button class="btn" data-act="disconnect">断开</button>';
+        } else {
+          action = `<button class="btn primary" data-act="connect" data-addr="${esc(d.address)}"${S.connecting ? ' disabled' : ''}>连接</button>`;
+        }
+        const note = d.airpods ? '' : ' · 非 AirPods，可能连不上';
+        return `<div class="row"><div class="grow"><div>${esc(d.name)}</div>` +
+          `<div class="sub">${esc(d.address)}${note}</div></div>${action}</div>`;
       }).join('');
     }
+
+    const permRow = `<div class="row"><div class="grow"><div>蓝牙权限</div>` +
+      `<div class="sub">${permOk ? '已授权' : '需要蓝牙连接、扫描（与定位）权限'}</div></div>` +
+      `<button class="btn${permOk ? '' : ' primary'}" data-act="perm">${permOk ? '重新授权' : '授权'}</button></div>`;
+    const btRow = btOff
+      ? `<div class="row"><div class="grow"><div>蓝牙</div><div class="sub">未开启</div></div>` +
+        '<button class="btn primary" data-act="page" data-what="bluetooth" data-pid="0">去开启</button></div>'
+      : '';
+    const connectingRow = S.connecting
+      ? `<div class="row"><div class="grow"><div>正在连接…</div><div class="sub">${esc(S.address || '')}</div></div>` +
+        '<button class="btn" data-act="cancelConnect">取消</button></div>'
+      : '';
+    const toggleRow = N && !btOff
+      ? `<div class="row"><div class="grow sub" style="margin:0">${S.showAllDevices
+          ? `显示全部已配对设备（${all.length} 个）`
+          : `只显示 AirPods / Beats（${apple.length} 个）`}</div>` +
+        `<button class="btn" data-act="toggleAllDevices">${S.showAllDevices ? '只看 AirPods' : '显示其他设备'}</button></div>`
+      : '';
 
     const info = [
       ['协议核心版本', S.appVersion || '?'],
@@ -1218,9 +1281,7 @@
         ? '<p class="hint">✓ 系统版本满足免 root 直连要求（Android 17 / HyperOS 4）</p>'
         : '<p class="hint">⚠ 低于 Android 17：L2CAP 0x1001 需要 Android 16 QPR3 或特定厂商 ROM，否则连接会被系统拒绝。</p>');
 
-    return card('已配对的耳机',
-      `<div class="row"><div class="grow"><div>蓝牙权限</div><div class="sub">需要蓝牙连接、扫描（与定位）权限</div></div>` +
-      `<button class="btn" data-act="perm">授权</button></div>${devs}`) +
+    return card('耳机与连接', permRow + btRow + connectingRow + devs + toggleRow) +
       card('系统与协议', info + supportNote +
         '<div class="row"><button class="btn" data-act="refresh">刷新状态</button></div>');
   }
@@ -1241,10 +1302,13 @@
 
   window.__podNative = {
     onOpen() {
+      clearTimeout(connectTimer);
+      connectTimer = 0;
       S.connected = true;
       S.connecting = false;
       S.error = '';
       S.reconnectAttempt = 0;
+      if (S.tab === 'connect') S.tab = 'device';
       ncall('keepAlive', true);
       api.create();
       api.setClaim(setting('claim', true));
@@ -1257,7 +1321,11 @@
       syncState();
     },
     onClosed(reason) {
-      const wasActive = S.connected || S.connecting;
+      clearTimeout(connectTimer);
+      connectTimer = 0;
+      const wasConnected = S.connected;
+      const wasConnecting = S.connecting;
+      const wasActive = wasConnected || wasConnecting;
       stopTimers();
       gesture.active = false;
       gesture.callState = 'idle';
@@ -1269,9 +1337,11 @@
       S.error = reason || '';
       if (W) api.disconnected();
       ncall('stopScan');
-      if (wasActive && !S.userDisconnected && setting('autoReconnect', true) && S.reconnectAttempt < 5) {
+      const retrying = wasActive && !S.userDisconnected && setting('autoReconnect', true)
+        && S.reconnectAttempt < 5 && (wasConnected || S.reconnectAttempt > 0);
+      if (retrying) {
         scheduleReconnect();
-        toast(reason || '连接已断开');
+        toast(reason || (wasConnecting ? '连接失败' : '连接已断开'));
       } else {
         ncall('clearNotification');
         if (S.reconnectAttempt >= 5) {
@@ -1280,7 +1350,7 @@
         }
         ncall('keepAlive', false);
         syncState();
-        if (wasActive) toast(reason || '已断开');
+        if (wasActive) toast(reason || (wasConnecting ? '连接失败' : '已断开'));
       }
     },
     onProximity(advHex, address, rssi) {

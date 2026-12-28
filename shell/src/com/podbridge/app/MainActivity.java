@@ -308,6 +308,10 @@ public final class MainActivity extends Activity implements PodEngine.Host {
             openDetails();
             return;
         }
+        if ("bluetooth".equals(w)) {
+            if (!tryStart(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) openDetails();
+            return;
+        }
         if ("overlay".equals(w)) {
             Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.fromParts("package", getPackageName(), null));
             if (!tryStart(i)) openDetails();
@@ -358,6 +362,8 @@ public final class MainActivity extends Activity implements PodEngine.Host {
                 o.put("manufacturer", Build.MANUFACTURER == null ? "" : Build.MANUFACTURER);
                 o.put("model", Build.MODEL == null ? "" : Build.MODEL);
                 o.put("hyperos", isHyperOs());
+                BluetoothAdapter bt = adapter();
+                o.put("bluetooth", bt != null && bt.isEnabled());
                 o.put("overlay", Settings.canDrawOverlays(MainActivity.this));
                 o.put("notificationAccess", hasNotificationAccess());
                 o.put("batteryIgnored", batteryIgnored());
