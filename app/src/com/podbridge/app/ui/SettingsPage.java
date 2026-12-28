@@ -150,45 +150,6 @@ public final class SettingsPage extends Page {
 
         addLargeTitle("设置");
 
-        // Vendor permission center (HyperOS / ColorOS / HarmonyOS / OriginOS)
-        LinearLayout pc = Ui.column(ctx);
-        boolean hyperOs = PodRuntime.isHyperOs();
-        boolean colorOs = PodRuntime.isColorOs();
-        boolean harmonyOs = PodRuntime.isHarmonyOs();
-        boolean originOs = PodRuntime.isOriginOs();
-        if (hyperOs) {
-            addPermissionRow(pc, "自启动", "允许开机后自动重连", "autostart", 1624);
-            addPermissionRow(pc, "后台弹出界面", "开盖弹窗需要（HyperOS 默认拒绝）", "hyperos", 1625);
-            addPermissionRow(pc, "蓝牙自主重新配对", "Android 17 / HyperOS 4 新增", "hyperos", 2297);
-        } else if (colorOs) {
-            addPermissionRow(pc, "允许自启动", "ColorOS / 一加 / realme 后台保活", "autostart", 1624);
-            addPermissionRow(pc, "电池与后台运行", "关闭省电限制，允许后台运行", "background", 0);
-        } else if (harmonyOs) {
-            addPermissionRow(pc, "应用启动管理", "HarmonyOS / 荣耀：允许自启动、关联启动与后台活动", "autostart", 1624);
-            addPermissionRow(pc, "电池与后台活动", "避免后台被系统清理", "background", 0);
-        } else if (originOs) {
-            addPermissionRow(pc, "自启动与后台高耗电", "OriginOS / iQOO：允许后台运行", "autostart", 1624);
-            addPermissionRow(pc, "权限管理", "悬浮窗、通知等应用权限", "permissions", 0);
-        }
-        permOverlay = addPermissionRow(pc, "显示在其他应用上层", "灵动岛悬浮胶囊（开盖弹窗另需后台弹出界面权限）", "overlay", 0);
-        permNotification = addPermissionRow(pc, "通知使用权", "耳机柄媒体控制 / 入耳自动播放暂停（推荐开启）", "notification", 0);
-        permNotify = addPermissionRow(pc, "通知权限", "常驻状态通知与低电量提醒", "appnotify", 0);
-        permBattery = addPermissionRow(pc, "电池优化白名单", "避免后台被清理", "battery", 0);
-        permPhone = Ui.itemRow(ctx, "电话状态与通话权限", "头部手势：来电时点头接听 / 摇头挂断", "授权", false, null);
-        Ui.clickable(permPhone.button, host::requestCorePermissions);
-        addSeparated(pc, permPhone.view);
-        String hintText;
-        if (hyperOs) hintText = "检测到小米 / HyperOS 系统：以上权限未开启时，弹窗和后台保活会被系统拦截。";
-        else if (colorOs) hintText = "检测到 OPPO / 一加 / realme（ColorOS）系统：自启动与后台运行入口在不同机型上可能回退到应用详情页，请按系统提示手动允许。";
-        else if (harmonyOs) hintText = "检测到华为 / 荣耀（HarmonyOS）系统：请在应用启动管理中允许自启动与后台活动，并在电池设置中允许后台运行。";
-        else if (originOs) hintText = "检测到 vivo / iQOO（OriginOS）系统：请在自启动/后台高耗电与权限管理中允许本应用后台运行和悬浮窗。";
-        else hintText = "非 HyperOS / ColorOS / HarmonyOS / OriginOS 设备：以上入口在部分机型上会回退到应用详情页。";
-        TextView hint = Ui.text(ctx, hintText, 12, ctx.getColor(R.color.sub), false);
-        hint.setLineSpacing(0f, 1.2f);
-        LinearLayout.LayoutParams hlp = Ui.matchWrap();
-        hlp.topMargin = Ui.dp(ctx, 8);
-        pc.addView(hint, hlp);
-        addCard(PodRuntime.phoneOsLabel() + " 权限引导", pc);
 
         // appearance
         LinearLayout ac = Ui.column(ctx);
@@ -256,6 +217,46 @@ public final class SettingsPage extends Page {
             buildConnectedSections(st);
         }
 
+        // Vendor permission center (HyperOS / ColorOS / HarmonyOS / OriginOS)
+        LinearLayout pc = Ui.column(ctx);
+        boolean hyperOs = PodRuntime.isHyperOs();
+        boolean colorOs = PodRuntime.isColorOs();
+        boolean harmonyOs = PodRuntime.isHarmonyOs();
+        boolean originOs = PodRuntime.isOriginOs();
+        if (hyperOs) {
+            addPermissionRow(pc, "自启动", "允许开机后自动重连", "autostart", 1624);
+            addPermissionRow(pc, "后台弹出界面", "开盖弹窗需要（HyperOS 默认拒绝）", "hyperos", 1625);
+            addPermissionRow(pc, "蓝牙自主重新配对", "Android 17 / HyperOS 4 新增", "hyperos", 2297);
+        } else if (colorOs) {
+            addPermissionRow(pc, "允许自启动", "ColorOS / 一加 / realme 后台保活", "autostart", 1624);
+            addPermissionRow(pc, "电池与后台运行", "关闭省电限制，允许后台运行", "background", 0);
+        } else if (harmonyOs) {
+            addPermissionRow(pc, "应用启动管理", "HarmonyOS / 荣耀：允许自启动、关联启动与后台活动", "autostart", 1624);
+            addPermissionRow(pc, "电池与后台活动", "避免后台被系统清理", "background", 0);
+        } else if (originOs) {
+            addPermissionRow(pc, "自启动与后台高耗电", "OriginOS / iQOO：允许后台运行", "autostart", 1624);
+            addPermissionRow(pc, "权限管理", "悬浮窗、通知等应用权限", "permissions", 0);
+        }
+        permOverlay = addPermissionRow(pc, "显示在其他应用上层", "灵动岛悬浮胶囊（开盖弹窗另需后台弹出界面权限）", "overlay", 0);
+        permNotification = addPermissionRow(pc, "通知使用权", "耳机柄媒体控制 / 入耳自动播放暂停（推荐开启）", "notification", 0);
+        permNotify = addPermissionRow(pc, "通知权限", "常驻状态通知与低电量提醒", "appnotify", 0);
+        permBattery = addPermissionRow(pc, "电池优化白名单", "避免后台被清理", "battery", 0);
+        permPhone = Ui.itemRow(ctx, "电话状态与通话权限", "头部手势：来电时点头接听 / 摇头挂断", "授权", false, null);
+        Ui.clickable(permPhone.button, host::requestCorePermissions);
+        addSeparated(pc, permPhone.view);
+        String hintText;
+        if (hyperOs) hintText = "检测到小米 / HyperOS 系统：以上权限未开启时，弹窗和后台保活会被系统拦截。";
+        else if (colorOs) hintText = "检测到 OPPO / 一加 / realme（ColorOS）系统：自启动与后台运行入口在不同机型上可能回退到应用详情页，请按系统提示手动允许。";
+        else if (harmonyOs) hintText = "检测到华为 / 荣耀（HarmonyOS）系统：请在应用启动管理中允许自启动与后台活动，并在电池设置中允许后台运行。";
+        else if (originOs) hintText = "检测到 vivo / iQOO（OriginOS）系统：请在自启动/后台高耗电与权限管理中允许本应用后台运行和悬浮窗。";
+        else hintText = "非 HyperOS / ColorOS / HarmonyOS / OriginOS 设备：以上入口在部分机型上会回退到应用详情页。";
+        TextView hint = Ui.text(ctx, hintText, 12, ctx.getColor(R.color.sub), false);
+        hint.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams hlp = Ui.matchWrap();
+        hlp.topMargin = Ui.dp(ctx, 8);
+        pc.addView(hint, hlp);
+        addCard(PodRuntime.phoneOsLabel() + " 权限与保活", pc);
+
         // GitHub release update card
         LinearLayout up = Ui.column(ctx);
         updStatus = Ui.text(ctx, "", 15, ctx.getColor(R.color.text), true);
@@ -322,9 +323,9 @@ public final class SettingsPage extends Page {
         dev.addView(dr);
         dev.addView(Ui.divider(ctx));
         addSeparated(dev, Ui.item(ctx, "导出诊断日志", "自动隐藏序列号与蓝牙地址中间位，不含 IRK/ENC 密钥", "导出", false, true, host::exportDiagnostics));
+        addSeparated(dev, Ui.item(ctx, "数据包日志", "AirPods 收发的十六进制帧", "查看", false, true, host::showLogDialog));
         if (rt.developerMode()) {
             addSeparated(dev, Ui.item(ctx, "最近诊断事件", "连接、协议、固件与更新关键事件（内存 240 条）", "查看", false, true, this::showDiagEventsDialog));
-            addSeparated(dev, Ui.item(ctx, "数据包日志", "AirPods 收发的十六进制帧", "查看", false, true, host::showLogDialog));
         }
         TextView devHint = Ui.text(ctx, rt.developerMode()
                 ? "开发者模式已开启：设备页顶部会显示实时遥测条（链路/模式/电量/固件/更新时间）。遇到问题请点击“导出”，把复制的文本或分享内容发给开发者。"
@@ -581,9 +582,6 @@ public final class SettingsPage extends Page {
             if (uc.getChildCount() > 0) addCard("高级控制（设备上报）", uc);
         }
 
-        LinearLayout lc = Ui.column(ctx);
-        lc.addView(Ui.item(ctx, "数据包日志", "查看最近收发的十六进制帧", "查看日志", false, true, host::showLogDialog));
-        addCard("调试", lc);
     }
 
     // ---- AirPods ATT advanced audio ----------------------------------------
@@ -988,9 +986,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "1.0.0" : v;
+            return v == null ? "1.0.1" : v;
         } catch (Throwable e) {
-            return "1.0.0";
+            return "1.0.1";
         }
     }
 

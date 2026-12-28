@@ -5052,6 +5052,31 @@ public final class PodRuntime {
         });
     }
 
+    /** Media transport helpers for the third-party page (via system MediaController). */
+    public void mediaPlayPause() {
+        try {
+            MediaKeys.playPause(app);
+        } catch (Throwable t) {
+            Log.w(TAG, "mediaPlayPause: " + t);
+        }
+    }
+
+    public void mediaNext() {
+        try {
+            MediaKeys.next(app);
+        } catch (Throwable t) {
+            Log.w(TAG, "mediaNext: " + t);
+        }
+    }
+
+    public void mediaPrevious() {
+        try {
+            MediaKeys.previous(app);
+        } catch (Throwable t) {
+            Log.w(TAG, "mediaPrevious: " + t);
+        }
+    }
+
     public void request(int req) {
         if (thirdPartyMode) return;
         if (demoMode) {

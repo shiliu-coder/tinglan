@@ -118,6 +118,9 @@ public final class DevicePage extends Page {
     private int[] xmEqDraft;
     private String xmEqStateSig = "";
 
+    /** Expansion state for collapsible cards (survives page rebuilds). */
+    private final Map<String, Boolean> foldState = new LinkedHashMap<>();
+
     // OPPO / HUAWEI / vivo / generic third-party page
     private TextView tpStatus, tpName, tpSub, tpBattery, tpBatteryHint, tpError, tpRenameBtn, tpRefreshBtn, tpGuide, tpInfo;
     private BatteryIconView tpBatteryIcon;
@@ -321,7 +324,7 @@ public final class DevicePage extends Page {
             LinearLayout col = Ui.column(ctx);
             statusMsg = Ui.text(ctx, "未连接", 20, ctx.getColor(R.color.text), true);
             col.addView(statusMsg);
-            statusSub = Ui.text(ctx, "请在“连接”页选择已配对的 AirPods / Beats / 小米耳机；未配对可用连接页的应用内扫描配对，首次配对会弹出一次系统确认。", 14, ctx.getColor(R.color.sub), false);
+            statusSub = Ui.text(ctx, "请在“连接”页选择已配对的耳机（AirPods / Beats / 小米 / Redmi / OPPO / 华为 / vivo 等）；未配对可直接在连接页应用内扫描配对。", 14, ctx.getColor(R.color.sub), false);
             statusSub.setLineSpacing(0f, 1.2f);
             LinearLayout.LayoutParams slp = Ui.matchWrap();
             slp.topMargin = Ui.dp(ctx, 4);
@@ -329,7 +332,7 @@ public final class DevicePage extends Page {
             statusBtn = Ui.button(ctx, "去连接页", true);
             Ui.clickable(statusBtn, () -> {
                 if (rt.connection() == PodRuntime.Connection.CONNECTING) rt.disconnect();
-                else host.switchTab(2);
+                else host.switchTab(1);
             });
             LinearLayout.LayoutParams lp = Ui.wrap();
             lp.topMargin = Ui.dp(ctx, 12);
@@ -337,7 +340,7 @@ public final class DevicePage extends Page {
             addCard(null, col);
         }
 
-        // hero device card
+        // hero device card (name, quick actions, battery, ear)
         LinearLayout dev = Ui.column(ctx);
         LinearLayout nameRow = Ui.row(ctx);
         LinearLayout nameCol = Ui.column(ctx);
@@ -351,14 +354,24 @@ public final class DevicePage extends Page {
         if (subline.isEmpty()) subView.setVisibility(View.GONE);
         nameCol.addView(subView);
         nameRow.addView(nameCol, Ui.weight());
+        dev.addView(nameRow);
         if (conn == PodRuntime.Connection.CONNECTED) {
+            LinearLayout quickRow = Ui.row(ctx);
+            quickRow.setGravity(Gravity.END);
+            LinearLayout.LayoutParams qrlp = Ui.matchWrap();
+            qrlp.topMargin = Ui.dp(ctx, 6);
+            TextView refresh = Ui.button(ctx, "刷新状态", false);
+            refresh.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 6), Ui.dp(ctx, 12), Ui.dp(ctx, 6));
+            Ui.clickable(refresh, () -> rt.refresh());
+            quickRow.addView(refresh);
             TextView rename = Ui.button(ctx, "重命名", false);
+            rename.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 6), Ui.dp(ctx, 12), Ui.dp(ctx, 6));
             Ui.clickable(rename, () -> host.showRenameDialog(rt.state().name()));
             LinearLayout.LayoutParams rlp = Ui.wrap();
-            rlp.setMarginStart(Ui.dp(ctx, 10));
-            nameRow.addView(rename, rlp);
+            rlp.setMarginStart(Ui.dp(ctx, 6));
+            quickRow.addView(rename, rlp);
+            dev.addView(quickRow, qrlp);
         }
-        dev.addView(nameRow);
         dev.addView(Ui.divider(ctx));
         if (st.batterySingle != null) {
             LinearLayout batRow = Ui.row(ctx);
@@ -386,8 +399,7 @@ public final class DevicePage extends Page {
         }
         addCard(null, dev);
 
-        buildHeartRateCard(st);
-
+        // 1) listening mode — the most frequent control, directly under the device card
         if (hasListeningMode(st)) {
             LinearLayout mc = Ui.column(ctx);
             Controls.ListeningMode[] modes = Controls.ListeningMode.values();
@@ -411,6 +423,7 @@ public final class DevicePage extends Page {
             addCard("降噪模式", mc);
         }
 
+        // 2) frequently used device switches
         LinearLayout toggleCol = Ui.column(ctx);
         for (Object[] t : TOGGLE_DEFS) {
             final int id = (Integer) t[2];
@@ -424,6 +437,10 @@ public final class DevicePage extends Page {
         }
         if (toggleCol.getChildCount() > 0) addCard("功能开关", toggleCol);
 
+        // 3) firmware assistant — high-value info, previously buried at the bottom
+        buildFirmwareCard(false);
+
+        // 4) conditional advanced controls
         if (st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG) != null) {
             hpLevelSlider = Ui.slider(ctx, "保护等级上限", 0, 100, st.byteValue(Controls.PPE_CAP_LEVEL_CONFIG), v -> rt.apply(Controls.PPE_CAP_LEVEL_CONFIG, v));
             addCard("听力保护", hpLevelSlider.view);
@@ -442,20 +459,6 @@ public final class DevicePage extends Page {
             addCard("头部手势", gc);
         }
 
-        if (st.infoFields != null && st.infoFields.size() > 2) {
-            LinearLayout ic = Ui.column(ctx);
-            boolean any = false;
-            for (int i = 0; i < INFO_LABELS.length && i < st.infoFields.size(); i++) {
-                String v = st.infoFields.get(i);
-                if (v == null || v.isEmpty()) continue;
-                addSeparated(ic, Ui.kv(ctx, INFO_LABELS[i], v));
-                any = true;
-            }
-            if (any) addCard("设备信息", ic);
-        }
-
-        buildFirmwareCard(false);
-
         if (conn == PodRuntime.Connection.CONNECTED && (!st.connectedDevices.isEmpty() || st.audioSourceMac != null)) {
             LinearLayout mc = Ui.column(ctx);
             boolean any = false;
@@ -470,6 +473,22 @@ public final class DevicePage extends Page {
             }
             if (any) addCard("多设备与音频源", mc);
         }
+
+        // 5) device information
+        if (st.infoFields != null && st.infoFields.size() > 2) {
+            LinearLayout ic = Ui.column(ctx);
+            boolean any = false;
+            for (int i = 0; i < INFO_LABELS.length && i < st.infoFields.size(); i++) {
+                String v = st.infoFields.get(i);
+                if (v == null || v.isEmpty()) continue;
+                addSeparated(ic, Ui.kv(ctx, INFO_LABELS[i], v));
+                any = true;
+            }
+            if (any) addCard("设备信息", ic);
+        }
+
+        // 6) heart rate: collapsed by default when disabled, full card when enabled
+        buildHeartRateCard(st);
 
         List<Float> recent = recentHistoryValues();
         if (recent.size() >= 2) {
@@ -516,16 +535,6 @@ public final class DevicePage extends Page {
             fc.addView(idle.view);
         }
         addCard("查找耳机", fc);
-
-        LinearLayout ab = Ui.column(ctx);
-        View earRow = Ui.switchItem(ctx, "摘下自动暂停", "由本应用暂停 / 恢复其他应用的播放（需通知使用权）", rt.earAuto(), on -> {
-            if (!binding) rt.setEarAuto(on);
-        });
-        earAutoSwitch = lastSwitch(earRow);
-        ab.addView(earRow);
-        ab.addView(Ui.divider(ctx));
-        ab.addView(Ui.item(ctx, "刷新状态", "重新请求电量与入耳状态", "刷新", false, true, () -> rt.refresh()));
-        addCard("本应用行为", ab);
     }
 
     private void buildHeartRateCard(Session.State st) {
@@ -691,7 +700,7 @@ public final class DevicePage extends Page {
         LinearLayout.LayoutParams hblp = Ui.wrap();
         hblp.topMargin = Ui.dp(ctx, 8);
         col.addView(hrHealthBtn, hblp);
-        addCard("心率监测", col);
+        addCollapsibleCard("心率监测", col, "hr", rt.heartRateEnabled(), foldState);
     }
 
     private GradientDrawable rounded(int color, float radiusDp) {
@@ -833,6 +842,23 @@ public final class DevicePage extends Page {
         return String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60);
     }
 
+    /** Adds a titled sub-section inside a collapsible group card. */
+    private void addSubGroup(LinearLayout group, String title, View body) {
+        if (group.getChildCount() > 0) {
+            View d = Ui.divider(ctx);
+            LinearLayout.LayoutParams dlp = Ui.matchWrap();
+            dlp.topMargin = Ui.dp(ctx, 12);
+            dlp.bottomMargin = Ui.dp(ctx, 12);
+            group.addView(d, dlp);
+        }
+        TextView h = Ui.text(ctx, title, 14, ctx.getColor(R.color.text), true);
+        LinearLayout.LayoutParams hlp = Ui.matchWrap();
+        hlp.topMargin = Ui.dp(ctx, 4);
+        hlp.bottomMargin = Ui.dp(ctx, 2);
+        group.addView(h, hlp);
+        group.addView(body, Ui.matchWrap());
+    }
+
     // ---- OPPO / HUAWEI / vivo / generic BLE layout -------------------------
     private void rebuildThirdParty(PodRuntime.Connection conn) {
         PodRuntime.ThirdPartyState ts = rt.thirdParty();
@@ -852,7 +878,7 @@ public final class DevicePage extends Page {
             slp.topMargin = Ui.dp(ctx, 4);
             col.addView(sub, slp);
             TextView btn = Ui.button(ctx, "去连接页", true);
-            Ui.clickable(btn, () -> host.switchTab(2));
+            Ui.clickable(btn, () -> host.switchTab(1));
             LinearLayout.LayoutParams lp = Ui.wrap();
             lp.topMargin = Ui.dp(ctx, 12);
             col.addView(btn, lp);
@@ -899,6 +925,34 @@ public final class DevicePage extends Page {
         dev.addView(tpError, elp);
         addCard(null, dev);
 
+        // media transport (works through the system MediaSession; no vendor private protocol)
+        if (conn == PodRuntime.Connection.CONNECTED) {
+            LinearLayout mc = Ui.column(ctx);
+            TextView note = Ui.text(ctx, "控制手机当前媒体播放（需通知使用权）；耳机自带触控仍由系统 AVRCP 处理。",
+                    12, ctx.getColor(R.color.text3), false);
+            LinearLayout.LayoutParams nlp = Ui.matchWrap();
+            nlp.bottomMargin = Ui.dp(ctx, 6);
+            mc.addView(note, nlp);
+            LinearLayout mr = Ui.row(ctx);
+            TextView prev = Ui.button(ctx, "上一首", false);
+            prev.setPadding(Ui.dp(ctx, 6), Ui.dp(ctx, 8), Ui.dp(ctx, 6), Ui.dp(ctx, 8));
+            Ui.clickable(prev, () -> rt.mediaPrevious());
+            mr.addView(prev, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView play = Ui.button(ctx, "播放/暂停", true);
+            play.setPadding(Ui.dp(ctx, 6), Ui.dp(ctx, 8), Ui.dp(ctx, 6), Ui.dp(ctx, 8));
+            Ui.clickable(play, () -> rt.mediaPlayPause());
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f);
+            plp.setMarginStart(Ui.dp(ctx, 6));
+            plp.setMarginEnd(Ui.dp(ctx, 6));
+            mr.addView(play, plp);
+            TextView next = Ui.button(ctx, "下一首", false);
+            next.setPadding(Ui.dp(ctx, 6), Ui.dp(ctx, 8), Ui.dp(ctx, 6), Ui.dp(ctx, 8));
+            Ui.clickable(next, () -> rt.mediaNext());
+            mr.addView(next, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            mc.addView(mr);
+            addCard("媒体控制", mc);
+        }
+
         // device information
         LinearLayout info = Ui.column(ctx);
         tpInfo = Ui.text(ctx, "", 14, ctx.getColor(R.color.text), false);
@@ -925,19 +979,32 @@ public final class DevicePage extends Page {
         info.addView(actRow);
         addCard("设备信息", info);
 
-        // firmware guidance (read-only assistant; no vendor OTA flashing or downloads)
+        // firmware assistant (read-only; detailed checklist lives in the dialog to keep the page compact)
         LinearLayout fw = Ui.column(ctx);
-        tpGuide = Ui.text(ctx, thirdPartyFirmwareGuide(ts), 13, ctx.getColor(R.color.sub), false);
+        tpGuide = Ui.text(ctx, "当前固件：" + emptyDash(ts.firmware)
+                + "\n读取来源：标准 BLE Device Information（0x2A26）"
+                + "\n只做版本对照与官方升级指引，不下载、不提供下载链接、不刷写固件。",
+                13, ctx.getColor(R.color.sub), false);
         tpGuide.setLineSpacing(0f, 1.3f);
         fw.addView(tpGuide);
-        if (brand == Brands.Brand.OPPO || brand == Brands.Brand.HUAWEI || brand == Brands.Brand.VIVO
-                || brand == Brands.Brand.XIAOMI) {
+        LinearLayout fwRow = Ui.row(ctx);
+        fwRow.setPadding(0, Ui.dp(ctx, 10), 0, 0);
+        TextView fwDetails = Ui.button(ctx, "详情 / 升级指引", false);
+        Ui.clickable(fwDetails, () -> showFirmwareDialog(
+                Brands.shortLabel(brand) + " 升级指引",
+                firmwareGuideBody(brand, ts.firmware),
+                "", "", "",
+                (brand == Brands.Brand.OPPO || brand == Brands.Brand.HUAWEI || brand == Brands.Brand.VIVO)
+                        ? brand : null));
+        fwRow.addView(fwDetails);
+        if (brand == Brands.Brand.OPPO || brand == Brands.Brand.HUAWEI || brand == Brands.Brand.VIVO) {
             TextView openOfficial = Ui.button(ctx, "打开官方 App", true);
             Ui.clickable(openOfficial, () -> openVendorApp(brand));
             LinearLayout.LayoutParams olp = Ui.wrap();
-            olp.topMargin = Ui.dp(ctx, 8);
-            fw.addView(openOfficial, olp);
+            olp.setMarginStart(Ui.dp(ctx, 8));
+            fwRow.addView(openOfficial, olp);
         }
+        fw.addView(fwRow);
         addCard("固件与升级", fw);
 
         // standard BLE capabilities & boundaries
@@ -1074,7 +1141,7 @@ public final class DevicePage extends Page {
             slp.topMargin = Ui.dp(ctx, 4);
             col.addView(sub, slp);
             TextView btn = Ui.button(ctx, "去连接页", true);
-            Ui.clickable(btn, () -> host.switchTab(2));
+            Ui.clickable(btn, () -> host.switchTab(1));
             LinearLayout.LayoutParams lp = Ui.wrap();
             lp.topMargin = Ui.dp(ctx, 12);
             col.addView(btn, lp);
@@ -1201,9 +1268,11 @@ public final class DevicePage extends Page {
             LinearLayout.LayoutParams hlp = Ui.matchWrap();
             hlp.topMargin = Ui.dp(ctx, 6);
             ce.addView(hint, hlp);
-            addCard("自定义均衡器", ce);
+            addCollapsibleCard("自定义均衡器", ce, "xm_custom_eq", false, foldState);
         }
 
+        LinearLayout audioGroup = Ui.column(ctx);
+        LinearLayout callGroup = Ui.column(ctx);
         if (conn == PodRuntime.Connection.CONNECTED) {
             PodRuntime.XiaomiAdvanced adv = xs.adv;
             if (adv.sceneMode >= 0) {
@@ -1216,7 +1285,7 @@ public final class DevicePage extends Page {
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 6);
                 sc.addView(hint, hlp);
-                addCard("场景渲染", sc);
+                addSubGroup(audioGroup, "场景渲染", sc);
             }
             if (adv.spatialMode >= 0) {
                 LinearLayout sp = Ui.column(ctx);
@@ -1228,7 +1297,7 @@ public final class DevicePage extends Page {
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 6);
                 sp.addView(hint, hlp);
-                addCard("空间音频模式", sp);
+                addSubGroup(audioGroup, "小米空间音频 / Dolby", sp);
             }
             if (adv.immersion >= 0) {
                 LinearLayout im = Ui.column(ctx);
@@ -1240,7 +1309,7 @@ public final class DevicePage extends Page {
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 6);
                 im.addView(hint, hlp);
-                addCard("通勤沉浸", im);
+                addSubGroup(audioGroup, "通勤沉浸", im);
             }
             if (adv.spatialAudioRaw >= 0) {
                 LinearLayout sa = Ui.column(ctx);
@@ -1266,7 +1335,7 @@ public final class DevicePage extends Page {
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 6);
                 sa.addView(hint, hlp);
-                addCard("空间音频（配置项 29）", sa);
+                addSubGroup(audioGroup, "空间音频（配置项 29）", sa);
             }
             if (adv.personalSpatialReady >= 0) {
                 LinearLayout ps = Ui.column(ctx);
@@ -1282,7 +1351,7 @@ public final class DevicePage extends Page {
                     note.setLineSpacing(0f, 1.2f);
                     ps.addView(note);
                 }
-                addCard("个性化空间音频", ps);
+                addSubGroup(audioGroup, "个性化空间音频", ps);
             }
             if (adv.swimLength >= 1) {
                 LinearLayout sw = Ui.column(ctx);
@@ -1298,7 +1367,7 @@ public final class DevicePage extends Page {
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 6);
                 sw.addView(hint, hlp);
-                addCard("泳池长度", sw);
+                addSubGroup(audioGroup, "泳池长度", sw);
             }
             if (adv.cycleLeft >= 0 && adv.cycleRight >= 0) {
                 LinearLayout cc = Ui.column(ctx);
@@ -1337,7 +1406,7 @@ public final class DevicePage extends Page {
                     }
                     cc.addView(row, rlp);
                 }
-                addCard("长按降噪循环", cc);
+                addSubGroup(callGroup, "长按降噪循环", cc);
             }
             if (adv.callAnswer >= 0) {
                 LinearLayout ca = Ui.column(ctx);
@@ -1351,7 +1420,7 @@ public final class DevicePage extends Page {
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 6);
                 ca.addView(hint, hlp);
-                addCard("自动接听延时", ca);
+                addSubGroup(callGroup, "自动接听延时", ca);
             }
             if (adv.dialogueDuration >= 0) {
                 LinearLayout dc = Ui.column(ctx);
@@ -1364,7 +1433,7 @@ public final class DevicePage extends Page {
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 6);
                 dc.addView(hint, hlp);
-                addCard("连续对话时长", dc);
+                addSubGroup(callGroup, "连续对话时长", dc);
             }
             if (adv.promptVolume >= 0 && adv.promptVolumeMin >= 0 && adv.promptVolumeMax >= adv.promptVolumeMin) {
                 LinearLayout pv = Ui.column(ctx);
@@ -1376,7 +1445,7 @@ public final class DevicePage extends Page {
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 4);
                 pv.addView(hint, hlp);
-                addCard("提示音音量", pv);
+                addSubGroup(callGroup, "提示音音量", pv);
             }
             boolean anyCaseSound = false;
             for (int k = 0; k < 3; k++) {
@@ -1400,7 +1469,7 @@ public final class DevicePage extends Page {
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 4);
                 cc.addView(hint, hlp);
-                addCard("充电盒提示音", cc);
+                addSubGroup(callGroup, "充电盒提示音", cc);
             }
         }
 
@@ -1428,7 +1497,19 @@ public final class DevicePage extends Page {
                 xmAdvSwitches.put(id, lastSwitch(row));
                 addSeparated(adv, row);
             }
-            if (adv.getChildCount() > 0) addCard("小米高级控制（设备上报）", adv);
+            if (adv.getChildCount() > 0) addCard("常用开关（设备上报）", adv);
+        }
+
+        // firmware assistant sits above the folded advanced sections so it is easy to find
+        buildFirmwareCard(true);
+        if (audioGroup.getChildCount() > 0) {
+            addCollapsibleCard("空间音频与音效", audioGroup, "xm_audio", false, foldState);
+        }
+        if (callGroup.getChildCount() > 0) {
+            addCollapsibleCard("通话与提示音", callGroup, "xm_call", false, foldState);
+        }
+
+        if (conn == PodRuntime.Connection.CONNECTED) {
 
             if (xs.hasTouch()) {
                 LinearLayout tc = Ui.column(ctx);
@@ -1469,7 +1550,7 @@ public final class DevicePage extends Page {
                     xmTouchRight[i] = rightBtn;
                     tc.addView(row, rlp);
                 }
-                addCard("触控设置", tc);
+                addCollapsibleCard("触控设置", tc, "xm_touch", false, foldState);
             }
         }
 
@@ -1500,7 +1581,7 @@ public final class DevicePage extends Page {
             LinearLayout.LayoutParams blp = Ui.wrap();
             blp.topMargin = Ui.dp(ctx, 10);
             fit.addView(xmFitBtn, blp);
-            addCard("耳塞贴合度测试", fit);
+            addCollapsibleCard("耳塞贴合度测试", fit, "xm_fit", false, foldState);
         }
 
         if (conn == PodRuntime.Connection.CONNECTED) {
@@ -1515,8 +1596,6 @@ public final class DevicePage extends Page {
             fc.addView(xmFindBtn, blp);
             addCard("查找耳机", fc);
         }
-
-        buildFirmwareCard(true);
     }
 
     private static int xiaomiBoolValue(PodRuntime.XiaomiState xs, int configId) {

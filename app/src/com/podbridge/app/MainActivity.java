@@ -63,8 +63,8 @@ import java.util.Locale;
  */
 public final class MainActivity extends Activity implements PodRuntime.Listener, Page.Host {
     private static final int REQ_PERMISSIONS = 41;
-    private static final String[] TAB_LABELS = {"设备", "设置", "连接"};
-    private static final int[] TAB_ICONS = {R.drawable.ic_tab_device, R.drawable.ic_tab_settings, R.drawable.ic_tab_connect};
+    private static final String[] TAB_LABELS = {"设备", "连接", "设置"};
+    private static final int[] TAB_ICONS = {R.drawable.ic_tab_device, R.drawable.ic_tab_connect, R.drawable.ic_tab_settings};
     private static final String[] REQUEST_PERMISSIONS = {
             Manifest.permission.BLUETOOTH_CONNECT,
             Manifest.permission.BLUETOOTH_SCAN,
@@ -518,7 +518,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         column.addView(telemetryBar, tlp);
 
         pageHost = new FrameLayout(this);
-        pages = new Page[]{new DevicePage(this), new SettingsPage(this), new ConnectPage(this)};
+        pages = new Page[]{new DevicePage(this), new ConnectPage(this), new SettingsPage(this)};
         for (int i = 0; i < pages.length; i++) {
             final int idx = i;
             View v = pages[i].view();
@@ -587,7 +587,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 pages[i].view().setVisibility(i == index ? View.VISIBLE : View.GONE);
             }
             refreshChrome();
-            if (index == 2) rt.onPermissionsChanged();
+            if (index == 1) rt.onPermissionsChanged();
             pages[index].refresh();
             if (scrollTop) {
                 pages[index].scrollView().scrollTo(0, 0);
