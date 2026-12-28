@@ -64,6 +64,7 @@ final class BleHeartRateClient {
     private volatile String preferredAddress;
     private volatile boolean allowGeneric;
     private volatile String notFoundMessage;
+    private volatile String lastRejection;
 
     static final class Candidate {
         final String name;
@@ -109,6 +110,7 @@ final class BleHeartRateClient {
         main.post(() -> {
             stopInternal(true);
             rejected.clear();
+            lastRejection = null;
             BleHeartRateClient.this.listener = l;
             running = true;
             final long id = ++sessionId;
@@ -121,6 +123,10 @@ final class BleHeartRateClient {
                             String msg = notFoundMessage;
                             if (msg == null || msg.isEmpty()) {
                                 msg = "未发现 Powerbeats HR 广播：请佩戴双耳并在 Beats / 耳机上开启心率共享（双击并长按 b 键直到提示音）";
+                            }
+                            String rejection = lastRejection;
+                            if (rejection != null && !rejection.isEmpty()) {
+                                msg = rejection + "；" + msg;
                             }
                             cur.onClosed(msg);
                         } catch (Throwable ignored) {
@@ -250,6 +256,7 @@ final class BleHeartRateClient {
                     BluetoothGattCharacteristic ch = svc == null ? null : svc.getCharacteristic(HR_MEASUREMENT);
                     if (ch == null) {
                         // Audio-mode Beats BLE interface has no heart-rate service; ignore it and keep scanning for "Powerbeats HR".
+                        lastRejection = "设备未提供标准心率服务 0x180D/0x2A37";
                         String addr = null;
                         try {
                             addr = g.getDevice() == null ? null : g.getDevice().getAddress();

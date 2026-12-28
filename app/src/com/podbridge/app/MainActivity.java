@@ -283,8 +283,9 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             boolean resumePicker = pendingBleHrPicker;
             pendingBleHrPicker = false;
             refreshCurrent();
-            if (resumePicker && rt != null && hasBleScanPermissions()) {
-                chooseBleHeartRateDevice();
+            if (resumePicker && rt != null) {
+                if (hasBleScanPermissions()) chooseBleHeartRateDevice();
+                else toast("未授予蓝牙扫描/位置权限，无法选择 BLE 心率设备");
             }
         } else if (requestCode == REQ_HC_PERMS) {
             boolean granted = grantResults != null && grantResults.length > 0
