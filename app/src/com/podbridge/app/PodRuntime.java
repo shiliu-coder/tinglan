@@ -148,6 +148,7 @@ public final class PodRuntime {
         public final int spatialAudioRaw; // config 29 bitfield, -1 unknown
         public final int personalSpatialReady, personalSpatialOn; // configs 85/87, -1 unknown
         public final int swimLength; // config 84: 1=25m, 2=50m, 255=custom, -1 unknown
+        public final int[] caseVolumes, caseSteps; // config 115 by kind 0/1/2, -1 unknown
 
         XiaomiAdvanced(int adaptiveSound, int promptSounds, int personalizedNoise, int smartNoise,
                        int audibilityAdapt, int sceneMode, int spatialMode, int immersion, int callAnswer,
@@ -155,7 +156,8 @@ public final class PodRuntime {
                        int fitSupport, int fitLeft, int fitRight, boolean fitRunning,
                        int cycleLeft, int cycleRight,
                        int assistantWake, int dialogueDuration,
-                       int spatialAudioRaw, int personalSpatialReady, int personalSpatialOn, int swimLength) {
+                       int spatialAudioRaw, int personalSpatialReady, int personalSpatialOn, int swimLength,
+                       int[] caseVolumes, int[] caseSteps) {
             this.adaptiveSound = adaptiveSound;
             this.promptSounds = promptSounds;
             this.personalizedNoise = personalizedNoise;
@@ -180,11 +182,21 @@ public final class PodRuntime {
             this.personalSpatialReady = personalSpatialReady;
             this.personalSpatialOn = personalSpatialOn;
             this.swimLength = swimLength;
+            this.caseVolumes = normalizeCaseSound(caseVolumes);
+            this.caseSteps = normalizeCaseSound(caseSteps);
+        }
+
+        private static int[] normalizeCaseSound(int[] v) {
+            int[] out = {-1, -1, -1};
+            if (v != null) {
+                for (int i = 0; i < 3 && i < v.length; i++) out[i] = v[i];
+            }
+            return out;
         }
     }
 
     private static XiaomiAdvanced emptyAdvanced() {
-        return new XiaomiAdvanced(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, false, -1, -1, -1, -1, -1, -1, -1, -1);
+        return new XiaomiAdvanced(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, false, -1, -1, -1, -1, -1, -1, -1, -1, null, null);
     }
 
     /** Immutable snapshot of a connected (or last used) Xiaomi / Redmi / POCO earbud. */
@@ -431,6 +443,8 @@ public final class PodRuntime {
     private int xCycleLeft = -1, xCycleRight = -1;
     private int xSpatialRaw = -1, xPersonalSpatialReady = -1, xPersonalSpatialOn = -1, xSwimLength = -1;
     private int xAssistantWake = -1, xDialogueDuration = -1;
+    private final int[] xCaseVolumes = {-1, -1, -1};
+    private final int[] xCaseSteps = {-1, -1, -1};
     private XiaomiProtocol.CustomEq xCustomEq;
     private volatile boolean xFitRunning;
     private final FitTone fitTone = new FitTone();
@@ -2352,6 +2366,79 @@ public final class PodRuntime {
         });
     }
 
+    /** Config 116: adjusts the case prompt volume (0..steps-1 reported by config 115) for kind 0/1/2. */
+    public void xiaomiSetCaseSoundVolume(final int kind, int volume) {
+        if (kind < 0 || kind > 2 || volume < 0) return;
+        int steps;
+        synchronized (xiaomiLock) {
+            steps = xCaseSteps[kind];
+        }
+        if (steps < 1) {
+            setXiaomiError("当前设备未上报充电盒提示音设置（配置项 115）");
+            xiaomiPublish();
+            return;
+        }
+        final int target = Math.min(volume, steps - 1);
+        final byte[] payload = XiaomiProtocol.caseSoundVolumeValue(kind, target);
+        if (payload == null) return;
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                xCaseVolumes[kind] = target;
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiExec.execute(() -> {
+            if (!xiaomiMode || connection != Connection.CONNECTED) return;
+            String err = null;
+            String kindName = XiaomiProtocol.caseSoundKindName(kind);
+            try {
+                XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(XiaomiProtocol.CONFIG_CASE_SOUND_WRITE, payload);
+                if (rsp.status() == XiaomiProtocol.STATUS_OK) {
+                    XiaomiProtocol.CaseSoundSetting[] actual = null;
+                    try {
+                        Map<Integer, byte[]> cfg = xiaomiClient.getConfig(XiaomiProtocol.CONFIG_CASE_SOUND_SETTINGS);
+                        if (cfg.containsKey(XiaomiProtocol.CONFIG_CASE_SOUND_SETTINGS)) {
+                            actual = XiaomiProtocol.parseCaseSoundSettings(cfg.get(XiaomiProtocol.CONFIG_CASE_SOUND_SETTINGS));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (actual == null) {
+                        err = "设置" + kindName + "提示音音量失败：设备未返回配置项 115 状态";
+                    } else {
+                        int got = -1;
+                        for (XiaomiProtocol.CaseSoundSetting c : actual) {
+                            if (c.kind == kind) {
+                                got = c.volume;
+                                break;
+                            }
+                        }
+                        if (got < 0) err = "设置" + kindName + "提示音音量失败：设备未返回该类型";
+                        else if (got != target) err = kindName + "提示音音量未生效（读回 " + got + "）";
+                        synchronized (xiaomiLock) {
+                            for (XiaomiProtocol.CaseSoundSetting c : actual) {
+                                xCaseVolumes[c.kind] = c.volume;
+                                xCaseSteps[c.kind] = c.steps;
+                            }
+                            if (err == null) xError = null;
+                            xUpdatedAt = System.currentTimeMillis();
+                            xiaomiSnap = buildXiaomiLocked();
+                        }
+                    }
+                } else {
+                    err = "设置" + kindName + "提示音音量失败：" + XiaomiProtocol.statusName(rsp.status());
+                }
+            } catch (Throwable t) {
+                err = "设置" + kindName + "提示音音量异常：" + friendlyXiaomiError(t);
+            }
+            if (err != null) setXiaomiError(err);
+            xiaomiPublish();
+        });
+    }
+
     public void xiaomiSetDialogueDuration(int index) {
         final byte[] payload = XiaomiProtocol.dialogueDurationValue(index);
         if (payload == null) return;
@@ -2515,6 +2602,8 @@ public final class PodRuntime {
         xCycleLeft = xCycleRight = -1;
         xSpatialRaw = xPersonalSpatialReady = xPersonalSpatialOn = xSwimLength = -1;
         xAssistantWake = xDialogueDuration = -1;
+        java.util.Arrays.fill(xCaseVolumes, -1);
+        java.util.Arrays.fill(xCaseSteps, -1);
         xCustomEq = null;
         xFitRunning = false;
     }
@@ -2531,7 +2620,8 @@ public final class PodRuntime {
                 xPromptVolume, xPromptVolumeMin, xPromptVolumeMax,
                 xFitSupport, xFitLeft, xFitRight, xFitRunning, xCycleLeft, xCycleRight,
                 xAssistantWake, xDialogueDuration,
-                xSpatialRaw, xPersonalSpatialReady, xPersonalSpatialOn, xSwimLength);
+                xSpatialRaw, xPersonalSpatialReady, xPersonalSpatialOn, xSwimLength,
+                xCaseVolumes, xCaseSteps);
         return new XiaomiState(xName, xVersion, xSerial, xError, xVendor, xProduct,
                 xLeft, xRight, xCase, xLeftCharging, xRightCharging, xCaseCharging,
                 xNoise, xNoiseLevel, xEqPreset, xInEar,
@@ -2851,6 +2941,16 @@ public final class PodRuntime {
             if (config.containsKey(XiaomiProtocol.CONFIG_ASSISTANT_DIALOGUE)) {
                 byte[] v = config.get(XiaomiProtocol.CONFIG_ASSISTANT_DIALOGUE);
                 if (v != null && v.length > 0 && (v[0] & 0xFF) <= 2) xDialogueDuration = v[0] & 0xFF;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_CASE_SOUND_SETTINGS)) {
+                XiaomiProtocol.CaseSoundSetting[] cs = XiaomiProtocol.parseCaseSoundSettings(
+                        config.get(XiaomiProtocol.CONFIG_CASE_SOUND_SETTINGS));
+                if (cs != null) {
+                    for (XiaomiProtocol.CaseSoundSetting c : cs) {
+                        xCaseVolumes[c.kind] = c.volume;
+                        xCaseSteps[c.kind] = c.steps;
+                    }
+                }
             }
             if (config.containsKey(XiaomiProtocol.CONFIG_CUSTOM_EQ)) {
                 XiaomiProtocol.CustomEq ceq = XiaomiProtocol.parseCustomEq(config.get(XiaomiProtocol.CONFIG_CUSTOM_EQ));
@@ -3474,7 +3574,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "PodBridge/0.9.13 (Android)");
+            conn.setRequestProperty("User-Agent", "PodBridge/0.9.14 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -4879,6 +4979,8 @@ public final class PodRuntime {
             xSwimLength = 1;
             xAssistantWake = 1;
             xDialogueDuration = 1;
+            xCaseVolumes[0] = xCaseVolumes[1] = xCaseVolumes[2] = 2;
+            xCaseSteps[0] = xCaseSteps[1] = xCaseSteps[2] = 5;
             xCustomEq = new XiaomiProtocol.CustomEq(10, 10, 0, 1, "自定义",
                     new byte[]{0x64, 0x00, (byte) 0xF4, 0x01, (byte) 0xE8, 0x03, (byte) 0xA0, 0x0F, 0x40, 0x1F},
                     new int[]{100, 500, 1000, 4000, 8000}, new int[]{0, 2, 1, 3, 0});

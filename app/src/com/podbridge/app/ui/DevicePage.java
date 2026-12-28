@@ -106,6 +106,7 @@ public final class DevicePage extends Page {
     private AppleSwitch xmSpatialAudioSwitch, xmHeadTrackingSwitch, xmPersonalSpatialSwitch;
     private Ui.Choices xmSpatialPrefChoice, xmSwimChoice, xmDialogueChoice;
     private Ui.Slider[] xmEqBandSliders;
+    private final Ui.Slider[] xmCaseSoundSliders = new Ui.Slider[3];
     private int[] xmEqDraft;
     private String xmEqStateSig = "";
 
@@ -156,6 +157,8 @@ public final class DevicePage extends Page {
                 x.append('|').append(adv.personalSpatialReady).append(':').append(adv.personalSpatialOn);
                 x.append('|').append(adv.swimLength);
                 x.append('|').append(adv.dialogueDuration >= 0 ? adv.dialogueDuration : '-');
+                int caseMask = (adv.caseVolumes[0] >= 0 ? 1 : 0) | (adv.caseVolumes[1] >= 0 ? 2 : 0) | (adv.caseVolumes[2] >= 0 ? 4 : 0);
+                x.append('|').append(caseMask);
                 x.append('|').append(xs.customEq == null ? '-' : xs.customEq.bandCount + "x" + xs.customEq.maxDb);
             }
             return x.toString();
@@ -278,6 +281,7 @@ public final class DevicePage extends Page {
         xmSpatialAudioSwitch = xmHeadTrackingSwitch = xmPersonalSpatialSwitch = null;
         xmSpatialPrefChoice = xmSwimChoice = xmDialogueChoice = null;
         xmEqBandSliders = null;
+        Arrays.fill(xmCaseSoundSliders, null);
         xmEqDraft = null;
         xmEqStateSig = "";
         fwStatus = fwDetail = fwMsg = fwButton = null;
@@ -1126,6 +1130,30 @@ public final class DevicePage extends Page {
                 pv.addView(hint, hlp);
                 addCard("提示音音量", pv);
             }
+            boolean anyCaseSound = false;
+            for (int k = 0; k < 3; k++) {
+                if (adv.caseVolumes[k] >= 0 && adv.caseSteps[k] >= 1) anyCaseSound = true;
+            }
+            if (anyCaseSound) {
+                LinearLayout cc = Ui.column(ctx);
+                for (int k = 0; k < 3; k++) {
+                    if (adv.caseVolumes[k] < 0 || adv.caseSteps[k] < 1) continue;
+                    final int kind = k;
+                    int max = adv.caseSteps[k] - 1;
+                    int val = Math.max(0, Math.min(max, adv.caseVolumes[k]));
+                    Ui.Slider sl = Ui.slider(ctx, XiaomiProtocol.caseSoundKindName(k) + "提示音音量（0–" + max + "）",
+                            0, max, val, v -> { if (!binding) rt.xiaomiSetCaseSoundVolume(kind, v); });
+                    cc.addView(sl.view);
+                    xmCaseSoundSliders[k] = sl;
+                }
+                TextView hint = Ui.text(ctx, "来自配置项 115 的音效/音量/档位；调整后写入配置项 116 [1, kind, volume] 并读回校验。",
+                        12, ctx.getColor(R.color.text3), false);
+                hint.setLineSpacing(0f, 1.2f);
+                LinearLayout.LayoutParams hlp = Ui.matchWrap();
+                hlp.topMargin = Ui.dp(ctx, 4);
+                cc.addView(hint, hlp);
+                addCard("充电盒提示音", cc);
+            }
         }
 
         if (conn == PodRuntime.Connection.CONNECTED) {
@@ -1378,6 +1406,12 @@ public final class DevicePage extends Page {
         if (xmImmersionChoice != null) xmImmersionChoice.setSelected(adv.immersion);
         if (xmCallAnswerChoice != null) xmCallAnswerChoice.setSelected(callAnswerIndex(adv.callAnswer));
         if (xmDialogueChoice != null) xmDialogueChoice.setSelected(adv.dialogueDuration);
+        for (int k = 0; k < 3; k++) {
+            Ui.Slider sl = xmCaseSoundSliders[k];
+            if (sl != null && !sl.isDragging() && adv.caseVolumes[k] >= 0 && adv.caseSteps[k] >= 1) {
+                sl.bind(Math.max(0, Math.min(adv.caseSteps[k] - 1, adv.caseVolumes[k])));
+            }
+        }
         if (xs.customEq != null && xmEqBandSliders != null && xmEqBandSliders.length == xs.customEq.bandCount) {
             String sig = gainsSignature(xs.customEq.gains);
             if (!sig.equals(xmEqStateSig) && !eqBandsDragging()) {

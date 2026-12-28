@@ -1447,6 +1447,22 @@ public final class CoreTests {
             ok(XiaomiProtocol.isNoiseLevelSupported(XiaomiProtocol.NOISE_TRANSPARENCY, 3), "transparency level 3 supported");
             ok(!XiaomiProtocol.isNoiseLevelSupported(XiaomiProtocol.NOISE_OFF, 0), "off has no levels");
             ok(!XiaomiProtocol.isNoiseLevelSupported(XiaomiProtocol.NOISE_ANC, 9), "unknown level rejected");
+            XiaomiProtocol.CaseSoundSetting[] cs = XiaomiProtocol.parseCaseSoundSettings(
+                    hex("00 03 02 05 01 04 04 06 02 02 00 03"));
+            ok(cs != null && cs.length == 3, "case sound settings parsed");
+            eq(cs[0].kind, 0, "case kind open");
+            eq(cs[0].sound, 3, "case sound id");
+            eq(cs[0].volume, 2, "case volume");
+            eq(cs[0].steps, 5, "case steps");
+            eq(cs[2].kind, 2, "case kind charging");
+            eq(XiaomiProtocol.parseCaseSoundSettings(hex("00 03 05 05")), null, "case volume>=steps rejected");
+            eq(XiaomiProtocol.parseCaseSoundSettings(hex("03 03 02 05")), null, "case invalid kind rejected");
+            eq(XiaomiProtocol.parseCaseSoundSettings(hex("00 03 02 00")), null, "case zero steps rejected");
+            eq(XiaomiProtocol.parseCaseSoundSettings(hex("00 03 02")), null, "case truncated rejected");
+            eqHex(XiaomiProtocol.caseSoundVolumeValue(1, 4), "010104", "case volume write value");
+            eq(XiaomiProtocol.caseSoundVolumeValue(3, 1), null, "case write invalid kind");
+            eq(XiaomiProtocol.caseSoundVolumeValue(0, 256), null, "case write invalid volume");
+            eq(XiaomiProtocol.caseSoundKindName(2), "充电", "case kind name");
             eqHex(XiaomiProtocol.dialogueDurationValue(0), "00", "dialogue 10s value");
             eqHex(XiaomiProtocol.dialogueDurationValue(2), "02", "dialogue 30s value");
             eq(XiaomiProtocol.dialogueDurationValue(3), null, "dialogue invalid index");

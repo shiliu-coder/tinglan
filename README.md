@@ -8,6 +8,14 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.9.14 小米充电盒提示音音量（配置项 115/116）
+
+- **解析配置项 115**：按四元组 `[kind, sound, volume, steps]` 解析（kind 0 开盖、1 合盖、2 充电），校验类型范围、档位数 ≥1、音量 < 档位数、同类型不重复，畸形/截断输入返回 null。
+- **设备页「充电盒提示音」卡片**：对设备上报的类型各显示一个 0 到 `steps-1` 的音量滑块；调整后写配置项 116 `[1, kind, volume]`，重新读取 115 并校验对应 kind 音量，不一致时回退设备读回值并提示；滑块拖动期间不被轮询覆盖。配置 114 的音效 ID 列表与更换音效（116 `[0, kind, sound]`）暂未提供界面。
+- **配置读取**：`ALL_CONFIG_IDS` 扩至 32 项（新增 115）；演示状态为 3 类各 5 档、当前音量 2。
+- **测试与验证**：Java 62 项（新增 115 解析/非法输入拒绝、116 写入值、类型名称与配置 ID 完整性检查）+ Rust 86+1 通过；模拟器验证演示页「充电盒提示音」三滑块（0–4）渲染，拖动开盖音量 2→4 成功，无崩溃。真机回归仍待硬件连接。
+- 版本 0.9.14（versionCode 32）。
+
 ## 0.9.13 小米语音助手唤醒与连续对话时长（配置项 122/123）
 
 - **语音助手唤醒（配置项 122）**：加入小米高级开关列表（0/1 写入并读回校验）。
@@ -493,15 +501,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.9.13.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.9.14.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.9.13.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.13-debug.apk）
+                  # 产物：dist/PodBridge-v0.9.14.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.14-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -632,6 +640,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.9.14** — 小米充电盒提示音音量（115/116）：解析 115 四元组、3 类音量滑块、写 116 并读回 115 校验；ALL_CONFIG_IDS 32 项；Java 62 项 + Rust 86+1；模拟器验证，真机回归待硬件。
 - **0.9.13** — 小米语音助手唤醒 (122) 与连续对话时长 (123：10/20/30 秒) 配置；ALL_CONFIG_IDS 31 项；Java 62 项 + Rust 86+1；模拟器验证，真机回归待硬件。
 - **0.9.12** — BLE 心率细节：权限拒绝提示、连接无 0x180D 服务时在超时错误中附带拒绝原因、不支持文案补充通用 BLE 设备；Java 62 项 + Rust 86+1；真机回归待硬件。
 - **0.9.11** — BLE 心率设备选择器在权限授予后自动续扫（pendingBleHrPicker），无需再次点击；Java 62 项 + Rust 86+1；模拟器验证授权→扫描→结果对话框，真机回归待硬件。
