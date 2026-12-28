@@ -58,7 +58,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 - 顶栏状态胶囊显示当前电量：`已连接 · 88%`（AirPods 取最低电量/小米取 L/R/盒最低/第三方取电量）。
 - 连接页「系统与协议」卡改为默认折叠，进一步突出配对列表与扫描操作。
 - 验证：Java 67 项 + Rust 86+1 通过；模拟器（nwsim35 API35）逐项验证 AirPods 控制/健康/信息、小米 控制/音效/高级/信息、第三方 控制/信息、设置 通用/耳机/权限 分类切换与连接页，无崩溃。
-- 版本 **1.0.3**（versionCode 103），release APK 构建并发布。
+- 版本 **1.0.3**（versionCode 103），release APK 已发布：[`v1.0.3`](https://github.com/shiliu-coder/tinglan/releases/tag/v1.0.3)，`TingLan-v1.0.3.apk` 335,084 B，SHA-256 `6f26d2ae9cb8944f4b1fcdb5d0ff99d24580933c7854552789eca4066c28dcc0`。
 
 ## 1.0.2 蓝牙耳机模块细化与设备中枢前置铺垫（仅 Android）
 
