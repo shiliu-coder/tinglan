@@ -565,7 +565,7 @@ public final class PodRuntime {
             }), at, TimeUnit.MILLISECONDS);
         }
         final long settle = at + 250;
-        for (final int req : new int[]{Session.REQ_BATTERY, Session.REQ_EAR_DETECTION, Session.REQ_CAPABILITIES}) {
+        for (final int req : new int[]{Session.REQ_BATTERY, Session.REQ_EAR_DETECTION}) {
             scheduler.schedule(() -> postSession(() -> {
                 if (session == s) doRequest(req);
             }), settle, TimeUnit.MILLISECONDS);
@@ -886,7 +886,6 @@ public final class PodRuntime {
         postSession(() -> {
             doRequest(Session.REQ_BATTERY);
             doRequest(Session.REQ_EAR_DETECTION);
-            doRequest(Session.REQ_CAPABILITIES);
             doRequest(Session.REQ_NOTIFICATIONS);
             publishState();
         });

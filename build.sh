@@ -3,6 +3,7 @@
 # No Gradle / Kotlin / Android Studio. Uses the JDK 17, Android SDK (android-35 jar +
 # android-30 jar + build-tools 30.0.3) and r8.jar already present on the machine.
 # Override with env vars: JDK / ANDROID_SDK / ANDROID_JAR / AAPT_JAR / BUILD_TOOLS / R8_JAR / KEYDIR / OUT_DIR
+# HIDDEN_API_AAR points at org.lsposed.hiddenapibypass:hiddenapibypass:6.2 (Apache-2.0) in ~/.m2.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 
@@ -29,8 +30,9 @@ BUILD_TOOLS="${BUILD_TOOLS:-$SDK/build-tools/30.0.3}"
 if [ -z "${R8_JAR:-}" ] && [ -f "$ROOT/tools/r8.jar" ]; then
   R8_JAR="$ROOT/tools/r8.jar"
 fi
+HIDDEN_API_AAR="${HIDDEN_API_AAR:-$HOME/.m2/repository/org/lsposed/hiddenapibypass/hiddenapibypass/6.2/hiddenapibypass-6.2.aar}"
 
-for f in "$ANDROID_JAR" "$AAPT_JAR" "$BUILD_TOOLS/aapt" "$BUILD_TOOLS/zipalign" "$BUILD_TOOLS/apksigner" "${R8_JAR:-/nonexistent}"; do
+for f in "$ANDROID_JAR" "$AAPT_JAR" "$BUILD_TOOLS/aapt" "$BUILD_TOOLS/zipalign" "$BUILD_TOOLS/apksigner" "${R8_JAR:-/nonexistent}" "$HIDDEN_API_AAR"; do
   if [ ! -e "$f" ]; then
     echo "缺少构建工具: $f（可用 ANDROID_JAR / AAPT_JAR / BUILD_TOOLS / R8_JAR 改道）" >&2; exit 1
   fi
@@ -56,14 +58,15 @@ rm -rf "$WORK"
 mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/gen"
 
 echo "▶ 1/4 Java → DEX"
+(cd "$WORK" && unzip -o -q "$HIDDEN_API_AAR" classes.jar && mv classes.jar hiddenapi.jar)
 aapt package -f -m -J "$WORK/gen" -M "$APP_DIR/AndroidManifest.xml" -S "$APP_DIR/res" -I "$AAPT_JAR"
 SOURCES=()
 while IFS= read -r f; do SOURCES+=("$f"); done < <(find "$APP_DIR/src" "$WORK/gen" -name '*.java' | LC_ALL=C sort)
-"$JDK/bin/javac" -nowarn -source 8 -target 8 -encoding UTF-8 -cp "$ANDROID_JAR" -XDignore.symbol.file -d "$WORK/classes" "${SOURCES[@]}" > "$WORK/javac.log" 2>&1 || { grep -vE "^Note" "$WORK/javac.log" >&2 || true; echo "javac failed"; exit 1; }
+"$JDK/bin/javac" -nowarn -source 8 -target 8 -encoding UTF-8 -cp "$ANDROID_JAR:$WORK/hiddenapi.jar" -XDignore.symbol.file -d "$WORK/classes" "${SOURCES[@]}" > "$WORK/javac.log" 2>&1 || { grep -vE "^Note" "$WORK/javac.log" >&2 || true; echo "javac failed"; exit 1; }
 grep -vE "^Note" "$WORK/javac.log" >&2 || true
 CLASSES=()
 while IFS= read -r f; do CLASSES+=("$f"); done < <(find "$WORK/classes" -name '*.class' | LC_ALL=C sort)
-"$JDK/bin/java" -cp "$R8_JAR" com.android.tools.r8.D8 --release --min-api 31 --lib "$ANDROID_JAR" --output "$WORK/dex" "${CLASSES[@]}" 2>&1 | grep -v "^Warning" || true
+"$JDK/bin/java" -cp "$R8_JAR" com.android.tools.r8.D8 --release --min-api 31 --lib "$ANDROID_JAR" --output "$WORK/dex" "$WORK/hiddenapi.jar" "${CLASSES[@]}" 2>&1 | grep -v "^Warning" || true
 if [ ! -f "$WORK/dex/classes.dex" ]; then echo "d8 failed"; exit 1; fi
 
 echo "▶ 2/4 aapt package"

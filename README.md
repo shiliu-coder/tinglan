@@ -8,6 +8,27 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.2.4 AirPods Pro 3 真机连接修复（经典蓝牙安全 L2CAP）
+
+- **根因：用错了公共 API**。`BluetoothDevice.createL2capChannel / createInsecureL2capChannel`
+  在 Android 上只创建 **LE CoC（TYPE_L2CAP_LE）** socket，AirPods 的 AACP 控制通道是
+  **经典蓝牙 BR/EDR L2CAP PSM 0x1001**，且必须 **auth=true / encrypt=true** 并携带 Apple 服务 UUID
+  (`74ec2172-0bad-4d01-8f77-997b2be0722a`)；此前用的 insecure 公共 API 既不是经典蓝牙也不是加密通道，
+  在真机上必然连不上。
+- **修复**：引入 LSPosed `HiddenApiBypass 6.2`（Apache-2.0，位于全局 `~/.m2` 缓存，仅约 19KB），
+  对 `Landroid/bluetooth/BluetoothSocket;` 与 `BluetoothDevice` 申请 hidden API 豁免；运行时枚举
+  `BluetoothSocket` 全部构造器，按模板匹配安全构造器（含 Android 17 新增 `BluetoothAdapter` 前缀
+  与尾部附加参数的默认值填充），用 `TYPE_L2CAP=3, auth=true, encrypt=true, PSM=0x1001, Apple UUID`
+  创建通道；再回退隐藏的 `BluetoothDevice.createL2capSocket(0x1001)`，最后才退回公共 API。
+- **移除中途发送 CAPABILITIES_REQUEST**：AirPods Pro 3 在会话中途收到 0x0001 会关闭 L2CAP 流，
+  启动 settle 与刷新不再发该请求（UI 也未使用 capabilities 数据）。
+- **连接错误可见**：连接页新增红色错误条 + 连接前提示（先在系统蓝牙连接 AirPods / 开盖佩戴）；
+  ACL/read failed/超时等错误给出可执行的中文指引。
+- 模拟器验证：hidden API 豁免 `true`，成功通过隐藏构造器
+  `(int,boolean,boolean,BluetoothDevice,int,ParcelUuid)` 创建安全 BR/EDR socket（旧代码路径无法产生经典蓝牙 socket），
+  假地址返回的 ACL 错误被正确展示且进程稳定；41 项 Java + 86+1 项 Rust 测试通过。
+- 版本 0.2.4（versionCode 6）。
+
 ## 0.2.3 真机启动闪退根因修复
 
 - **根因 1（确定性崩溃）：电量历史缓存返回不可变列表**。`batteryHistory()` 加了缓存后返回
@@ -138,15 +159,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.2.3.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.2.4.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.2.3.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.2.3-debug.apk）
+                  # 产物：dist/PodBridge-v0.2.4.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.2.4-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -246,9 +267,11 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 - 代码为独立设计编写（Java 协议核心、原生 UI 与自绘控件、Rust 参考核心），没有复制粘贴任何参考项目源码。
 - 图标全部为原创矢量路径，不复制 SF Symbols；手势检测为自研简化状态机。
 - 未引入任何 GPL-3.0 项目（LibrePods / CAPod）的源码或资源；本项目不继承 GPL，许可由作者决定。
+- 第三方库：`org.lsposed.hiddenapibypass:hiddenapibypass:6.2`（Apache-2.0，仅用于解除 `BluetoothSocket`/`BluetoothDevice` 两个类的 hidden API 限制，见 `THIRD_PARTY_NOTICES.md`）。
 
 ## 版本
 
+- **0.2.4** — AirPods Pro 3 连接修复：经典蓝牙安全 L2CAP（auth+encrypt+Apple UUID，隐藏构造器 + HiddenApiBypass）、移除 Pro 3 会断流的 CAPABILITIES_REQUEST、连接页错误条。
 - **0.2.3** — 真机启动闪退根因修复：电量历史不可变列表崩溃、前台服务 startForeground 竞态、L2CAP 流式重组、全链路异常兜底。
 - **0.2.2** — 真机启动闪退加固：启动兜底诊断页、全局崩溃日志、TelephonyCallback、会话/解码/线程全链路 Throwable 防护。
 - **0.2.1** — 代码审查修复轮：通知监听媒体控制、音量/重连/传输/查找耳机/组件/权限闭环修复。

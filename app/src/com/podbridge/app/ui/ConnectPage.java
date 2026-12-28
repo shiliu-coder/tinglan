@@ -5,6 +5,7 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.view.View;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
@@ -17,6 +18,7 @@ import java.util.List;
 public final class ConnectPage extends Page {
     private boolean showAllDevices;
     private Ui.Row permRow;
+    private TextView errorView;
 
     public ConnectPage(Host host) {
         super(host);
@@ -49,6 +51,7 @@ public final class ConnectPage extends Page {
     @Override
     protected void rebuild(Session.State st, PodRuntime.Connection conn) {
         permRow = null;
+        errorView = null;
         boolean ok = permOk();
         boolean bt = rt.isBluetoothEnabled();
 
@@ -63,6 +66,12 @@ public final class ConnectPage extends Page {
         }
         if (conn == PodRuntime.Connection.CONNECTING) {
             addSeparated(pc, Ui.item(ctx, "正在连接…", rt.address(), "取消", false, true, () -> rt.disconnect()));
+        } else if (conn == PodRuntime.Connection.DISCONNECTED && rt.error() != null && !rt.error().isEmpty()) {
+            errorView = Ui.text(ctx, rt.error(), 13, ctx.getColor(R.color.danger), false);
+            errorView.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams elp = Ui.matchWrap();
+            elp.setMargins(0, Ui.dp(ctx, 2), 0, Ui.dp(ctx, 2));
+            pc.addView(errorView, elp);
         }
 
         List<PodRuntime.DeviceEntry> all = bt ? rt.bondedDevices() : new ArrayList<>();
@@ -103,6 +112,11 @@ public final class ConnectPage extends Page {
                 refresh();
             }));
         }
+        TextView connHint = Ui.text(ctx, "提示：点“连接”前，请先在系统“蓝牙”里连接 AirPods（开盖或佩戴）；AirPods Pro 3 需系统为 Android 17 / HyperOS 4 并授予“附近的设备”权限。", 12, ctx.getColor(R.color.sub), false);
+        connHint.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams chlp = Ui.matchWrap();
+        chlp.topMargin = Ui.dp(ctx, 6);
+        pc.addView(connHint, chlp);
         addCard("耳机与连接", pc);
 
         LinearLayout ic = Ui.column(ctx);
@@ -128,7 +142,7 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.2.3" : v;
+            return v == null ? "0.2.4" : v;
         } catch (Throwable e) {
             return "0.2.1";
         }
@@ -141,6 +155,11 @@ public final class ConnectPage extends Page {
         if (permRow != null) {
             syncText(permRow.sub, ok ? "已授权" : "需要蓝牙连接、扫描（与定位）权限");
             Ui.styleButton(ctx, permRow.button, ok ? "重新授权" : "授权", !ok);
+        }
+        if (errorView != null) {
+            String err = (conn == PodRuntime.Connection.DISCONNECTED && rt.error() != null) ? rt.error() : "";
+            syncText(errorView, err);
+            errorView.setVisibility(err.isEmpty() ? View.GONE : View.VISIBLE);
         }
     }
 }
