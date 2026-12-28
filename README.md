@@ -128,7 +128,9 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 - **Flutter 多端工程**：独立仓库 [`shiliu-coder/tinglan-flutter`](https://github.com/shiliu-coder/tinglan-flutter)
   （本地 `~/Desktop/tinglan_flutter`，Flutter 3.50.4 / Dart 3.14.4，包名 `com.tinglan.app`）：响应式 Apple×极客 UI、
   纯 Dart 品牌/版本/固件/更新核心、GitHub 更新检查、脱敏诊断导出、六平台 CI（Android/iOS/Web/macOS/Windows/Linux）；
-  `flutter analyze` 无告警、7 项测试通过、Web release 构建并在 headless Chrome 实测渲染。详见该仓库 README。
+  `flutter analyze` 无告警、7 项测试通过、Web release 构建并在 headless Chrome 实测渲染；
+  GitHub Actions [run 52326192792](https://github.com/shiliu-coder/tinglan-flutter/actions/runs/52326192792) 六平台矩阵（Analyze/Web/Android/Linux/Windows/macOS+iOS）全部 success，
+  已下载并逐一验证 6 个 artifact（Web PWA、Android APK 听澜 1.0.0 arm64/armv7/x86_64、Linux ELF x86_64、Windows PE32+、macOS 通用 App、iOS arm64 未签名 App）；详见该仓库 README。
 
 
 ## 0.9.14 小米充电盒提示音音量（配置项 115/116）
