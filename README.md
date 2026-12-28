@@ -50,11 +50,13 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 
 - 元数据：`https://api.github.com/repos/shiliu-coder/tinglan/releases/latest`（HTTPS，响应上限 512KB）。
 - 版本比较：`core/UpdateFeed` 解析 `tag_name` / `assets[]`，按点分数字比较；自动忽略 debug APK 与预发布后缀。
-- 发现新版本后：默认仅 Wi-Fi 自动下载（可在设置关闭自动检查 / 自动下载 / 仅 Wi-Fi）；DownloadManager 将 APK
-  下载到应用专属外部目录 `Download/tinglan-update.apk`（通知栏显示进度）。
+- 发现新版本后：默认仅 Wi-Fi 自动下载（可在设置关闭自动检查 / 自动下载 / 仅 Wi-Fi）；应用内单线程 HTTPS 流式下载
+  到应用专属外部目录 `Download/tinglan-update.apk`（`.part` 临时文件，实时进度；手动下载允许移动网络）。
+  未使用系统 DownloadManager，因为其要求网络被标记 VALIDATED（离线/模拟器网络会永久 pending），且自研流式下载可完全掌控进度与校验。
 - 安装前强制校验：GitHub asset `digest` 的 SHA-256（存在时）、APK 包名、versionCode 必须大于当前版本、
-  APK 签名证书 SHA-256 必须与已安装应用证书一致；任一失败拒绝安装并给出原因。
-- 校验通过后通过 DownloadManager content URI 拉起系统安装器；首次需在系统设置允许“安装未知应用”。
+  APK 签名证书 SHA-256 必须与已安装应用证书一致；任一失败拒绝安装并给出原因；拉起安装器前再次复验。
+- 校验通过后通过**只读、非导出** ContentProvider `UpdateFileProvider`（仅允许 `tinglan-update.apk`、只读模式、
+  临时 URI 授权）把文件交给系统安装器；首次需在系统设置允许“安装未知应用”。
   **Android 安全模型要求用户在系统安装器手动点“安装”，应用不会也无法静默安装。**
 - 设置页新增「软件更新（GitHub Releases）」卡片：状态/当前版本/最新版本/更新说明/进度/错误、
   检查更新、下载更新/安装更新/授予安装权限按钮、自动检查/自动下载/仅 Wi-Fi 开关。
@@ -113,9 +115,12 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 
 - Java 协议核心测试 **66 项**（新增 Brands 品牌识别 20+ 断言、MiniJson 解析与畸形输入拒绝、UpdateFeed 版本/资产/digest、
   固件链接/区域/MD5 解析与路径穿越拒绝）；Rust 参考核心保持 86+1 通过。
-- 模拟器回归（debug + release）：演示模式 AirPods / 小米 / Powerbeats / 第三方 OPPO 页、开发者遥测条/诊断导出、
-  UI 顶栏与 Tab、设置页更新卡片与权限中心、固件详情/升级指引、自更新本地 mock feed 下载→校验→安装器拉起流程
-  （详见下方“已在模拟器验证”）。
+- 模拟器回归（Android 15 / API 35，debug）：第三方 OPPO 页（BLE·GATT 胶囊、电量 76%、设备信息、只读固件升级指引）、
+  AirPods 演示页（DEMO/AACP 遥测、电量历史）、小米演示页（RCSP 遥测、固件卡片三按钮、固件详情弹窗无下载链接）、
+  设置页权限中心/更新卡片、开发者模式开关→遥测条与最近诊断事件/导出、无崩溃。
+- 自更新全链路模拟器实测（本地 mock GitHub feed）：发现 v1.0.1 → 应用内流式下载 → SHA-256 与签名校验通过 →
+  系统安装器弹窗“听澜 是否更新此应用” → 点 UPDATE 后实际安装为 versionCode 101 / versionName 1.0.1 → 回装 1.0.0（-d）。
+  另用篡改 SHA-256 的 v1.0.2 feed 验证被拒绝（`update.ready=false`）。
 - **真机限制**：当前环境无 AirPods Pro 3 / 小米 / OPPO / 华为 / vivo 真机连接，真实蓝牙/L2CAP/RCSP/GATT 通道、
   第三方耳机 BLE 服务可用性、真机安装更新仍需在实体设备上回归验证。
 
