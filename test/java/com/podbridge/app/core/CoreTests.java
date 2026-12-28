@@ -811,6 +811,43 @@ public final class CoreTests {
             eqHex(done.get(0), Bytes.hex(info), "full information frame");
             eq(d.pending(), 0, "no leftover");
         });
+        check("stream resyncs around unknown/new-firmware messages and truncated magic keys", () -> {
+            byte[] unknown = Frames.message(new Messages.UnknownMsg(0x0044, new byte[]{1, 2, 3, 4, 5, 6, 7})).encode();
+            byte[] req = Frames.message(Messages.batteryRequest()).encode();
+            byte[] both = new byte[unknown.length + req.length];
+            System.arraycopy(unknown, 0, both, 0, unknown.length);
+            System.arraycopy(req, 0, both, unknown.length, req.length);
+            Frames.StreamDecoder d = new Frames.StreamDecoder();
+            List<byte[]> frames = d.feed(both);
+            eq(frames.size(), 2, "unknown + known frames split");
+            eqHex(frames.get(0), Bytes.hex(unknown), "unknown frame preserved");
+            eqHex(frames.get(1), Bytes.hex(req), "known frame after unknown");
+            // AirPods Pro 3 style MagicKeys answer: count says 2 but only one 16-byte key follows.
+            byte[] magic = new byte[27];
+            magic[0] = 4; magic[4] = 0x31;
+            magic[6] = 2; // declared count
+            magic[7] = 1; // key type = IRK
+            magic[9] = 16; // key length
+            for (int i = 0; i < 16; i++) magic[11 + i] = (byte) (0xA0 + i);
+            byte[] combined = new byte[magic.length + req.length];
+            System.arraycopy(magic, 0, combined, 0, magic.length);
+            System.arraycopy(req, 0, combined, magic.length, req.length);
+            Frames.StreamDecoder d2 = new Frames.StreamDecoder();
+            List<byte[]> two = d2.feed(combined);
+            eq(two.size(), 2, "truncated keys frame + next frame split");
+            eqHex(two.get(1), Bytes.hex(req), "next frame after malformed keys");
+            Session s = new Session();
+            List<Session.Event> ev = s.ingest(two.get(0));
+            ok(ev.size() == 1 && ev.get(0) instanceof Session.MagicKeysEvent, "magic keys event");
+            eq(s.state.irk() != null ? s.state.irk()[0] & 0xFF : -1, 0xA0, "first key kept");
+        });
+        check("hearing protection toggle accepts Pro 3 plain bool", () -> {
+            Session s = new Session();
+            s.ingest(Frames.message(Messages.control(new Controls.Command(Controls.PPE_TOGGLE_CONFIG, 0))).encode());
+            eq(s.state.toggle(Controls.PPE_TOGGLE_CONFIG), Boolean.FALSE, "0 means off");
+            s.ingest(Frames.message(Messages.control(new Controls.Command(Controls.PPE_TOGGLE_CONFIG, 1))).encode());
+            eq(s.state.toggle(Controls.PPE_TOGGLE_CONFIG), Boolean.TRUE, "1 means on");
+        });
         check("malformed frames and adverts never throw", () -> {
             java.util.Random rnd = new java.util.Random(1234);
             for (int i = 0; i < 400; i++) {

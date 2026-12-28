@@ -346,7 +346,7 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.2.4" : v;
+            return v == null ? "0.2.5" : v;
         } catch (Throwable e) {
             return "0.2.1";
         }

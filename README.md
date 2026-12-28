@@ -8,6 +8,21 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.2.5 AirPods Pro 3 协议适配与自查修复
+
+- **流式解帧兼容新固件未知消息**：AirPods Pro 3（9A348 等）会发送 0x4F/0x44/0x54 等新消息，
+  旧 `StreamDecoder` 遇到未知类型会吞掉同包后续帧；现改为向后扫描下一个可校验的完整帧边界，
+  正确切分「未知/畸形消息 + 后续已知帧」，并避免 0x31 魔钥数量不符时卡死流。
+- **魔钥响应容错**：部分 Pro 3 固件 `0x31` 声明 2 个 key 却只回 1 个（如只回 16 字节 IRK），
+  旧解析直接失败丢失 IRK；现按已到达条目解析，保留 IRK 供开盖弹窗地址校验使用。
+- **听力保护（PPE 0x37）Pro 3 语义**：Pro 3 用普通布尔（1=开 / 0=关），旧代码发送 2 当“关”
+  且解析 `toggle()` 需要 1/2；现针对 0x37 发送 1/0 并按 1/0 解析（演示数据同步兼容）。
+- **连接页**：错误条改为常驻节点（重连失败后的错误状态变化也能即时显示）；若没有任何名称含
+  AirPods/Beats 的已配对设备（耳机被改过名），自动列出全部已配对设备并给出说明。
+- **构建**：`build.sh` 在缺少 `hiddenapibypass-6.2.aar` 时自动从 Maven Central 下载到全局 `~/.m2`。
+- 测试新增：未知消息+已知消息粘包切分、Pro 3 截断魔钥响应解析、PPE 布尔语义（Java 增至 43 项）。
+- 版本 0.2.5（versionCode 7）。
+
 ## 0.2.4 AirPods Pro 3 真机连接修复（经典蓝牙安全 L2CAP）
 
 - **根因：用错了公共 API**。`BluetoothDevice.createL2capChannel / createInsecureL2capChannel`
@@ -159,15 +174,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.2.4.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.2.5.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.2.4.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.2.4-debug.apk）
+                  # 产物：dist/PodBridge-v0.2.5.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.2.5-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -271,6 +286,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.2.5** — Pro 3 协议适配与自查修复：未知消息流切分、魔钥响应容错、PPE 布尔语义、连接页错误条/改名设备兜底。
 - **0.2.4** — AirPods Pro 3 连接修复：经典蓝牙安全 L2CAP（auth+encrypt+Apple UUID，隐藏构造器 + HiddenApiBypass）、移除 Pro 3 会断流的 CAPABILITIES_REQUEST、连接页错误条。
 - **0.2.3** — 真机启动闪退根因修复：电量历史不可变列表崩溃、前台服务 startForeground 竞态、L2CAP 流式重组、全链路异常兜底。
 - **0.2.2** — 真机启动闪退加固：启动兜底诊断页、全局崩溃日志、TelephonyCallback、会话/解码/线程全链路 Throwable 防护。

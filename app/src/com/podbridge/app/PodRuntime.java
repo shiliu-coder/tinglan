@@ -786,7 +786,8 @@ public final class PodRuntime {
     }
 
     public void toggle(int id, boolean on) {
-        apply(id, on ? 1 : 2);
+        if (id == Controls.PPE_TOGGLE_CONFIG) apply(id, on ? 1 : 0);
+        else apply(id, on ? 1 : 2);
     }
 
     public void setListeningMode(int modeByte) {

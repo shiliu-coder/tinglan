@@ -226,13 +226,18 @@ public final class Frames {
                         plen = -1;
                     }
                     if (plen < 0) {
-                        if ("unknown".equals(Messages.typeName(t))) {
-                            total = buf.length - pos;
+                        // Unknown or malformed-length message: look for the start of the
+                        // next complete, valid frame inside the buffered bytes. If found,
+                        // the current message ends right before it; otherwise wait for more
+                        // data so coalesced or split frames are not swallowed.
+                        int next = findNextFrameStart(buf, pos + 6);
+                        if (next > pos) {
+                            total = next - pos;
                         } else if (buf.length - pos > MAX_PARTIAL) {
                             pos++;
                             continue;
                         } else {
-                            break; // wait for more bytes
+                            break;
                         }
                     } else {
                         total = 4 + 2 + plen;
@@ -268,6 +273,47 @@ public final class Frames {
                 buf = rest;
             }
             return out;
+        }
+
+        /** Index of the next complete valid frame starting at or after {@code from}, or -1. */
+        private static int findNextFrameStart(byte[] buf, int from) {
+            for (int k = from; k <= buf.length - 4; k++) {
+                int kind = (buf[k] & 0xFF) | ((buf[k + 1] & 0xFF) << 8);
+                if (kind < KIND_CONNECT || kind > KIND_MESSAGE) continue;
+                int service = (buf[k + 2] & 0xFF) | ((buf[k + 3] & 0xFF) << 8);
+                if (service != SERVICE) continue;
+                int total;
+                if (kind == KIND_CONNECT) {
+                    total = 16;
+                } else if (kind == KIND_CONNECT_RESPONSE) {
+                    total = 18;
+                } else if (kind == KIND_DISCONNECT || kind == KIND_DISCONNECT_RESPONSE) {
+                    total = 6;
+                } else {
+                    if (buf.length - k < 6) continue;
+                    int t = (buf[k + 4] & 0xFF) | ((buf[k + 5] & 0xFF) << 8);
+                    byte[] payload = new byte[buf.length - k - 6];
+                    System.arraycopy(buf, k + 6, payload, 0, payload.length);
+                    int plen;
+                    try {
+                        plen = Messages.payloadLength(t, payload);
+                    } catch (Throwable e) {
+                        plen = -1;
+                    }
+                    if (plen < 0) continue;
+                    total = 6 + plen;
+                }
+                if (total <= 0 || total > MAX_PARTIAL) continue;
+                if (buf.length - k < total) continue;
+                byte[] slice = new byte[total];
+                System.arraycopy(buf, k, slice, 0, total);
+                try {
+                    decode(slice);
+                    return k;
+                } catch (Throwable ignored) {
+                }
+            }
+            return -1;
         }
     }
 

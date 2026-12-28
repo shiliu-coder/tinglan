@@ -31,6 +31,11 @@ if [ -z "${R8_JAR:-}" ] && [ -f "$ROOT/tools/r8.jar" ]; then
   R8_JAR="$ROOT/tools/r8.jar"
 fi
 HIDDEN_API_AAR="${HIDDEN_API_AAR:-$HOME/.m2/repository/org/lsposed/hiddenapibypass/hiddenapibypass/6.2/hiddenapibypass-6.2.aar}"
+if [ ! -f "$HIDDEN_API_AAR" ]; then
+  mkdir -p "$(dirname "$HIDDEN_API_AAR")"
+  curl -fsSL -m 60 -o "$HIDDEN_API_AAR" \
+    "https://repo1.maven.org/maven2/org/lsposed/hiddenapibypass/hiddenapibypass/6.2/hiddenapibypass-6.2.aar" || true
+fi
 
 for f in "$ANDROID_JAR" "$AAPT_JAR" "$BUILD_TOOLS/aapt" "$BUILD_TOOLS/zipalign" "$BUILD_TOOLS/apksigner" "${R8_JAR:-/nonexistent}" "$HIDDEN_API_AAR"; do
   if [ ! -e "$f" ]; then
