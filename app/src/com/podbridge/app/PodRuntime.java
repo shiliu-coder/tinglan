@@ -19,6 +19,8 @@ import android.telephony.TelephonyManager;
 import android.util.Log;
 import android.widget.Toast;
 
+import com.podbridge.app.core.AppleAtt;
+import com.podbridge.app.core.BleHeartRate;
 import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.Controls;
 import com.podbridge.app.core.Firmware;
@@ -35,6 +37,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -140,12 +143,16 @@ public final class PodRuntime {
         public final int noiseLevel;
         public final int eqPreset; // -1 unknown
         public final int inEarRaw; // -1 unknown
+        public final int autoAnswer, dualConnection, lowLatency, adaptiveVolume, adaptiveNoise, virtualSurround; // -1 unknown
+        public final byte[] touchRaw; // config id 2 triples, null if unsupported
         public final boolean ringing;
         public final long updatedAt;
 
         XiaomiState(String name, String version, String serial, String error, int vendor, int product,
                     int left, int right, int caseLevel, boolean leftCharging, boolean rightCharging,
                     boolean caseCharging, int noiseMode, int noiseLevel, int eqPreset, int inEarRaw,
+                    int autoAnswer, int dualConnection, int lowLatency, int adaptiveVolume,
+                    int adaptiveNoise, int virtualSurround, byte[] touchRaw,
                     boolean ringing, long updatedAt) {
             this.name = name;
             this.version = version;
@@ -163,8 +170,23 @@ public final class PodRuntime {
             this.noiseLevel = noiseLevel;
             this.eqPreset = eqPreset;
             this.inEarRaw = inEarRaw;
+            this.autoAnswer = autoAnswer;
+            this.dualConnection = dualConnection;
+            this.lowLatency = lowLatency;
+            this.adaptiveVolume = adaptiveVolume;
+            this.adaptiveNoise = adaptiveNoise;
+            this.virtualSurround = virtualSurround;
+            this.touchRaw = touchRaw;
             this.ringing = ringing;
             this.updatedAt = updatedAt;
+        }
+
+        public boolean hasTouch() {
+            return touchRaw != null && touchRaw.length >= 3;
+        }
+
+        public int[] touch(int slot) {
+            return XiaomiProtocol.touchForSlot(touchRaw, slot);
         }
 
         public boolean hasBattery() {
@@ -258,8 +280,15 @@ public final class PodRuntime {
         t.setDaemon(true);
         return t;
     });
+    private final ExecutorService attExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "pod-att");
+        t.setDaemon(true);
+        return t;
+    });
     private final L2capClient client = new L2capClient();
     private final XiaomiClient xiaomiClient = new XiaomiClient();
+    private final AttClient attClient = new AttClient();
+    private final BleHeartRateClient bleHrClient;
     private final BleScanner scanner = new BleScanner();
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private final GestureDetector gestureDetector = new GestureDetector();
@@ -329,11 +358,23 @@ public final class PodRuntime {
     private String xName, xVersion, xSerial, xError;
     private int xVendor = -1, xProduct = -1, xLeft = -1, xRight = -1, xCase = -1;
     private boolean xLeftCharging, xRightCharging, xCaseCharging;
-    private int xNoise = -1, xNoiseLevel = 0, xEqPreset = -1, xInEar = -1;
+    private int xNoise = -1, xNoiseLevel = -1, xEqPreset = -1, xInEar = -1;
+    private int xAutoAnswer = -1, xDualConnection = -1, xLowLatency = -1, xAdaptiveVolume = -1;
+    private int xAdaptiveNoise = -1, xVirtualSurround = -1;
+    private byte[] xTouchRaw;
     private boolean xRinging;
     private long xUpdatedAt;
     private ScheduledFuture<?> xiaomiPoll;
     private volatile boolean xiaomiBatteryAlerted;
+
+    // ---- AirPods ATT advanced audio (Loud Sound Reduction / Transparency / Hearing Aid)
+    private final Object attLock = new Object();
+    private volatile boolean attTried, attChecking, attAvailable;
+    private volatile String attError;
+    private volatile boolean attHasLoud, attLoudEnabled, attHasTransparency, attHasHearing;
+    private volatile AppleAtt.TransparencySettings attTransparency;
+    private volatile AppleAtt.HearingAidSettings attHearingAid;
+    private byte[] attHearingRaw;
 
     // ---- firmware update identification ------------------------------------
     private volatile boolean firmwareBusy;
@@ -374,6 +415,7 @@ public final class PodRuntime {
     private boolean hrAutoRecoveryUsed;
     private boolean hrLocalRecovering;
     private Boolean hrEarWorn;
+    private boolean hrBleMode;
     private int hrLastSeq = -1;
     private int hrLastBpm = -1;
     private long hrLastAcceptedAt;
@@ -426,6 +468,7 @@ public final class PodRuntime {
         this.app = app;
         this.prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         this.islandOverlay = new IslandOverlay(app, this);
+        this.bleHrClient = new BleHeartRateClient(app);
         hrEnabled = prefBool(KEY_HEART_RATE, false);
         hrStatus = hrEnabled ? HrStatus.WAITING_FOR_DEVICE : HrStatus.OFF;
         synchronized (hrLock) {
@@ -564,11 +607,20 @@ public final class PodRuntime {
         notifyChanged();
     }
 
-    /** False only for a known model without the heart-rate sensor (e.g. AirPods Pro 2). */
+    /** Powerbeats Pro 2 broadcasts standard BLE heart rate under "Powerbeats HR". */
+    public static boolean heartRateBleDevice(Session.State st) {
+        if (st == null) return false;
+        String n = st.name();
+        return n != null && n.toLowerCase(Locale.ROOT).contains("powerbeats");
+    }
+
+    /** False only for a known model without a heart-rate sensor (e.g. AirPods Pro 2). */
     public static boolean heartRateSupported(Session.State st) {
         if (st == null) return false;
         Models.Model m = st.model();
-        return m == null || m.has(Models.CAP_HEART_RATE);
+        if (m != null && m.has(Models.CAP_HEART_RATE)) return true;
+        if (heartRateBleDevice(st)) return true;
+        return m == null;
     }
 
     public void setHeartRateEnabled(boolean on) {
@@ -584,7 +636,7 @@ public final class PodRuntime {
                     hrStatus = HrStatus.WAITING_FOR_DEVICE;
                 } else if (!heartRateSupported(state)) {
                     hrStatus = HrStatus.ERROR;
-                    hrError = "当前耳机不支持心率监测（需 AirPods Pro 3）";
+                    hrError = "当前耳机不支持心率监测（需 AirPods Pro 3 或 Powerbeats Pro 2）";
                 } else {
                     hrStatus = HrStatus.STARTING;
                 }
@@ -729,6 +781,8 @@ public final class PodRuntime {
     private void hrStopStream(boolean sendStop) {
         hrCancelTimer();
         hrAttemptGen++;
+        bleHrClient.stop();
+        hrBleMode = false;
         if (sendStop && hrConn != null && hrActiveServiceId > 0 && (hrStreamActive || hrNeedsStop)
                 && connection == Connection.CONNECTED && session != null) {
             try {
@@ -744,6 +798,8 @@ public final class PodRuntime {
     private void hrOnTransportLost(boolean keepAutoRecovery) {
         hrCancelTimer();
         hrAttemptGen++;
+        bleHrClient.stop();
+        hrBleMode = false;
         hrResetStreamFlags();
         hrConn = null;
         hrRetryCount = 0;
@@ -772,7 +828,7 @@ public final class PodRuntime {
             return;
         }
         if (!heartRateSupported(state)) {
-            hrUpdateStatus(HrStatus.ERROR, "当前耳机不支持心率监测（需 AirPods Pro 3）");
+            hrUpdateStatus(HrStatus.ERROR, "当前耳机不支持心率监测（需 AirPods Pro 3 或 Powerbeats Pro 2）");
             return;
         }
         if (hrConn == null) hrConn = new HeartRate.Connection();
@@ -787,6 +843,10 @@ public final class PodRuntime {
             hrWarmupDone = 0;
         }
         hrUpdateStatus(HrStatus.STARTING, null);
+        if (heartRateBleDevice(state)) {
+            hrSendBleStart(gen);
+            return;
+        }
         if (gestureActive) {
             gestureActive = false;
             gestureStatus = "";
@@ -796,6 +856,78 @@ public final class PodRuntime {
         } else {
             hrSendInitFrames(gen, 0);
         }
+    }
+
+    private void hrSendBleStart(final long gen) {
+        hrBleMode = true;
+        hrUpdateStatus(HrStatus.STARTING, null);
+        hrSchedule(20000, gen, () -> hrOnBleTimeout(gen));
+        try {
+            bleHrClient.start(new BleHeartRateClient.Listener() {
+                @Override public void onConnected() {
+                    // notifications subscribed; samples follow
+                }
+
+                @Override public void onSample(final BleHeartRate.Sample sample) {
+                    postSession(() -> hrAcceptBleSample(gen, sample));
+                }
+
+                @Override public void onClosed(final String reason) {
+                    postSession(() -> hrBleFailed(gen, reason));
+                }
+            });
+        } catch (Throwable t) {
+            hrBleFailed(gen, "BLE 心率启动失败：" + t.getMessage());
+        }
+    }
+
+    private void hrAcceptBleSample(long gen, BleHeartRate.Sample sample) {
+        if (gen != hrAttemptGen || !hrEnabled || demoMode || connection != Connection.CONNECTED || session == null) return;
+        if (sample == null || sample.bpm < 30 || sample.bpm > 220) return;
+        if (!hrStreamStarted) {
+            hrStreamStarted = true;
+            hrRetryCount = 0;
+        }
+        long wall = sample.atMillis > 0 ? sample.atMillis : System.currentTimeMillis();
+        synchronized (hrLock) {
+            if (hrStartedAt == 0) hrStartedAt = wall;
+            hrSamples.add(new HeartRate.Sample(sample.bpm, 0, wall));
+            while (hrSamples.size() > HR_SESSION_MAX_SAMPLES) hrSamples.remove(0);
+            hrLiveBpm = sample.bpm;
+            hrLiveAt = wall;
+            hrWarmupDone = HR_WARMUP_SAMPLES;
+            hrStatus = HrStatus.LIVE;
+            hrError = null;
+            hrCached = buildHrSnapshotLocked();
+        }
+        notifyChanged();
+        hrSchedule(15000, gen, () -> hrOnBleTimeout(gen));
+    }
+
+    private void hrOnBleTimeout(long gen) {
+        if (gen != hrAttemptGen || !hrEnabled || connection != Connection.CONNECTED) return;
+        if (hrBleMode) hrBleFailed(gen, hrStreamStarted ? "Powerbeats 心率广播中断" : "等待 Powerbeats HR 心率数据超时");
+    }
+
+    private void hrBleFailed(long gen, String reason) {
+        if (gen != hrAttemptGen) return;
+        hrCancelTimer();
+        bleHrClient.stop();
+        hrBleMode = false;
+        hrResetStreamFlags();
+        final long nextGen = ++hrAttemptGen;
+        if (!hrEnabled || connection != Connection.CONNECTED || session == null) {
+            if (hrEnabled) hrUpdateStatus(HrStatus.WAITING_FOR_DEVICE, null);
+            return;
+        }
+        if (hrRetryCount < 1) {
+            hrRetryCount++;
+            hrUpdateStatus(HrStatus.RECONNECTING, null);
+            hrSchedule(1200, nextGen, this::hrBeginAttempt);
+            return;
+        }
+        hrUpdateStatus(HrStatus.ERROR, reason != null && !reason.isEmpty() ? reason
+                : "未能连接 Powerbeats HR 心率广播，请确认已在 Beats / 耳机上开启心率共享后重试");
     }
 
     private void hrSendInitFrames(final long gen, final int step) {
@@ -1117,7 +1249,7 @@ public final class PodRuntime {
                 XiaomiProtocol.Frame rsp = xiaomiClient.setNoiseMode(mode);
                 if (rsp.status() == XiaomiProtocol.STATUS_OK) {
                     int actual = mode;
-                    int level = 0;
+                    int level = -1;
                     boolean readBack = false;
                     try {
                         Map<Integer, byte[]> cfg = xiaomiClient.getConfig(XiaomiProtocol.CONFIG_NOISE_STATE);
@@ -1248,16 +1380,250 @@ public final class PodRuntime {
         });
     }
 
+    public void xiaomiSetNoiseLevel(final int level) {
+        final int lv = Math.max(0, Math.min(2, level));
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                if (xNoise >= 0) xNoiseLevel = lv;
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiExec.execute(() -> {
+            if (!xiaomiMode || connection != Connection.CONNECTED) return;
+            int mode;
+            synchronized (xiaomiLock) {
+                mode = xNoise;
+            }
+            if (mode < 0 || mode > 2) {
+                setXiaomiError("请先设置降噪模式，再调整降噪等级");
+                xiaomiPublish();
+                return;
+            }
+            String err = null;
+            try {
+                XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(XiaomiProtocol.CONFIG_NOISE_STATE,
+                        XiaomiProtocol.noiseLevelValue(mode, lv));
+                if (rsp.status() == XiaomiProtocol.STATUS_OK) {
+                    int actualMode = mode;
+                    int actualLevel = -1;
+                    boolean readBack = false;
+                    try {
+                        Map<Integer, byte[]> cfg = xiaomiClient.getConfig(XiaomiProtocol.CONFIG_NOISE_STATE);
+                        byte[] v = cfg.get(XiaomiProtocol.CONFIG_NOISE_STATE);
+                        if (v != null && v.length > 0) {
+                            actualMode = v[0] & 0xFF;
+                            actualLevel = v.length > 1 ? (v[1] & 0xFF) : -1;
+                            readBack = true;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (!readBack) err = "设置降噪等级失败：设备未返回配置项 11 状态";
+                    else if (actualLevel != lv) err = "该机型不支持此降噪等级（读回 " + actualLevel + "）";
+                    synchronized (xiaomiLock) {
+                        xNoise = actualMode;
+                        xNoiseLevel = actualLevel;
+                        if (err == null) xError = null;
+                        xUpdatedAt = System.currentTimeMillis();
+                        xiaomiSnap = buildXiaomiLocked();
+                    }
+                } else {
+                    err = "设置降噪等级失败：" + XiaomiProtocol.statusName(rsp.status());
+                }
+            } catch (Throwable t) {
+                err = "设置降噪等级失败：" + friendlyXiaomiError(t);
+            }
+            if (err != null) setXiaomiError(err);
+            xiaomiPublish();
+        });
+    }
+
+    public void xiaomiSetConfigBool(final int configId, final boolean on) {
+        if (configId != XiaomiProtocol.CONFIG_AUTO_ANSWER && configId != XiaomiProtocol.CONFIG_DUAL_CONNECTION
+                && configId != XiaomiProtocol.CONFIG_VIRTUAL_SURROUND && configId != XiaomiProtocol.CONFIG_AUTO_ANC
+                && configId != XiaomiProtocol.CONFIG_LOW_LATENCY && configId != XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME) {
+            return;
+        }
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                setXiaomiBoolFieldLocked(configId, on ? 1 : 0);
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiExec.execute(() -> {
+            if (!xiaomiMode || connection != Connection.CONNECTED) return;
+            String label = xiaomiAdvancedName(configId);
+            String err = null;
+            try {
+                XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(configId, new byte[]{(byte) (on ? 1 : 0)});
+                if (rsp.status() == XiaomiProtocol.STATUS_OK) {
+                    int actual = -1;
+                    boolean readBack = false;
+                    try {
+                        Map<Integer, byte[]> cfg = xiaomiClient.getConfig(configId);
+                        if (cfg.containsKey(configId)) {
+                            actual = parseBoolConfig(cfg.get(configId));
+                            readBack = true;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (!readBack) {
+                        err = label + "设置失败：设备未返回配置项 " + configId;
+                    } else if (actual != (on ? 1 : 0)) {
+                        err = label + "未生效（读回 " + (actual < 0 ? "未知" : actual) + "）";
+                    }
+                    synchronized (xiaomiLock) {
+                        if (actual >= 0) setXiaomiBoolFieldLocked(configId, actual);
+                        if (err == null) xError = null;
+                        xUpdatedAt = System.currentTimeMillis();
+                        xiaomiSnap = buildXiaomiLocked();
+                    }
+                } else {
+                    err = label + "设置失败：" + XiaomiProtocol.statusName(rsp.status());
+                }
+            } catch (Throwable t) {
+                err = label + "设置失败：" + friendlyXiaomiError(t);
+            }
+            if (err != null) setXiaomiError(err);
+            xiaomiPublish();
+        });
+    }
+
+    private static String xiaomiAdvancedName(int configId) {
+        switch (configId) {
+            case XiaomiProtocol.CONFIG_AUTO_ANSWER: return "自动接听";
+            case XiaomiProtocol.CONFIG_DUAL_CONNECTION: return "双连接";
+            case XiaomiProtocol.CONFIG_VIRTUAL_SURROUND: return "虚拟环绕";
+            case XiaomiProtocol.CONFIG_AUTO_ANC: return "自动降噪";
+            case XiaomiProtocol.CONFIG_LOW_LATENCY: return "低延迟模式";
+            case XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME: return "自适应音量";
+            default: return "配置项 " + configId;
+        }
+    }
+
+    private void setXiaomiBoolFieldLocked(int configId, int value) {
+        switch (configId) {
+            case XiaomiProtocol.CONFIG_AUTO_ANSWER: xAutoAnswer = value; break;
+            case XiaomiProtocol.CONFIG_DUAL_CONNECTION: xDualConnection = value; break;
+            case XiaomiProtocol.CONFIG_VIRTUAL_SURROUND: xVirtualSurround = value; break;
+            case XiaomiProtocol.CONFIG_AUTO_ANC: xAdaptiveNoise = value; break;
+            case XiaomiProtocol.CONFIG_LOW_LATENCY: xLowLatency = value; break;
+            case XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME: xAdaptiveVolume = value; break;
+            default: break;
+        }
+    }
+
+    /** side: 0 left, 1 right. Writes one config-2 triple and leaves the other side untouched (0xFF). */
+    public void xiaomiSetTouch(final int slot, final int side, final int action) {
+        if (slot != XiaomiProtocol.TOUCH_SLOT_SINGLE && slot != XiaomiProtocol.TOUCH_SLOT_DOUBLE
+                && slot != XiaomiProtocol.TOUCH_SLOT_TRIPLE && slot != XiaomiProtocol.TOUCH_SLOT_LONG) return;
+        if (side != 0 && side != 1) return;
+        if (action < 0 || action > 255) return;
+        if (demoMode) {
+            synchronized (xiaomiLock) {
+                updateXiaomiTouchLocked(slot, side, action);
+                xError = null;
+                xUpdatedAt = System.currentTimeMillis();
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+            return;
+        }
+        xiaomiExec.execute(() -> {
+            if (!xiaomiMode || connection != Connection.CONNECTED) return;
+            String err = null;
+            try {
+                byte[] value = XiaomiProtocol.encodeTouchSlot(slot,
+                        side == 0 ? action : XiaomiProtocol.TOUCH_UNCHANGED,
+                        side == 1 ? action : XiaomiProtocol.TOUCH_UNCHANGED);
+                XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(XiaomiProtocol.CONFIG_TOUCH_CONTROLS, value);
+                if (rsp.status() == XiaomiProtocol.STATUS_OK) {
+                    byte[] actualRaw = null;
+                    boolean readBack = false;
+                    try {
+                        Map<Integer, byte[]> cfg = xiaomiClient.getConfig(XiaomiProtocol.CONFIG_TOUCH_CONTROLS);
+                        if (cfg.containsKey(XiaomiProtocol.CONFIG_TOUCH_CONTROLS)) {
+                            actualRaw = cfg.get(XiaomiProtocol.CONFIG_TOUCH_CONTROLS);
+                            readBack = actualRaw != null && actualRaw.length >= 3;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (!readBack) {
+                        err = "设置触控失败：设备未返回配置项 2";
+                    } else {
+                        int[] got = XiaomiProtocol.touchForSlot(actualRaw, slot);
+                        if (got == null || got[side] != action) {
+                            err = "该机型未接受此触控动作";
+                        }
+                        synchronized (xiaomiLock) {
+                            xTouchRaw = actualRaw.clone();
+                            if (err == null) xError = null;
+                            xUpdatedAt = System.currentTimeMillis();
+                            xiaomiSnap = buildXiaomiLocked();
+                        }
+                    }
+                } else {
+                    err = "设置触控失败：" + XiaomiProtocol.statusName(rsp.status());
+                }
+            } catch (Throwable t) {
+                err = "设置触控失败：" + friendlyXiaomiError(t);
+            }
+            if (err != null) setXiaomiError(err);
+            xiaomiPublish();
+        });
+    }
+
+    private void updateXiaomiTouchLocked(int slot, int side, int action) {
+        byte[] arr = xTouchRaw == null ? new byte[0] : xTouchRaw.clone();
+        int idx = -1;
+        for (int i = 0; i + 2 < arr.length; i += 3) {
+            int s = arr[i] & 0xFF;
+            if (s == slot || (slot == XiaomiProtocol.TOUCH_SLOT_SINGLE && s == 0)) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) {
+            int oldLen = arr.length;
+            arr = java.util.Arrays.copyOf(arr, oldLen + 3);
+            arr[oldLen] = (byte) slot;
+            arr[oldLen + 1] = 8; // none
+            arr[oldLen + 2] = 8;
+            idx = oldLen;
+        }
+        if (side == 0) arr[idx + 1] = (byte) action;
+        else arr[idx + 2] = (byte) action;
+        xTouchRaw = arr;
+    }
+
     // ---- Xiaomi private helpers (xiaomiExec) -------------------------------
     private static XiaomiState emptyXiaomi() {
         return new XiaomiState(null, null, null, null, -1, -1, -1, -1, -1,
-                false, false, false, -1, 0, -1, -1, false, 0);
+                false, false, false, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, null, false, 0);
     }
 
     private XiaomiState buildXiaomiLocked() {
         return new XiaomiState(xName, xVersion, xSerial, xError, xVendor, xProduct,
                 xLeft, xRight, xCase, xLeftCharging, xRightCharging, xCaseCharging,
-                xNoise, xNoiseLevel, xEqPreset, xInEar, xRinging, xUpdatedAt);
+                xNoise, xNoiseLevel, xEqPreset, xInEar,
+                xAutoAnswer, xDualConnection, xLowLatency, xAdaptiveVolume,
+                xAdaptiveNoise, xVirtualSurround, xTouchRaw == null ? null : xTouchRaw.clone(),
+                xRinging, xUpdatedAt);
+    }
+
+    private static int parseBoolConfig(byte[] v) {
+        if (v == null || v.length == 0) return -1;
+        int b = v[0] & 0xFF;
+        if (b == 0) return 0;
+        if (b == 1) return 1;
+        return -1;
     }
 
     private void setXiaomiError(String err) {
@@ -1343,8 +1709,12 @@ public final class PodRuntime {
             if (xName == null || xName.isEmpty()) xName = prefStr(KEY_NAME, "小米耳机");
             xRinging = false;
             xNoise = -1;
+            xNoiseLevel = -1;
             xEqPreset = -1;
             xInEar = -1;
+            xAutoAnswer = xDualConnection = xLowLatency = xAdaptiveVolume = -1;
+            xAdaptiveNoise = xVirtualSurround = -1;
+            xTouchRaw = null;
             xLeft = xRight = xCase = -1;
             xLeftCharging = xRightCharging = xCaseCharging = false;
             xiaomiSnap = buildXiaomiLocked();
@@ -1357,7 +1727,7 @@ public final class PodRuntime {
         xiaomiExec.execute(() -> {
             if (gen != connectGeneration || !xiaomiMode) return;
             try {
-                xiaomiClient.open(adapter, target, new XiaomiClient.Listener() {
+                xiaomiClient.open(app, adapter, target, new XiaomiClient.Listener() {
                     @Override public void onReady(XiaomiProtocol.TargetInfo info, Map<Integer, byte[]> config) {
                         xiaomiExec.execute(() -> handleXiaomiReady(gen, info, config));
                     }
@@ -1412,13 +1782,39 @@ public final class PodRuntime {
             byte[] ns = config.get(XiaomiProtocol.CONFIG_NOISE_STATE);
             if (ns != null && ns.length > 0) {
                 xNoise = ns[0] & 0xFF;
-                xNoiseLevel = ns.length > 1 ? (ns[1] & 0xFF) : 0;
+                xNoiseLevel = ns.length > 1 ? (ns[1] & 0xFF) : -1;
             }
             byte[] ie = config.get(XiaomiProtocol.CONFIG_IN_EAR);
             if (ie != null && ie.length > 0) xInEar = ie[0] & 0xFF;
             byte[] ser = config.get(XiaomiProtocol.CONFIG_SERIAL);
             if (ser != null && ser.length > 0) {
                 xSerial = new String(ser, StandardCharsets.UTF_8).replace("\0", "").trim();
+            }
+            byte[] touch = config.get(XiaomiProtocol.CONFIG_TOUCH_CONTROLS);
+            if (touch != null && touch.length >= 3) xTouchRaw = touch.clone();
+            if (config.containsKey(XiaomiProtocol.CONFIG_AUTO_ANSWER)) {
+                int v = parseBoolConfig(config.get(XiaomiProtocol.CONFIG_AUTO_ANSWER));
+                if (v >= 0) xAutoAnswer = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_DUAL_CONNECTION)) {
+                int v = parseBoolConfig(config.get(XiaomiProtocol.CONFIG_DUAL_CONNECTION));
+                if (v >= 0) xDualConnection = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_LOW_LATENCY)) {
+                int v = parseBoolConfig(config.get(XiaomiProtocol.CONFIG_LOW_LATENCY));
+                if (v >= 0) xLowLatency = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME)) {
+                int v = parseBoolConfig(config.get(XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME));
+                if (v >= 0) xAdaptiveVolume = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_AUTO_ANC)) {
+                int v = parseBoolConfig(config.get(XiaomiProtocol.CONFIG_AUTO_ANC));
+                if (v >= 0) xAdaptiveNoise = v;
+            }
+            if (config.containsKey(XiaomiProtocol.CONFIG_VIRTUAL_SURROUND)) {
+                int v = parseBoolConfig(config.get(XiaomiProtocol.CONFIG_VIRTUAL_SURROUND));
+                if (v >= 0) xVirtualSurround = v;
             }
         }
         xUpdatedAt = System.currentTimeMillis();
@@ -1446,7 +1842,11 @@ public final class PodRuntime {
         try {
             XiaomiProtocol.TargetInfo info = xiaomiClient.getTargetInfo();
             Map<Integer, byte[]> cfg = xiaomiClient.getConfig(
-                    XiaomiProtocol.CONFIG_EQ_PRESET, XiaomiProtocol.CONFIG_NOISE_STATE, XiaomiProtocol.CONFIG_IN_EAR);
+                    XiaomiProtocol.CONFIG_TOUCH_CONTROLS, XiaomiProtocol.CONFIG_AUTO_ANSWER,
+                    XiaomiProtocol.CONFIG_DUAL_CONNECTION, XiaomiProtocol.CONFIG_EQ_PRESET,
+                    XiaomiProtocol.CONFIG_NOISE_STATE, XiaomiProtocol.CONFIG_IN_EAR,
+                    XiaomiProtocol.CONFIG_VIRTUAL_SURROUND, XiaomiProtocol.CONFIG_AUTO_ANC,
+                    XiaomiProtocol.CONFIG_LOW_LATENCY, XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME);
             if (gen != connectGeneration) return;
             synchronized (xiaomiLock) {
                 xError = null;
@@ -1500,6 +1900,383 @@ public final class PodRuntime {
             return "无法打开 RCSP 控制串口（请确认耳机已与手机配对并连接，或该型号仅支持 BLE 通道）：" + m;
         }
         return m;
+    }
+
+    // ---- AirPods ATT advanced audio (public API + persistence) -------------
+    public static boolean appleAttSupported(Session.State st) {
+        if (st == null) return false;
+        Models.Model m = st.model();
+        return m != null && (m.has(Models.CAP_HEARING_AID) || m.has(Models.CAP_LOUD_SOUND_REDUCTION));
+    }
+
+    public boolean attChecking() {
+        return attChecking;
+    }
+
+    public boolean attAvailable() {
+        return attAvailable;
+    }
+
+    public String attError() {
+        return attError;
+    }
+
+    public boolean attHasLoud() {
+        return attHasLoud;
+    }
+
+    public boolean attLoudEnabled() {
+        return attLoudEnabled;
+    }
+
+    public boolean attHasTransparency() {
+        return attHasTransparency;
+    }
+
+    public AppleAtt.TransparencySettings attTransparency() {
+        AppleAtt.TransparencySettings t = attTransparency;
+        return t == null ? null : t.copy();
+    }
+
+    public boolean attHasHearing() {
+        return attHasHearing;
+    }
+
+    public AppleAtt.HearingAidSettings attHearingAid() {
+        AppleAtt.HearingAidSettings h = attHearingAid;
+        return h == null ? null : h.copy();
+    }
+
+    public void attRetry() {
+        if (demoMode) {
+            synchronized (attLock) {
+                attAvailable = true;
+                attError = null;
+            }
+            notifyChanged();
+            return;
+        }
+        synchronized (attLock) {
+            if (connection != Connection.CONNECTED || xiaomiMode) return;
+            attTried = false;
+            attChecking = false;
+            attError = null;
+        }
+        postSession(this::maybeStartAppleAtt);
+        notifyChanged();
+    }
+
+    public void attSetLoud(final boolean on) {
+        if (demoMode) {
+            synchronized (attLock) {
+                if (attAvailable && attHasLoud) {
+                    attLoudEnabled = on;
+                    attError = null;
+                }
+            }
+            notifyChanged();
+            return;
+        }
+        attExec.execute(() -> {
+            if (!attAvailable) return;
+            String err = null;
+            boolean actual = on;
+            boolean readOk = false;
+            try {
+                boolean ok = attClient.writeHandle(AppleAtt.HANDLE_LOUD_SOUND_REDUCTION,
+                        AppleAtt.loudSoundReductionValue(on), 2500);
+                if (ok) {
+                    byte[] rb = attClient.readHandle(AppleAtt.HANDLE_LOUD_SOUND_REDUCTION, 2000);
+                    if (rb == null) err = "响度保护设置失败：设备未返回状态";
+                    else {
+                        actual = AppleAtt.parseLoudSoundReduction(rb);
+                        readOk = true;
+                        if (actual != on) err = "响度保护未生效（读回 " + (actual ? "开" : "关") + "）";
+                    }
+                } else {
+                    err = "写入响度保护失败";
+                }
+            } catch (Throwable t) {
+                err = "响度保护写入异常：" + t.getMessage();
+            }
+            synchronized (attLock) {
+                if (readOk) attLoudEnabled = actual;
+                attError = err;
+            }
+            notifyChanged();
+        });
+    }
+
+    public void attSetTransparency(final AppleAtt.TransparencySettings settings) {
+        if (settings == null) return;
+        final AppleAtt.TransparencySettings copy = settings.copy();
+        if (demoMode) {
+            synchronized (attLock) {
+                if (attAvailable) {
+                    attTransparency = copy;
+                    attHasTransparency = true;
+                    attError = null;
+                }
+            }
+            notifyChanged();
+            return;
+        }
+        attExec.execute(() -> {
+            if (!attAvailable) return;
+            String err = null;
+            AppleAtt.TransparencySettings actual = copy;
+            try {
+                boolean ok = attClient.writeHandle(AppleAtt.HANDLE_TRANSPARENCY,
+                        AppleAtt.encodeTransparency(copy), 2500);
+                if (ok) {
+                    byte[] rb = attClient.readHandle(AppleAtt.HANDLE_TRANSPARENCY, 2500);
+                    AppleAtt.TransparencySettings parsed = AppleAtt.parseTransparency(rb);
+                    if (parsed == null) {
+                        err = "通透自定义失败：设备读回数据无效";
+                    } else {
+                        actual = parsed;
+                        if (parsed.enabled != copy.enabled
+                                || Math.abs(parsed.netAmplification() - copy.netAmplification()) > 0.03f
+                                || Math.abs(parsed.balance() - copy.balance()) > 0.03f) {
+                            err = "通透自定义未完全生效（已显示设备读回值）";
+                        }
+                    }
+                } else {
+                    err = "写入通透自定义参数失败";
+                }
+            } catch (Throwable t) {
+                err = "通透自定义写入异常：" + t.getMessage();
+            }
+            synchronized (attLock) {
+                attHasTransparency = true;
+                attTransparency = actual;
+                attError = err;
+            }
+            notifyChanged();
+        });
+    }
+
+    public void attSetHearingAid(final AppleAtt.HearingAidSettings settings) {
+        if (settings == null) return;
+        final AppleAtt.HearingAidSettings copy = settings.copy();
+        if (demoMode) {
+            synchronized (attLock) {
+                if (attAvailable) {
+                    attHearingAid = copy;
+                    attHasHearing = true;
+                    attError = null;
+                }
+            }
+            notifyChanged();
+            return;
+        }
+        attExec.execute(() -> {
+            if (!attAvailable) return;
+            String err = null;
+            AppleAtt.HearingAidSettings actual = copy;
+            byte[] patched;
+            synchronized (attLock) {
+                patched = AppleAtt.patchHearingAid(attHearingRaw, copy);
+            }
+            if (patched == null) {
+                setAttError("助听器微调失败：设备未提供 104 字节配置");
+                notifyChanged();
+                return;
+            }
+            try {
+                boolean ok = attClient.writeHandle(AppleAtt.HANDLE_HEARING_AID, patched, 2500);
+                if (ok) {
+                    byte[] rb = attClient.readHandle(AppleAtt.HANDLE_HEARING_AID, 2500);
+                    AppleAtt.HearingAidSettings parsed = AppleAtt.parseHearingAid(rb);
+                    if (parsed == null) {
+                        err = "助听器微调失败：设备读回数据无效";
+                    } else {
+                        actual = parsed;
+                        if (Math.abs(parsed.netAmplification() - copy.netAmplification()) > 0.03f
+                                || Math.abs(parsed.balance() - copy.balance()) > 0.03f) {
+                            err = "助听器微调未完全生效（已显示设备读回值）";
+                        }
+                        synchronized (attLock) {
+                            attHearingRaw = rb.clone();
+                        }
+                    }
+                } else {
+                    err = "写入助听器微调参数失败";
+                }
+            } catch (Throwable t) {
+                err = "助听器微调写入异常：" + t.getMessage();
+            }
+            synchronized (attLock) {
+                attHasHearing = true;
+                attHearingAid = actual;
+                attError = err;
+            }
+            notifyChanged();
+        });
+    }
+
+    private void setAttError(String err) {
+        synchronized (attLock) {
+            attError = err;
+        }
+    }
+
+    private void resetAppleAtt() {
+        attClient.close();
+        synchronized (attLock) {
+            attTried = false;
+            attChecking = false;
+            attAvailable = false;
+            attError = null;
+            attHasLoud = false;
+            attLoudEnabled = false;
+            attHasTransparency = false;
+            attHasHearing = false;
+            attTransparency = null;
+            attHearingAid = null;
+            attHearingRaw = null;
+        }
+    }
+
+    /** Called on the session thread once device info/model is available. */
+    private void maybeStartAppleAtt() {
+        if (demoMode || xiaomiMode || connection != Connection.CONNECTED || session == null) return;
+        if (!appleAttSupported(state)) return;
+        final long gen = connectGeneration;
+        final String addr = address;
+        if (addr == null || addr.isEmpty()) return;
+        synchronized (attLock) {
+            if (attTried || attChecking) return;
+            attTried = true;
+            attChecking = true;
+            attAvailable = false;
+            attError = null;
+        }
+        notifyChanged();
+        attExec.execute(() -> runAppleAtt(gen, addr));
+    }
+
+    private void runAppleAtt(final long gen, String addr) {
+        try {
+            BluetoothAdapter a = adapter();
+            if (a == null) throw new IOException("蓝牙不可用");
+            attClient.open(a, addr, new AttClient.Listener() {
+                @Override public void onClosed(final String reason) {
+                    attExec.execute(() -> {
+                        if (gen != connectGeneration) return;
+                        synchronized (attLock) {
+                            attChecking = false;
+                            attAvailable = false;
+                            attError = "ATT 通道已断开：" + reason;
+                        }
+                        notifyChanged();
+                    });
+                }
+
+                @Override public void onNotification(final int handle, final byte[] value) {
+                    attExec.execute(() -> handleAttNotification(gen, handle, value));
+                }
+            });
+            if (gen != connectGeneration || !attClient.isOpen()) {
+                attClient.close();
+                return;
+            }
+            byte[] loud = attClient.readHandle(AppleAtt.HANDLE_LOUD_SOUND_REDUCTION, 2500);
+            byte[] transRaw = attClient.readHandle(AppleAtt.HANDLE_TRANSPARENCY, 2500);
+            byte[] hearRaw = attClient.readHandle(AppleAtt.HANDLE_HEARING_AID, 2500);
+            if (gen != connectGeneration) {
+                attClient.close();
+                return;
+            }
+            AppleAtt.TransparencySettings ts = AppleAtt.parseTransparency(transRaw);
+            AppleAtt.HearingAidSettings hs = AppleAtt.parseHearingAid(hearRaw);
+            boolean hasLoud = loud != null && loud.length >= 1;
+            boolean any = hasLoud || ts != null || hs != null;
+            if (!any) {
+                attClient.close();
+                synchronized (attLock) {
+                    attChecking = false;
+                    attAvailable = false;
+                    attError = "ATT 通道已连接但未返回响度保护/通透/助听器属性（固件可能不支持）";
+                }
+                notifyChanged();
+                return;
+            }
+            attClient.writeHandle(AppleAtt.CCCD_TRANSPARENCY, new byte[]{0x01}, 1500);
+            attClient.writeHandle(AppleAtt.CCCD_HEARING_AID, new byte[]{0x01}, 1500);
+            synchronized (attLock) {
+                attChecking = false;
+                attAvailable = true;
+                attError = null;
+                attHasLoud = hasLoud;
+                attLoudEnabled = hasLoud && AppleAtt.parseLoudSoundReduction(loud);
+                attHasTransparency = ts != null;
+                attTransparency = ts;
+                attHasHearing = hs != null;
+                attHearingAid = hs;
+                attHearingRaw = hs != null ? hearRaw : null;
+            }
+            notifyChanged();
+        } catch (Throwable t) {
+            attClient.close();
+            if (gen != connectGeneration) return;
+            synchronized (attLock) {
+                attChecking = false;
+                attAvailable = false;
+                String m = t.getMessage();
+                if (m == null || m.trim().isEmpty()) m = t.getClass().getSimpleName();
+                attError = m;
+            }
+            notifyChanged();
+        }
+    }
+
+    private void handleAttNotification(long gen, int handle, byte[] value) {
+        if (gen != connectGeneration || value == null) return;
+        synchronized (attLock) {
+            if (!attAvailable) return;
+            if (handle == AppleAtt.HANDLE_LOUD_SOUND_REDUCTION && value.length >= 1) {
+                attHasLoud = true;
+                attLoudEnabled = AppleAtt.parseLoudSoundReduction(value);
+            } else if (handle == AppleAtt.HANDLE_TRANSPARENCY) {
+                AppleAtt.TransparencySettings ts = AppleAtt.parseTransparency(value);
+                if (ts != null) {
+                    attHasTransparency = true;
+                    attTransparency = ts;
+                }
+            } else if (handle == AppleAtt.HANDLE_HEARING_AID) {
+                AppleAtt.HearingAidSettings hs = AppleAtt.parseHearingAid(value);
+                if (hs != null) {
+                    attHasHearing = true;
+                    attHearingAid = hs;
+                    attHearingRaw = value.clone();
+                }
+            }
+        }
+        notifyChanged();
+    }
+
+    private void setupDemoAppleAtt() {
+        synchronized (attLock) {
+            attTried = true;
+            attChecking = false;
+            attAvailable = true;
+            attError = null;
+            attHasLoud = true;
+            attLoudEnabled = false;
+            AppleAtt.TransparencySettings ts = new AppleAtt.TransparencySettings();
+            ts.enabled = false;
+            ts.ownVoiceAmplification = 0f;
+            attHasTransparency = true;
+            attTransparency = ts;
+            AppleAtt.HearingAidSettings hs = new AppleAtt.HearingAidSettings();
+            hs.ownVoiceAmplification = 0f;
+            attHasHearing = true;
+            attHearingAid = hs;
+            byte[] raw = new byte[104];
+            raw[0] = 0x02; raw[1] = 0x02; raw[2] = 0x60;
+            attHearingRaw = raw;
+        }
     }
 
     // ---- firmware update identification ------------------------------------
@@ -2124,6 +2901,7 @@ public final class PodRuntime {
                 hrCached = buildHrSnapshotLocked();
             }
         }
+        resetAppleAtt();
         scheduleStartup(s);
         updateScan();
         publishState();
@@ -2152,6 +2930,11 @@ public final class PodRuntime {
                 }
             }), settle + 350, TimeUnit.MILLISECONDS);
         }
+        if (!demoMode) {
+            scheduler.schedule(() -> postSession(() -> {
+                if (session == s && connection == Connection.CONNECTED) maybeStartAppleAtt();
+            }), settle + 700, TimeUnit.MILLISECONDS);
+        }
         pollFuture = scheduler.scheduleWithFixedDelay(() -> postSession(() -> {
             if (session == s && connection == Connection.CONNECTED) {
                 doRequest(Session.REQ_BATTERY);
@@ -2168,6 +2951,7 @@ public final class PodRuntime {
 
     private void teardownSession() {
         cancelPoll();
+        resetAppleAtt();
         boolean hrLocal = hrLocalRecovering;
         hrLocalRecovering = false;
         hrOnTransportLost(hrLocal);
@@ -2260,6 +3044,7 @@ public final class PodRuntime {
             }
         } else if (e instanceof Session.MagicKeysEvent || e instanceof Session.InfoEvent) {
             persistIdentity();
+            if (e instanceof Session.InfoEvent) maybeStartAppleAtt();
         } else if (e instanceof Session.LinkEvent) {
             if ("disconnect".equals(((Session.LinkEvent) e).kind)) handleClosed("设备已断开");
         } else if (e instanceof Session.HeadTrackingEvent) {
@@ -2313,6 +3098,7 @@ public final class PodRuntime {
         boolean wasConnecting = connection == Connection.CONNECTING;
         boolean wasActive = wasConnected || wasConnecting;
         cancelPoll();
+        resetAppleAtt();
         client.close();
         streamDecoder.reset();
         MediaKeys.restore(app);
@@ -2973,6 +3759,8 @@ public final class PodRuntime {
     /** Debug builds only: synthetic Redmi Buds 6 state to preview the Xiaomi UI. */
     public void enableXiaomiDemoState() {
         demoMode = true;
+        resetAppleAtt();
+        bleHrClient.stop();
         stopDemoHr();
         hrEnabled = false;
         synchronized (hrLock) {
@@ -3007,14 +3795,62 @@ public final class PodRuntime {
             xRightCharging = true;
             xCaseCharging = false;
             xNoise = XiaomiProtocol.NOISE_ANC;
-            xNoiseLevel = 0;
+            xNoiseLevel = 1;
             xEqPreset = 0;
             xInEar = 0x0C;
+            xAutoAnswer = 1;
+            xDualConnection = 1;
+            xLowLatency = 0;
+            xAdaptiveVolume = 1;
+            xAdaptiveNoise = 0;
+            xVirtualSurround = 0;
+            xTouchRaw = new byte[]{4, 1, 3, 1, 1, 3, 2, 8, 8, 3, 8, 8};
             xRinging = false;
             xError = null;
             xUpdatedAt = System.currentTimeMillis();
             xiaomiSnap = buildXiaomiLocked();
         }
+        persistWidgetSnapshot();
+        notifyChanged();
+    }
+
+    /** Debug builds only: Powerbeats Pro 2 state to preview the BLE heart-rate path. */
+    public void enablePowerbeatsDemoState() {
+        demoMode = true;
+        xiaomiMode = false;
+        resetAppleAtt();
+        cancelPoll();
+        cancelXiaomiPoll();
+        bleHrClient.stop();
+        xiaomiClient.close();
+        client.close();
+        session = null;
+        stopDemoHr();
+        hrEnabled = false;
+        synchronized (hrLock) {
+            hrClearDataLocked();
+            hrStatus = HrStatus.OFF;
+            hrCached = buildHrSnapshotLocked();
+        }
+        userDisconnected = false;
+        finding = false;
+        scanRssi = 0;
+        scanRssiAt = 0;
+        error = null;
+        address = "DEMO-POWERBEATS";
+        Session.State st = new Session.State();
+        st.batteryLeft = new Messages.BatteryEntry(1, 1, 90, 0, 0);
+        st.batteryRight = new Messages.BatteryEntry(2, 1, 87, 0, 0);
+        st.batteryCase = new Messages.BatteryEntry(3, 1, 60, 0, 0);
+        st.hasEar = true;
+        st.earPrimary = 0;
+        st.earSecondary = 0;
+        st.infoFields = new ArrayList<>(Arrays.asList(
+                "Powerbeats Pro 2", "A3157", "Beats", "DEMO-PB-0001", "1.0.0", "", "1.0", "",
+                "DEMO-PBL-0001", "DEMO-PBR-0001", "1"));
+        state = st;
+        demoHistory = buildDemoHistory();
+        connection = Connection.CONNECTED;
         persistWidgetSnapshot();
         notifyChanged();
     }
@@ -3028,6 +3864,7 @@ public final class PodRuntime {
         demoMode = true;
         xiaomiMode = false;
         cancelXiaomiPoll();
+        bleHrClient.stop();
         xiaomiClient.close();
         stopDemoHr();
         hrEnabled = false;
@@ -3043,6 +3880,7 @@ public final class PodRuntime {
         error = null;
         address = "A4:83:E7:1A:2B:3C";
         state = buildDemoState();
+        setupDemoAppleAtt();
         demoHistory = buildDemoHistory();
         connection = Connection.CONNECTED;
         persistWidgetSnapshot();
@@ -3051,6 +3889,8 @@ public final class PodRuntime {
 
     private void clearDemo() {
         demoMode = false;
+        resetAppleAtt();
+        bleHrClient.stop();
         cancelXiaomiPoll();
         xiaomiClient.close();
         xiaomiMode = BRAND_XIAOMI.equals(prefStr(KEY_BRAND, ""));
@@ -3063,9 +3903,12 @@ public final class PodRuntime {
             xLeft = xRight = xCase = -1;
             xLeftCharging = xRightCharging = xCaseCharging = false;
             xNoise = -1;
-            xNoiseLevel = 0;
+            xNoiseLevel = -1;
             xEqPreset = -1;
             xInEar = -1;
+            xAutoAnswer = xDualConnection = xLowLatency = xAdaptiveVolume = -1;
+            xAdaptiveNoise = xVirtualSurround = -1;
+            xTouchRaw = null;
             xRinging = false;
             xError = null;
             xUpdatedAt = 0;

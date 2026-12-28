@@ -92,7 +92,11 @@ public final class DevicePage extends Page {
     private final TextView[] xmBatHint = new TextView[3];
     private final BatteryIconView[] xmBatIcons = new BatteryIconView[3];
     private SegmentedControl xmNoiseSeg;
+    private SegmentedControl xmNoiseLevelSeg;
     private Ui.Choices xmEqChoice;
+    private final Map<Integer, AppleSwitch> xmAdvSwitches = new LinkedHashMap<>();
+    private final TextView[] xmTouchLeft = new TextView[4];
+    private final TextView[] xmTouchRight = new TextView[4];
 
     // Firmware update card (AirPods or Xiaomi, one per page build)
     private boolean fwIsXiaomi;
@@ -111,8 +115,20 @@ public final class DevicePage extends Page {
             x.append(conn.ordinal());
             x.append('|').append(xs.hasBattery() ? 'b' : '-');
             x.append('|').append(xs.noiseMode >= 0 && conn == PodRuntime.Connection.CONNECTED ? 'n' : '-');
+            x.append('|').append(xs.noiseMode >= 0 && xs.noiseLevel >= 0 && conn == PodRuntime.Connection.CONNECTED ? 'l' : '-');
             x.append('|').append(xs.eqPreset >= 0 && conn == PodRuntime.Connection.CONNECTED ? 'e' : '-');
             x.append('|').append(xs.inEarRaw >= 0 ? 'i' : '-');
+            if (conn == PodRuntime.Connection.CONNECTED) {
+                int mask = 0;
+                int[] ids = {XiaomiProtocol.CONFIG_AUTO_ANSWER, XiaomiProtocol.CONFIG_DUAL_CONNECTION,
+                        XiaomiProtocol.CONFIG_LOW_LATENCY, XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME,
+                        XiaomiProtocol.CONFIG_AUTO_ANC, XiaomiProtocol.CONFIG_VIRTUAL_SURROUND};
+                for (int i = 0; i < ids.length; i++) {
+                    if (xiaomiBoolValue(xs, ids[i]) >= 0) mask |= (1 << i);
+                }
+                x.append('|').append(mask);
+                x.append('|').append(xs.hasTouch() ? 't' : '-');
+            }
             return x.toString();
         }
         StringBuilder k = new StringBuilder();
@@ -214,7 +230,11 @@ public final class DevicePage extends Page {
             xmBatIcons[i] = null;
         }
         xmNoiseSeg = null;
+        xmNoiseLevelSeg = null;
         xmEqChoice = null;
+        xmAdvSwitches.clear();
+        Arrays.fill(xmTouchLeft, null);
+        Arrays.fill(xmTouchRight, null);
         fwStatus = fwDetail = fwMsg = fwButton = null;
 
         addLargeTitle("设备");
@@ -293,7 +313,7 @@ public final class DevicePage extends Page {
         }
         addCard(null, dev);
 
-        buildHeartRateCard();
+        buildHeartRateCard(st);
 
         if (hasListeningMode(st)) {
             LinearLayout mc = Ui.column(ctx);
@@ -435,21 +455,26 @@ public final class DevicePage extends Page {
         addCard("本应用行为", ab);
     }
 
-    private void buildHeartRateCard() {
+    private void buildHeartRateCard(Session.State st) {
         LinearLayout col = Ui.column(ctx);
-        View row = Ui.switchItem(ctx, "启用实时心率", "AirPods Pro 3 光学心率 · 本地显示不上传", rt.heartRateEnabled(), on -> {
+        boolean bleHr = PodRuntime.heartRateBleDevice(st);
+        View row = Ui.switchItem(ctx, "启用实时心率",
+                bleHr ? "Powerbeats Pro 2 BLE 心率广播 · 本地显示不上传" : "AirPods Pro 3 光学心率 · 本地显示不上传",
+                rt.heartRateEnabled(), on -> {
             if (!binding) rt.setHeartRateEnabled(on);
         });
         hrSwitch = lastSwitch(row);
         col.addView(row);
 
-        hrUnsupported = Ui.text(ctx, "当前耳机型号不支持心率监测，需要 AirPods Pro 3。", 13, ctx.getColor(R.color.warn), false);
+        hrUnsupported = Ui.text(ctx, "当前耳机型号不支持心率监测，需要 AirPods Pro 3 或 Powerbeats Pro 2。", 13, ctx.getColor(R.color.warn), false);
         hrUnsupported.setVisibility(View.GONE);
         LinearLayout.LayoutParams ulp = Ui.matchWrap();
         ulp.topMargin = Ui.dp(ctx, 6);
         col.addView(hrUnsupported, ulp);
 
-        TextView hint = Ui.text(ctx, "需保持至少一只耳机佩戴，开始后需数秒校准；心率数据仅供运动参考，不能用于医疗诊断。", 12, ctx.getColor(R.color.text3), false);
+        TextView hint = Ui.text(ctx, bleHr
+                ? "需佩戴双耳并在 Beats / 耳机上开启心率共享（双击并长按 b 键直到提示音），读取标准 BLE 心率服务 0x180D；数据仅供运动参考，不能用于医疗诊断。"
+                : "需保持至少一只耳机佩戴，开始后需数秒校准；心率数据仅供运动参考，不能用于医疗诊断。", 12, ctx.getColor(R.color.text3), false);
         hint.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams hlp = Ui.matchWrap();
         hlp.topMargin = Ui.dp(ctx, 6);
@@ -570,7 +595,7 @@ public final class DevicePage extends Page {
         if (!enabled) return;
 
         PodRuntime.HrState hr = rt.heartRate();
-        syncText(hrStatusView, hrStatusLabel(hr));
+        syncText(hrStatusView, hrStatusLabel(hr, PodRuntime.heartRateBleDevice(st)));
         if (hrRetryBtn != null) hrRetryBtn.setVisibility(hr.status == PodRuntime.HrStatus.ERROR ? View.VISIBLE : View.GONE);
         boolean live = hr.status == PodRuntime.HrStatus.LIVE && hr.bpm > 0;
         syncText(hrBpmView, live ? String.valueOf(hr.bpm) : "--");
@@ -645,13 +670,13 @@ public final class DevicePage extends Page {
         if (hrMaxSlider != null && !hrMaxSlider.isDragging()) hrMaxSlider.bind(maxHr);
     }
 
-    private static String hrStatusLabel(PodRuntime.HrState hr) {
+    private static String hrStatusLabel(PodRuntime.HrState hr, boolean ble) {
         switch (hr.status) {
             case WAITING_FOR_DEVICE: return "等待连接耳机";
             case WAITING_TO_BE_WORN: return "请佩戴任意一只耳机";
-            case STARTING: return "正在启动心率传感器…";
+            case STARTING: return ble ? "正在查找 Powerbeats HR 心率广播…" : "正在启动心率传感器…";
             case CALIBRATING: return "校准中，请保持佩戴（" + hr.warmupDone + "/" + hr.warmupTotal + "）";
-            case LIVE: return "实时监测中 · 1 次/秒";
+            case LIVE: return ble ? "实时监测中 · BLE 心率广播" : "实时监测中 · 1 次/秒";
             case RECONNECTING: return "正在重新启动监测…";
             case ERROR: return hr.error != null && !hr.error.isEmpty() ? hr.error : "启动失败，请重试";
             case OFF:
@@ -737,6 +762,18 @@ public final class DevicePage extends Page {
             TextView hint = Ui.text(ctx, "通过 SET_TARGET_INFO 切换模式，然后读取配置项 11 校准显示；请在佩戴状态操作。", 12, ctx.getColor(R.color.text3), false);
             hint.setLineSpacing(0f, 1.2f);
             nc.addView(hint);
+            if (xs.noiseMode >= 0 && xs.noiseLevel >= 0) {
+                nc.addView(Ui.divider(ctx));
+                LinearLayout.LayoutParams llp = Ui.matchWrap();
+                llp.topMargin = Ui.dp(ctx, 8);
+                nc.addView(Ui.text(ctx, "降噪等级（机型相关，配置项 11，写入后读回校验）", 13, ctx.getColor(R.color.sub), false), llp);
+                int lv = xs.noiseLevel <= 2 ? xs.noiseLevel : -1;
+                xmNoiseLevelSeg = new SegmentedControl(ctx, new String[]{"等级 0", "等级 1", "等级 2"}, lv,
+                        i -> rt.xiaomiSetNoiseLevel(i));
+                LinearLayout.LayoutParams nllp = Ui.matchWrap();
+                nllp.topMargin = Ui.dp(ctx, 6);
+                nc.addView(xmNoiseLevelSeg, nllp);
+            }
             addCard("降噪模式", nc);
         }
 
@@ -756,6 +793,68 @@ public final class DevicePage extends Page {
         }
 
         if (conn == PodRuntime.Connection.CONNECTED) {
+            final int[] advIds = {XiaomiProtocol.CONFIG_AUTO_ANSWER, XiaomiProtocol.CONFIG_DUAL_CONNECTION,
+                    XiaomiProtocol.CONFIG_LOW_LATENCY, XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME,
+                    XiaomiProtocol.CONFIG_AUTO_ANC, XiaomiProtocol.CONFIG_VIRTUAL_SURROUND};
+            final String[] advLabels = {"自动接听", "双连接", "低延迟 / 游戏模式", "自适应音量", "自动降噪", "虚拟环绕"};
+            final String[] advSubs = {"来电自动接听（配置项 3）", "同时连接两台设备（配置项 4）", "降低音频延迟（配置项 47）",
+                    "按环境自动调整音量（配置项 72）", "根据环境自动切换降噪（配置项 37）", "空间环绕效果（配置项 36）"};
+            LinearLayout adv = Ui.column(ctx);
+            for (int i = 0; i < advIds.length; i++) {
+                int val = xiaomiBoolValue(xs, advIds[i]);
+                if (val < 0) continue;
+                final int id = advIds[i];
+                View row = Ui.switchItem(ctx, advLabels[i], advSubs[i], val == 1,
+                        on -> { if (!binding) rt.xiaomiSetConfigBool(id, on); });
+                xmAdvSwitches.put(id, lastSwitch(row));
+                addSeparated(adv, row);
+            }
+            if (adv.getChildCount() > 0) addCard("小米高级控制（设备上报）", adv);
+
+            if (xs.hasTouch()) {
+                LinearLayout tc = Ui.column(ctx);
+                TextView hint = Ui.text(ctx, "点击左/右按钮循环切换动作（配置项 2，写入后读回校验）；不同机型可用动作不同。", 12, ctx.getColor(R.color.text3), false);
+                hint.setLineSpacing(0f, 1.2f);
+                tc.addView(hint);
+                for (int i = 0; i < XiaomiProtocol.TOUCH_SLOTS.length; i++) {
+                    final int slot = XiaomiProtocol.TOUCH_SLOTS[i];
+                    LinearLayout row = Ui.row(ctx);
+                    LinearLayout.LayoutParams rlp = Ui.matchWrap();
+                    rlp.topMargin = Ui.dp(ctx, 8);
+                    TextView label = Ui.text(ctx, XiaomiProtocol.touchSlotName(slot), 13, ctx.getColor(R.color.sub), false);
+                    label.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(ctx, 42), ViewGroup.LayoutParams.WRAP_CONTENT));
+                    row.addView(label);
+                    TextView leftBtn = Ui.button(ctx, "", false);
+                    Ui.clickable(leftBtn, () -> {
+                        if (binding) return;
+                        PodRuntime.XiaomiState cur = rt.xiaomi();
+                        int[] act = cur.touch(slot);
+                        int curA = act == null ? 8 : act[0];
+                        rt.xiaomiSetTouch(slot, 0, nextTouchAction(curA));
+                    });
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    lp.setMarginEnd(Ui.dp(ctx, 5));
+                    row.addView(leftBtn, lp);
+                    TextView rightBtn = Ui.button(ctx, "", false);
+                    Ui.clickable(rightBtn, () -> {
+                        if (binding) return;
+                        PodRuntime.XiaomiState cur = rt.xiaomi();
+                        int[] act = cur.touch(slot);
+                        int curA = act == null ? 8 : act[1];
+                        rt.xiaomiSetTouch(slot, 1, nextTouchAction(curA));
+                    });
+                    LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    rp.setMarginStart(Ui.dp(ctx, 5));
+                    row.addView(rightBtn, rp);
+                    xmTouchLeft[i] = leftBtn;
+                    xmTouchRight[i] = rightBtn;
+                    tc.addView(row, rlp);
+                }
+                addCard("触控设置", tc);
+            }
+        }
+
+        if (conn == PodRuntime.Connection.CONNECTED) {
             LinearLayout fc = Ui.column(ctx);
             TextView note = Ui.text(ctx, "通过配置项 9 让左/右/充电盒响铃，请先取出耳机；再次点击停止。", 13, ctx.getColor(R.color.sub), false);
             note.setLineSpacing(0f, 1.2f);
@@ -769,6 +868,26 @@ public final class DevicePage extends Page {
         }
 
         buildFirmwareCard(true);
+    }
+
+    private static int xiaomiBoolValue(PodRuntime.XiaomiState xs, int configId) {
+        switch (configId) {
+            case XiaomiProtocol.CONFIG_AUTO_ANSWER: return xs.autoAnswer;
+            case XiaomiProtocol.CONFIG_DUAL_CONNECTION: return xs.dualConnection;
+            case XiaomiProtocol.CONFIG_LOW_LATENCY: return xs.lowLatency;
+            case XiaomiProtocol.CONFIG_ADAPTIVE_VOLUME: return xs.adaptiveVolume;
+            case XiaomiProtocol.CONFIG_AUTO_ANC: return xs.adaptiveNoise;
+            case XiaomiProtocol.CONFIG_VIRTUAL_SURROUND: return xs.virtualSurround;
+            default: return -1;
+        }
+    }
+
+    private static int nextTouchAction(int current) {
+        int[] actions = XiaomiProtocol.TOUCH_ACTIONS;
+        for (int i = 0; i < actions.length; i++) {
+            if (actions[i] == current) return actions[(i + 1) % actions.length];
+        }
+        return actions[0];
     }
 
     private LinearLayout xiaomiBatteryCol(int index, String label, int level, boolean charging) {
@@ -839,6 +958,20 @@ public final class DevicePage extends Page {
             xmError.setVisibility(err.isEmpty() ? View.GONE : View.VISIBLE);
         }
         if (xmNoiseSeg != null && xs.noiseMode >= 0 && xs.noiseMode <= 2) xmNoiseSeg.select(xs.noiseMode);
+        if (xmNoiseLevelSeg != null && xs.noiseLevel >= 0 && xs.noiseLevel <= 2) xmNoiseLevelSeg.select(xs.noiseLevel);
+        for (Map.Entry<Integer, AppleSwitch> e : xmAdvSwitches.entrySet()) {
+            int v = xiaomiBoolValue(xs, e.getKey());
+            if (v >= 0) syncSwitch(e.getValue(), v == 1);
+        }
+        for (int i = 0; i < XiaomiProtocol.TOUCH_SLOTS.length; i++) {
+            if (xmTouchLeft[i] == null || xmTouchRight[i] == null) continue;
+            int slot = XiaomiProtocol.TOUCH_SLOTS[i];
+            int[] act = xs.touch(slot);
+            String l = act == null ? "未设置" : XiaomiProtocol.touchActionShort(act[0]);
+            String rtext = act == null ? "未设置" : XiaomiProtocol.touchActionShort(act[1]);
+            syncText(xmTouchLeft[i], "左：" + l);
+            syncText(xmTouchRight[i], "右：" + rtext);
+        }
         if (xmEqChoice != null) xmEqChoice.setSelected(xiaomiPresetIndex(xs.eqPreset));
         if (xmFindBtn != null) {
             Ui.styleButton(ctx, xmFindBtn, xs.ringing ? "停止响铃" : "查找耳机（响铃）", !xs.ringing);

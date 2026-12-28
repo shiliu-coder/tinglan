@@ -8,6 +8,36 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.8.0 完整能力补齐：Xiaomi BLE GATT 回退、小米高级控制、AirPods ATT 高级音频、Powerbeats BLE 心率
+
+- **小米 BLE-only GATT 回退（`XiaomiClient`）**：RFCOMM 三个串口全部失败（或串口连上但 RCSP 认证/读取静默失败）时自动回退到 BLE GATT
+  服务 `AF00`（写 `AF05`、通知 `AF06`，CCCD 订阅），请求 MTU 512 并按 `MTU-3` 分片写入；兼容 `WRITE_TYPE_DEFAULT` 与
+  `WRITE_TYPE_NO_RESPONSE`（无响应写按 20ms 节流），完成连接/服务发现/MTU/通知 12 秒初始化超时保护，失败时错误信息同时列出
+  RFCOMM 与 GATT 两路原因。
+- **小米高级控制（设备上报，配置项写入后强制读回校验）**：自动接听 (3)、双连接 (4)、低延迟/游戏模式 (47)、自适应音量 (72)、
+  自动降噪 (37)、虚拟环绕 (36) 开关；降噪等级 (11，[mode, level] 保持当前模式，0–2)；触控设置 (2) 单击/双击/三击/长按 ×
+  左/右耳动作循环选择（0 语音/1 播放暂停/2 上一首/3 下一首/4 音量+/5 音量-/6 降噪切换/7 游戏模式/8 无/9 拍照/10 录音/
+  11 调音量/12 AI 字幕/13 切歌，写单侧三元组另一侧 `0xFF` 保持不变）；仅显示设备实际返回的配置项，读回不一致/缺失时回退实际值并提示。
+  demo 状态包含全部高级项与触控数据供模拟器回归。
+- **AirPods ATT 高级音频（`AttClient` + `core/AppleAtt` + 设置页 UI）**：通过经典 L2CAP PSM 31 原始 ATT 通道读写
+  handles `0x18` 通透 / `0x1B` 响度保护 / `0x2A` 助听器（CCCD `0x19`/`0x2B` 订阅通知）：
+  - 响度保护开关（1 字节 0/1）；
+  - 通透模式自定义：100/104 字节小端 float 布局，启用开关、整体放大、左右平衡、对话增强、环境噪声降低、自身语音放大，
+    保留设备原始 8 段 EQ；
+  - 助听器微调：在设备 104 字节原始结构上原地修改（保留 EQ/曲线与头部字段，写回第 2 字节 0x64），整体增益、左右平衡、
+    音调、对话增强、环境噪声降低、自身语音放大；写入后读回校验并显示设备实际值；
+  - 仅对支持 HEARING_AID/LOUD_SOUND_REDUCTION 的机型（AirPods Pro 2/3）显示；PSM 31 被系统拒绝时（需要系统把手机识别为
+    Apple 设备 / Android 17 适配）显示明确说明与「重试检测」，不伪造成功；demo 状态提供可交互预览。
+- **Powerbeats Pro 2 标准 BLE 心率（`core/BleHeartRate` + `BleHeartRateClient`）**：按名称匹配 “Powerbeats HR”/Beats 的 BLE
+  广播（不依赖广播里是否带 0x180D UUID），连接 GATT、发现标准心率服务 `0x180D` 与特征 `0x2A37`、订阅通知；解析 flags
+  （8/16 位 BPM、接触支持/检测、能量消耗、RR 间期），接入现有心率卡片（BLE 提示与状态文案、自动重试/超时/断开处理），
+  与 AirPods Pro 3 的 AACP RTBuddy 路径按设备自动分流；demo 预览 `--ez demo true --es preview blehr`。
+- **测试与验证**：Java 核心测试 **60 项**（新增 Apple ATT PDU/通透/助听器编解码、标准 BLE 心率、小米触控/降噪等级及
+  畸形输入模糊测试）+ Rust 86+1 全部通过；模拟器验证小米高级控制/触控/降噪等级、AirPods ATT 全部滑块与读回、Powerbeats
+  BLE 心率卡片演示、无崩溃。**真机验证仍未进行**（当前环境没有连接 AirPods Pro 3 或小米/Redmi 真机）：ATT 需要系统 Apple
+  DID 支持，小米 GATT/高级配置与 Powerbeats HR 广播需真实硬件逐项确认。
+- 版本 0.8.0（versionCode 15）。
+
 ## 0.7.1 最终稳定版：全量回归与细节打磨
 
 - **开盖弹窗视觉修复**：弹窗卡片由 95% 半透明改为完全不透明（`0xFF1C1C1E`），修复桌面搜索栏/壁纸透过卡片形成“重影文字”的问题。
@@ -325,15 +355,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.7.1.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.8.0.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.7.1.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.7.1-debug.apk）
+                  # 产物：dist/PodBridge-v0.8.0.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.8.0-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -370,7 +400,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 | 机型/固件/序列号 + 完整 Information 字段 | 设备页“设备信息” |
 | 开盖弹窗 + 精确电量（AES 解密 + IRK 校验地址后才显示；已存 IRK + 开启弹窗即监听，不要求 AACP 已连接；后台启动被拒时通知兜底） | `Proximity` + BLE 扫描 + `PopupActivity` |
 | 控制项：单击/双击/长按功能、麦克风、入耳检测、对话感知、个性化音量、单耳降噪、睡眠检测、入盒提示音、助听增强、动态结束充电、语音唤醒、助听器录入/开启、听力保护+等级、自动接听、软件静音、自动连接、允许自动回连、Siri 多音调、高增益滑动、数码旋钮方向 | 设备页“功能开关”、设置页 |
-| 心率监测：AirPods Pro 3 AACP/RTBuddy 实时 BPM、60 秒曲线、最低/平均/最高、6 档区间、最大心率基准（本地内存，不上传） | 设备页“心率监测” |
+| 心率监测：AirPods Pro 3 AACP/RTBuddy 实时 BPM、Powerbeats Pro 2 标准 BLE 心率 0x180D/0x2A37、60 秒曲线、最低/平均/最高、6 档区间、最大心率基准（本地内存，不上传） | 设备页“心率监测” |
 | 三频 EQ（低/中/高 0–100，仅设备上报 0x63 EQ 状态时显示）、音调增强（通话/媒体） | 设置页（草稿 + 应用） |
 | 数据包日志 | 设置页圆角对话框 |
 | HyperOS 4 权限引导（自启动 1624 / 后台弹出界面 1625 / 蓝牙自主重新配对 2297 仅入口）+ 悬浮窗/通知使用权（媒体控制）/通知权限/电池白名单/电话与通话权限实时状态 | 设置页 |
@@ -385,8 +415,9 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 | 前台服务保活 + 通知“切换模式/断开”操作 + 开机自启重连 | `PodService` / `PodNotify` / `BootReceiver` |
 | 断线自动重连（最多 5 次，退避 2–15 秒） | `PodRuntime` |
 | 控制中心磁贴：切换降噪模式（AirPods 与小米模式均支持） | `PodTileService` |
-| 小米/Redmi/POCO 耳机：RCSP RFCOMM 认证、三电量、降噪三档、EQ 预设、查找响铃、佩戴状态 | 设备页“小米耳机（RCSP）”、`XiaomiClient` |
+| 小米/Redmi/POCO 耳机：RCSP RFCOMM + BLE GATT AF00 回退认证、三电量、降噪三档/等级、EQ 预设、查找响铃、佩戴状态、自动接听/双连接/低延迟/自适应音量/自动降噪/虚拟环绕、触控自定义 | 设备页“小米耳机（RCSP）”、`XiaomiClient` |
 | 固件更新识别：Apple 官方支持页 + 小米 MiBudsM8 固件表（可在线刷新，失败用内置基线） | 设备页“固件更新”、`core/Firmware` |
+| AirPods ATT 高级音频（PSM 31）：响度保护、通透模式自定义、助听器微调（需系统 Apple DID 支持） | 设置页“AirPods 高级音频（ATT）”、`AttClient` |
 
 ## HyperOS 4 / Android 17 适配现状（含限制）
 
@@ -435,13 +466,15 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 - 媒体控制/入耳自动播放暂停需要“通知使用权”；未授权时旧媒体键注入在较新 Android 上通常被系统忽略。
 - 自启动 / 后台弹出界面 / 蓝牙自主重新配对的 MIUI/HyperOS 页面 id 无法通过公开 API 查询状态，仅提供入口，真机页面映射未验证。
 - 头部手势的头部追踪帧格式/检测阈值、开盖广播在 AirPods Pro 3 上的布局、各控制项语义与精准电量尚未逐项真机验证；心率协议来自公开逆向资料，真机实际 BPM/校准时长仍需验证。
-- 小米/Redmi/POCO 兼容目前仅实现 RCSP over RFCOMM（含认证/电量/降噪/EQ/查找）；仅 BLE 的型号需要 GATT
-  `AF00/AF05/AF06` 回退（未实现）；小米降噪等级、触控自定义、空间音频、场景渲染、双连接、佩戴自动暂停等未实现；
-  该部分尚未在真实小米/Redmi 耳机上实测。
+- 小米/Redmi/POCO 兼容实现 RCSP over RFCOMM + 仅 BLE 型号的 GATT AF00/AF05/AF06 回退（含认证/电量/降噪/降噪等级/EQ/
+  查找/自动接听/双连接/低延迟/自适应音量/自动降噪/虚拟环绕/触控自定义）；场景渲染、个性化空间音频测量、泳池长度、提示音列表、
+  录音/翻译等其余产品配置项未实现；部分机型固件会忽略未知配置或返回不支持，具体可用项以读回为准；**尚未在真实小米/Redmi
+  耳机上实测**（包括 GATT 回退）。
 - 固件更新识别依赖 Apple 官方 HTML 页面与第三方 MiBudsM8 固件表的页面结构；页面改版时解析可能失效并自动回退
   内置基线/缓存；Xiaomi 区域/渠道版本可能存在差异，结果仅供参考，不执行 OTA 刷写。
-- 未实现（需要 BLE GATT / ATT 通道）：响度保护、通透模式自定义、助听器精细调节 / 听力测试；
-  未接入 CompanionDeviceManager 与 MediaSession。
+- AirPods ATT 高级音频（响度保护、通透自定义、助听器微调）依赖 L2CAP PSM 31 与系统把手机识别为 Apple 设备（Apple DID /
+  Android 17 系统支持）；普通未适配系统会拒绝通道，应用会显示原因并保留重试，不会伪造成功；听力测试/听力图生成、以及需要
+  系统级 DID 欺骗/Xposed 的路径未实现；未接入 CompanionDeviceManager 与 MediaSession。
 - 心率监测当前仅面向 AirPods Pro 3 的 AACP/RTBuddy 通道（其他 AirPods 无硬件传感器）；真机上实际 BPM 上报、校准时长与多固件兼容仍需真机验证；暂未实现 BLE 心率外设广播（GATT Heart Rate Service）、Health Connect 导出与运动历史持久化，数据仅供运动参考，不能用于医疗诊断。
 
 ## 实现来源与原创性（避免版权 / 开源协议风险）
@@ -454,10 +487,13 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 - 小米/Redmi RCSP 协议事实（帧格式、认证变换算法与常量/硬件向量、配置项语义）参考公开逆向文档
   `creeperkafasi/redmi-buds-linux`（MIT）与 `Omega-Destroyer/PairFree` 协议笔记；小米固件基线数据来自
   `BurgerZ/MiBudsM8` 公开固件表；AirPods 固件基线来自 Apple 官方支持页（2026-12-28）。Java 实现均为独立编写，未复制上述项目源码。
+- AirPods ATT 高级音频属性（PSM 31、handles 0x18/0x1B/0x2A、通透/助听器 float 布局）参考 LibrePods 项目的公开逆向笔记与社区文档，Java 实现与 UI 为独立编写，未复制其 GPL 源码；
+  Powerbeats Pro 2 心率采用 Bluetooth SIG 标准 Heart Rate Service/Measurement（0x180D/0x2A37）规范；小米 BLE GATT 回退（AF00/AF05/AF06、MTU 512 分片）事实参考 PairFree 协议笔记与公开社区讨论。
 - 第三方库：`org.lsposed.hiddenapibypass:hiddenapibypass:6.2`（Apache-2.0，仅用于解除 `BluetoothSocket`/`BluetoothDevice`/`BluetoothAdapter`/`BluetoothA2dp`/`BluetoothHeadset` 的 hidden API 限制，见 `THIRD_PARTY_NOTICES.md`）。
 
 ## 版本
 
+- **0.8.0** — 完整能力补齐：小米 BLE GATT AF00 回退、小米高级控制/降噪等级/触控自定义、AirPods ATT 响度保护/通透自定义/助听器微调、Powerbeats Pro 2 BLE 心率；Java 60 项 + Rust 86+1；模拟器验证，ATT/小米/Beats 真机待实测。
 - **0.7.1** — 最终稳定版：全量回归修复（弹窗不透明、XiaomiClient 读线程竞态、小米低电量/扫描清理/固件刷新兜底、权限行去重、崩溃页状态栏）；Java 57 项 + Rust 86+1 测试；模拟器完整回归与 0.7.1 APK。
 - **0.7.0** — 二期基线：小米/Redmi/POCO RCSP RFCOMM 兼容（认证/电量/降噪/EQ/查找）与设备页；Apple + 小米固件更新识别（官方页/MiBudsM8 表解析 + 内置基线 + 主动联网刷新）；56 项 Java 测试。
 - **0.6.1** — 自查修复：入耳暂停策略对齐 Apple、Pro 3 配对指引、开盖弹窗扫描条件、EQ 按设备门控、Live Updates 诚实回退、低电量支持单耳/头戴、配对 3 次重试、权限/查找耳机错误反馈、心率长时会话。
