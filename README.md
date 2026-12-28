@@ -6,6 +6,14 @@
 **0.2 架构（原生 Android 应用，非 WebView 壳）**：协议核心用 Java 完整实现，连接 / BLE 扫描 /
 自动重连 / 头部手势 / 电量历史全部放在应用级 `PodRuntime` 里，由前台 `PodService` 保活；
 界面是原生 View（三页：设备 / 设置 / 连接），不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
+
+**界面重构（0.2）**：三个 Tab 各自持有长期存活的 `ScrollView` + 页面类（`DevicePage` /
+`SettingsPage` / `ConnectPage`），切 Tab 只切可见性，滚动位置天然保留。状态更新时页面按
+“结构指纹 key” 做差异：结构没变就**原地绑定**更新控件（不重建视图树、滑块拖动与开关动画不被打断、
+不闪屏、不跳滚动）；结构变化（连接状态、可用控制项等）才重建并恢复原滚动位置。按钮 / 标签 /
+开关全部带水波纹反馈，点击带轻震动。仅 debug 构建支持演示数据模式，用于在模拟器上查看
+“已连接”全套页面（release 构建忽略）。
+
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
 ```
@@ -31,8 +39,15 @@ podbridge/
 │       ├── PodService.java       前台服务（connectedDevice）保活
 │       ├── PodTileService.java   控制中心磁贴：切换降噪模式
 │       ├── PopupActivity.java    开盖弹窗卡片
-│       ├── MainActivity.java     原生三页界面（设备 / 设置 / 连接）+ 重命名 / 日志对话框
-│       └── ui/                   Ui 控件工厂 / 电量折线图 / 信号格
+│       ├── MainActivity.java     三 Tab 宿主（保留三个页面 ScrollView）+ 系统栏 / 权限 / 对话框
+│       └── ui/
+│           ├── Page.java         页面基类：结构 key 差异、原地绑定、重建后恢复滚动
+│           ├── DevicePage.java   设备页：状态/电量/降噪模式/开关/信息/历史/查找
+│           ├── SettingsPage.java 设置页：HyperOS 权限/应用行为/耳机控制/EQ/音调/日志
+│           ├── ConnectPage.java  连接页：权限/已配对设备/连接控制
+│           ├── Ui.java           控件工厂（水波纹按钮、行、滑条、芯片、开关）
+│           ├── SparkView.java    电量折线图
+│           └── SignalBarsView.java 信号格
 ├── core/                         Rust 版协议核心（协议参考实现 + 86 项测试，不打包进 APK）
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
@@ -45,6 +60,8 @@ podbridge/
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
                   # 产物：dist/PodBridge-v0.1.0.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.1.0-debug.apk），用于模拟器演示模式：
+                    # adb shell am start -n com.podbridge.app/.MainActivity --ez demo true
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -71,7 +88,7 @@ podbridge/
 | 控制项：单击/双击/长按功能、麦克风、入耳检测、对话感知、个性化音量、单耳降噪、睡眠检测、入盒提示音、助听增强、动态结束充电、语音唤醒、助听器录入/开启、心率、听力保护+等级、自动接听、软件静音、自动连接、允许自动回连、Siri 多音调、高增益滑动、数码旋钮方向 | 设备页“功能开关”、设置页 |
 | 三频 EQ（低/中/高 0–100）、音调增强（通话/媒体） | 设置页 |
 | 数据包日志 | 设置页对话框 |
-| HyperOS 4 权限引导（自启动 1624 / 后台弹出界面 1625 / 悬浮窗 1826 / 蓝牙自主重新配对 2297）、通知使用权、电池优化白名单 | 设置页 |
+| HyperOS 4 权限引导（自启动 1624 / 后台弹出界面 1625 / 蓝牙自主重新配对 2297）、悬浮窗、通知使用权、电池优化白名单 | 设置页 |
 | 头部手势：来电时点头两下接听 / 摇头两下挂断 | `GestureDetector` + 通话状态监听 |
 | 多副耳机档案：按蓝牙地址记住名称与 IRK/ENC_KEY | prefs `devices` |
 | 电量历史（7 天，设备页显示近 6 小时折线） | prefs + `SparkView` |
@@ -93,12 +110,13 @@ podbridge/
 
 ## 已在模拟器验证（Android 15 / API 35，本机 nwsim35 AVD）
 
-- 原生界面三页渲染（设备 / 设置 / 连接）、卡片/开关/滑条/弹窗
-- 启动无崩溃（修复了 `applySystemBars` 在 DecorView 创建前调用导致的 NPE）
-- 权限申请流程（系统弹窗 → 授权后权限行显示“已授权 / 重新授权”）
-- HyperOS 权限入口在非小米机型正确回退到系统应用详情页
-- 深色模式切换（修复根布局/底栏颜色未刷新）与横屏旋转
-- 查找耳机模式进入/退出、设置开关跨页持久化
+- debug 演示模式下三页完整渲染（设备 / 设置 / 连接，已连接与未连接两种状态），深色 / 浅色主题
+- 原地绑定：开关切换、芯片选择、滑条数值、查找耳机信号条（1.5 秒刷新）均不重建页面、不跳滚动
+- 三 Tab 切换滚动位置各自保留；结构变化重建后恢复原滚动位置
+- 均衡器草稿：拖动低频 → 切 Tab 往返不被刷新覆盖 → “应用”下发；重命名对话框保存后标题原地更新
+- 数据包日志 / 重命名对话框、未连接状态、演示模式“断开”退出演示
+- 启动无崩溃；release 构建忽略 `--ez demo true`（不进入演示模式）
+- 先前已验证：权限申请流程、HyperOS 权限入口回退、深色模式切换、旋转、查找耳机进出
 - 尚未在真机（HyperOS 4 + AirPods）上验证真实蓝牙连接
 
 ## 已知限制（0.1.0）

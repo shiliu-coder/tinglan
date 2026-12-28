@@ -20,6 +20,7 @@ import android.widget.Toast;
 import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.Controls;
 import com.podbridge.app.core.GestureDetector;
+import com.podbridge.app.core.Messages;
 import com.podbridge.app.core.Proximity;
 import com.podbridge.app.core.Session;
 
@@ -27,6 +28,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -136,6 +139,28 @@ public final class PodRuntime {
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private final GestureDetector gestureDetector = new GestureDetector();
 
+    // debug-only demo state (see enableDemoState)
+    private volatile boolean demoMode;
+    private List<BatterySample> demoHistory;
+    private final Runnable demoScanTick = new Runnable() {
+        private final int[] levels = {-52, -60, -68, -74, -63, -55};
+        private int i;
+
+        @Override
+        public void run() {
+            if (!demoMode || !finding) return;
+            scanRssi = levels[i++ % levels.length];
+            scanRssiAt = System.currentTimeMillis();
+            notifyChanged();
+            main.postDelayed(this, 1500);
+        }
+    };
+
+    // cached battery history snapshot, invalidated by recordBattery
+    private List<BatterySample> cachedHistory;
+    private int historyVersion;
+    private int historyCacheVersion = -1;
+
     private volatile Session session = new Session();
     private volatile Connection connection = Connection.DISCONNECTED;
     private volatile long connectGeneration = 0;
@@ -198,6 +223,10 @@ public final class PodRuntime {
 
     public String address() {
         return address;
+    }
+
+    public boolean isDemo() {
+        return demoMode;
     }
 
     public Session.State state() {
@@ -294,6 +323,7 @@ public final class PodRuntime {
     }
 
     public void autoConnectIfEnabled() {
+        if (demoMode) return;
         if (!autoConnect()) return;
         String saved = prefs.getString(KEY_ADDRESS, null);
         if (saved == null || saved.isEmpty()) return;
@@ -303,6 +333,7 @@ public final class PodRuntime {
     }
 
     public void connect(String target) {
+        if (demoMode) clearDemo();
         if (target == null || target.isEmpty() || connection == Connection.CONNECTING) return;
         final BluetoothAdapter adapter = adapter();
         if (adapter == null) {
@@ -356,6 +387,10 @@ public final class PodRuntime {
 
     /** User-initiated disconnect: cancels reconnects and stops the service. */
     public void disconnect() {
+        if (demoMode) {
+            clearDemo();
+            return;
+        }
         connectGeneration++;
         userDisconnected = true;
         reconnectAttempt = 0;
@@ -508,7 +543,7 @@ public final class PodRuntime {
         } else {
             Session.State snap = s.state.copy();
             state = snap;
-            if (connection == Connection.CONNECTED) {
+            if (connection == Connection.CONNECTED && !demoMode) {
                 recordBattery(snap);
                 checkLowBattery(snap);
             }
@@ -571,6 +606,14 @@ public final class PodRuntime {
 
     // ---- commands ----------------------------------------------------------
     public void apply(int id, int... value) {
+        if (demoMode) {
+            Session.State st = state.copy();
+            Controls.Command cmd = new Controls.Command(id, value);
+            st.controls.put(cmd.id, cmd.raw.clone());
+            state = st;
+            notifyChanged();
+            return;
+        }
         final int[] vals = value;
         sessionExec.execute(() -> {
             Session s = session;
@@ -589,6 +632,11 @@ public final class PodRuntime {
     }
 
     public void cycleListeningMode() {
+        if (demoMode) {
+            Session.State st = state;
+            setListeningMode(Controls.nextListeningMode(st.listeningMode(), st.listeningModeSet()));
+            return;
+        }
         sessionExec.execute(() -> {
             Session s = session;
             if (s == null) return;
@@ -599,6 +647,14 @@ public final class PodRuntime {
     }
 
     public void rename(String name) {
+        if (demoMode) {
+            String trimmed = name == null ? "" : name.trim();
+            Session.State st = state.copy();
+            st.renamedTo = trimmed.isEmpty() ? "AirPods" : trimmed;
+            state = st;
+            notifyChanged();
+            return;
+        }
         sessionExec.execute(() -> {
             Session s = session;
             if (s == null) return;
@@ -608,6 +664,17 @@ public final class PodRuntime {
     }
 
     public void setEq(boolean enabled, int low, int mid, int high) {
+        if (demoMode) {
+            Session.State st = state.copy();
+            st.hasEq = true;
+            st.eqState = enabled ? 2 : 1;
+            st.eqLow = Math.max(0, Math.min(100, low));
+            st.eqMid = Math.max(0, Math.min(100, mid));
+            st.eqHigh = Math.max(0, Math.min(100, high));
+            state = st;
+            notifyChanged();
+            return;
+        }
         sessionExec.execute(() -> {
             Session s = session;
             if (s == null) return;
@@ -617,6 +684,16 @@ public final class PodRuntime {
     }
 
     public void setTone(boolean phone, boolean media, float[] eq) {
+        if (demoMode) {
+            Session.State st = state.copy();
+            st.hasPme = true;
+            st.pmePhone = phone;
+            st.pmeMedia = media;
+            if (eq != null) st.pmeEq = Arrays.copyOf(eq, 8);
+            state = st;
+            notifyChanged();
+            return;
+        }
         sessionExec.execute(() -> {
             Session s = session;
             if (s == null) return;
@@ -626,6 +703,10 @@ public final class PodRuntime {
     }
 
     public void request(int req) {
+        if (demoMode) {
+            notifyChanged();
+            return;
+        }
         sessionExec.execute(() -> {
             doRequest(req);
             publishState();
@@ -633,6 +714,10 @@ public final class PodRuntime {
     }
 
     public void refresh() {
+        if (demoMode) {
+            notifyChanged();
+            return;
+        }
         sessionExec.execute(() -> {
             doRequest(Session.REQ_BATTERY);
             doRequest(Session.REQ_EAR_DETECTION);
@@ -644,6 +729,10 @@ public final class PodRuntime {
 
     /** Hands the last [max] packet-log entries to [cb] on the main thread. */
     public void packetLog(int max, java.util.function.Consumer<List<Session.LogEntry>> cb) {
+        if (demoMode) {
+            main.post(() -> cb.accept(Collections.emptyList()));
+            return;
+        }
         sessionExec.execute(() -> {
             Session s = session;
             List<Session.LogEntry> out = s == null ? java.util.Collections.emptyList() : s.packetLog(max);
@@ -653,6 +742,7 @@ public final class PodRuntime {
 
     // ---- notification ------------------------------------------------------
     private void updateNotification() {
+        if (demoMode) return;
         Connection c = connection;
         if (c == Connection.CONNECTED) {
             Session.State st = state;
@@ -680,6 +770,8 @@ public final class PodRuntime {
 
     // ---- battery history & low-battery alert -------------------------------
     public synchronized List<BatterySample> batteryHistory() {
+        if (demoMode) return demoHistory == null ? Collections.emptyList() : demoHistory;
+        if (cachedHistory != null && historyCacheVersion == historyVersion) return cachedHistory;
         List<BatterySample> out = new ArrayList<>();
         try {
             JSONArray arr = new JSONArray(prefs.getString(KEY_HISTORY, "[]"));
@@ -690,7 +782,9 @@ public final class PodRuntime {
             }
         } catch (Exception ignored) {
         }
-        return out;
+        cachedHistory = Collections.unmodifiableList(out);
+        historyCacheVersion = historyVersion;
+        return cachedHistory;
     }
 
     private synchronized void recordBattery(Session.State st) {
@@ -719,6 +813,9 @@ public final class PodRuntime {
             }
         }
         prefs.edit().putString(KEY_HISTORY, arr.toString()).apply();
+        cachedHistory = Collections.unmodifiableList(list);
+        historyVersion++;
+        historyCacheVersion = historyVersion;
     }
 
     private void checkLowBattery(Session.State st) {
@@ -791,6 +888,10 @@ public final class PodRuntime {
 
     public List<DeviceEntry> bondedDevices() {
         List<DeviceEntry> out = new ArrayList<>();
+        if (demoMode) {
+            out.add(new DeviceEntry("AirPods Pro（演示）", address == null ? "DEMO" : address, true));
+            return out;
+        }
         BluetoothAdapter a = adapter();
         if (a == null || !a.isEnabled()) return out;
         if (app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return out;
@@ -821,6 +922,10 @@ public final class PodRuntime {
     }
 
     private void updateScanOnMain() {
+        if (demoMode) {
+            scanner.stop();
+            return;
+        }
         boolean want = (connection == Connection.CONNECTED && popup()) || finding;
         if (!want) {
             scanner.stop();
@@ -838,9 +943,16 @@ public final class PodRuntime {
 
     public void setFinding(boolean on) {
         finding = on;
+        main.removeCallbacks(demoScanTick);
         if (on) {
-            scanRssi = 0;
-            scanRssiAt = 0;
+            if (demoMode) {
+                scanRssi = -62;
+                scanRssiAt = System.currentTimeMillis();
+                main.postDelayed(demoScanTick, 1500);
+            } else {
+                scanRssi = 0;
+                scanRssiAt = 0;
+            }
         }
         updateScan();
         notifyChanged();
@@ -905,6 +1017,125 @@ public final class PodRuntime {
         } catch (Exception e) {
             Log.w(TAG, "popup failed: " + e);
         }
+    }
+
+    // ---- debug demo state --------------------------------------------------
+    /**
+     * Debug builds only: populates a realistic connected state so every
+     * connected-only page can be inspected on an emulator without AirPods.
+     * Any real connect/disconnect exits demo mode.
+     */
+    public void enableDemoState() {
+        demoMode = true;
+        userDisconnected = false;
+        finding = false;
+        scanRssi = 0;
+        scanRssiAt = 0;
+        error = null;
+        address = "A4:83:E7:1A:2B:3C";
+        state = buildDemoState();
+        demoHistory = buildDemoHistory();
+        connection = Connection.CONNECTED;
+        notifyChanged();
+    }
+
+    private void clearDemo() {
+        demoMode = false;
+        demoHistory = null;
+        finding = false;
+        scanRssi = 0;
+        scanRssiAt = 0;
+        main.removeCallbacks(demoScanTick);
+        connectGeneration++;
+        connection = Connection.DISCONNECTED;
+        error = null;
+        address = null;
+        state = new Session.State();
+        updateScan();
+        PodNotify.clear(app);
+        notifyChanged();
+    }
+
+    private static void putControl(Session.State st, int id, int... value) {
+        Controls.Command cmd = new Controls.Command(id, value);
+        st.controls.put(cmd.id, cmd.raw.clone());
+    }
+
+    private static Session.State buildDemoState() {
+        Session.State st = new Session.State();
+        st.batteryLeft = new Messages.BatteryEntry(1, 1, 92, 0, 0);
+        st.batteryRight = new Messages.BatteryEntry(2, 1, 88, 0, 0);
+        st.batteryCase = new Messages.BatteryEntry(3, 1, 45, 1, 0);
+        st.hasEar = true;
+        st.earPrimary = 0;
+        st.earSecondary = 0;
+
+        putControl(st, Controls.LISTENING_MODE, Controls.ListeningMode.ADAPTIVE.value);
+        putControl(st, Controls.LISTENING_MODE_CONFIGS, Controls.LISTENING_MODE_ALL);
+        putControl(st, Controls.AUTO_ANC_STRENGTH, 65);
+        putControl(st, Controls.ALLOW_OFF_OPTION, 2);
+
+        putControl(st, Controls.CONVERSATION_DETECT_CONFIG, 1);
+        putControl(st, Controls.EAR_DETECTION, 1);
+        putControl(st, Controls.ADAPTIVE_VOLUME_CONFIG, 1);
+        putControl(st, Controls.ONE_BUD_ANC_MODE, 2);
+        putControl(st, Controls.VOLUME_SWIPE_MODE, 1);
+        putControl(st, Controls.SLEEP_DETECTION_CONFIG, 2);
+        putControl(st, Controls.IN_CASE_TONE_CONFIG, 1);
+        putControl(st, Controls.HEARING_ASSIST_CONFIG, 2);
+        putControl(st, Controls.HPS_GAIN_SWIPE, 2);
+        putControl(st, Controls.PPE_TOGGLE_CONFIG, 1);
+        putControl(st, Controls.HRM_STATE, 2);
+        putControl(st, Controls.SIRI_MULTITONE_CONFIG, 1);
+        putControl(st, Controls.DYNAMIC_END_OF_CHARGE, 1);
+        putControl(st, Controls.VOICE_TRIGGER, 2);
+        putControl(st, Controls.PPE_CAP_LEVEL_CONFIG, 80);
+
+        putControl(st, Controls.SINGLE_CLICK_MODE, Controls.BUTTON_CHOICES[0].value);
+        putControl(st, Controls.DOUBLE_CLICK_MODE, Controls.BUTTON_CHOICES[1].value);
+        putControl(st, Controls.CLICK_HOLD_MODE, Controls.PressHold.ASSISTANT.value, Controls.PressHold.NOISE_CONTROL.value);
+        putControl(st, Controls.AUTOMATIC_CONNECTION, 1);
+        putControl(st, Controls.ALLOW_AUTO_CONNECT, 1);
+        putControl(st, Controls.AUTO_ANSWER_MODE, 2);
+        putControl(st, Controls.SOFTWARE_MUTE_CONFIG, 2);
+
+        putControl(st, Controls.MIC_MODE, Controls.MicMode.AUTOMATIC.value);
+        putControl(st, Controls.VOLUME_SWIPE_INTERVAL, Controls.SwipeSpeed.DEFAULT.value);
+        putControl(st, Controls.DOUBLE_CLICK_INTERVAL, Controls.PressSpeed.DEFAULT.value);
+        putControl(st, Controls.CLICK_HOLD_INTERVAL, Controls.PressSpeed.DEFAULT.value);
+        putControl(st, Controls.CHIME_VOLUME, 60);
+        putControl(st, Controls.IN_CASE_TONE_VOLUME, 50);
+        putControl(st, Controls.HEARING_AID, 1, 2);
+        putControl(st, Controls.OWNS_CONNECTION, 1);
+
+        st.hasPme = true;
+        st.pmePhone = false;
+        st.pmeMedia = true;
+        st.hasEq = true;
+        st.eqState = 2;
+        st.eqLow = 45;
+        st.eqMid = 55;
+        st.eqHigh = 60;
+        st.infoFields = new ArrayList<>(Arrays.asList(
+                "AirPods Pro", "A3063", "Apple Inc.", "DEMO-A1B2C3D4", "1.2.3", "", "1.0", "",
+                "DEMO-L-0001", "DEMO-R-0001", "1"));
+        st.capabilities.add(new Messages.Capability(1, 1));
+        st.capabilities.add(new Messages.Capability(2, 1));
+        st.capabilities.add(new Messages.Capability(3, Controls.LISTENING_MODE_ALL));
+        return st;
+    }
+
+    private static List<BatterySample> buildDemoHistory() {
+        long now = System.currentTimeMillis();
+        int n = 14;
+        int[] left = {98, 97, 97, 96, 96, 95, 95, 94, 94, 93, 93, 92, 92, 92};
+        int[] right = {95, 95, 94, 93, 93, 92, 91, 91, 90, 90, 89, 89, 88, 88};
+        List<BatterySample> out = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            long t = now - (long) (n - 1 - i) * 25L * 60 * 1000;
+            out.add(new BatterySample(t, left[i], right[i], -1, 45));
+        }
+        return Collections.unmodifiableList(out);
     }
 
     // ---- call state & head gestures ---------------------------------------

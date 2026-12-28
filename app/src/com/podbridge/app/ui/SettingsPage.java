@@ -1,0 +1,409 @@
+package com.podbridge.app.ui;
+
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.Switch;
+import android.widget.TextView;
+
+import com.podbridge.app.PodRuntime;
+import com.podbridge.app.R;
+import com.podbridge.app.core.Controls;
+import com.podbridge.app.core.Session;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/** Tab 2: HyperOS permission guide, app preferences, headphone controls, EQ/tone, log. */
+public final class SettingsPage extends Page {
+    private static final Object[][] CONN_TOGGLES = {
+            {"自动连接", "自动连接此设备", Controls.AUTOMATIC_CONNECTION},
+            {"允许自动回连", "固件级的自动连接开关", Controls.ALLOW_AUTO_CONNECT},
+            {"自动接听来电", "来电自动接听", Controls.AUTO_ANSWER_MODE},
+            {"软件静音", "通话中的软件静音", Controls.SOFTWARE_MUTE_CONFIG},
+    };
+
+    private TextView subOverlay, subNotification, subBattery;
+    private Switch swAutoConnect, swPopup, swEarAuto, swStemKeys, swClaim, swAutoReconnect;
+    private Ui.Slider lowBatterySlider;
+
+    private Ui.Choices singleChoice, doubleChoice, rightHoldChoice, leftHoldChoice;
+    private final Map<Integer, Switch> connSwitches = new LinkedHashMap<>();
+    private Ui.Choices crownChoice;
+    private Ui.Choices micChoice, swipeChoice, dblSpeedChoice, holdSpeedChoice;
+    private Ui.Slider chimeSlider, toneVolSlider;
+    private Switch aidEnrolledSwitch, aidEnabledSwitch;
+    private Switch eqEnableSwitch;
+    private Ui.Slider eqLowSlider, eqMidSlider, eqHighSlider;
+    private final boolean[] eqOn = {false};
+    private final int[] eqVals = {50, 50, 50};
+    private String lastEqSig;
+    private Switch tonePhoneSwitch, toneMediaSwitch;
+
+    public SettingsPage(Host host) {
+        super(host);
+    }
+
+    // ---- structure key -----------------------------------------------------
+    @Override
+    protected String key(Session.State st, PodRuntime.Connection conn) {
+        StringBuilder k = new StringBuilder();
+        k.append(conn.ordinal());
+        if (conn != PodRuntime.Connection.CONNECTED) return k.toString();
+        k.append('|');
+        for (Object[] t : CONN_TOGGLES) {
+            int id = (Integer) t[2];
+            if (st.toggle(id) != null) k.append(id).append(',');
+        }
+        k.append('|').append(st.byteValue(Controls.CROWN_ROTATION_DIRECTION) != null ? 'c' : '-');
+        k.append('|').append(st.byteValue(Controls.CHIME_VOLUME) != null ? 'v' : '-');
+        k.append('|').append(st.byteValue(Controls.IN_CASE_TONE_VOLUME) != null ? 'i' : '-');
+        k.append('|').append(st.control(Controls.HEARING_AID) != null ? 'h' : '-');
+        k.append('|').append(st.hasPme ? 't' : '-');
+        return k.toString();
+    }
+
+    // ---- rebuild -----------------------------------------------------------
+    @Override
+    protected void rebuild(Session.State st, PodRuntime.Connection conn) {
+        subOverlay = null;
+        subNotification = null;
+        subBattery = null;
+        swAutoConnect = swPopup = swEarAuto = swStemKeys = swClaim = swAutoReconnect = null;
+        lowBatterySlider = null;
+        singleChoice = doubleChoice = rightHoldChoice = leftHoldChoice = null;
+        connSwitches.clear();
+        crownChoice = null;
+        micChoice = swipeChoice = dblSpeedChoice = holdSpeedChoice = null;
+        chimeSlider = toneVolSlider = null;
+        aidEnrolledSwitch = aidEnabledSwitch = null;
+        eqEnableSwitch = null;
+        eqLowSlider = eqMidSlider = eqHighSlider = null;
+        lastEqSig = null;
+        tonePhoneSwitch = toneMediaSwitch = null;
+
+        // HyperOS permission guide
+        LinearLayout pc = Ui.column(ctx);
+        pc.addView(Ui.text(ctx, PodRuntime.isHyperOs()
+                ? "检测到小米 / HyperOS 系统，以下权限需要手动开启，否则弹窗和后台运行会被拦截。"
+                : "非 HyperOS 设备：以下入口在部分机型上会回退到应用详情页。", 12, ctx.getColor(R.color.sub), false));
+        addPermissionRow(pc, "自启动", "允许开机后自动重连", "autostart", 1624);
+        addPermissionRow(pc, "后台弹出界面", "开盖弹窗需要（HyperOS 默认拒绝）", "hyperos", 1625);
+        addPermissionRow(pc, "蓝牙自主重新配对", "Android 17 / HyperOS 4 新增", "hyperos", 2297);
+        Ui.Row overlayRow = Ui.itemRow(ctx, "显示在其他应用上层", "未开启", "去设置", false, null);
+        Ui.clickable(overlayRow.button, () -> host.openPage("overlay", 0));
+        subOverlay = overlayRow.sub;
+        addSeparated(pc, overlayRow.view);
+        Ui.Row notifRow = Ui.itemRow(ctx, "通知使用权", "未开启", "去设置", false, null);
+        Ui.clickable(notifRow.button, () -> host.openPage("notification", 0));
+        subNotification = notifRow.sub;
+        addSeparated(pc, notifRow.view);
+        Ui.Row batteryRow = Ui.itemRow(ctx, "电池优化白名单", "未设置", "去设置", false, null);
+        Ui.clickable(batteryRow.button, () -> host.openPage("battery", 0));
+        subBattery = batteryRow.sub;
+        addSeparated(pc, batteryRow.view);
+        addCard("HyperOS 4 权限引导", pc);
+
+        // app behaviour
+        LinearLayout ab = Ui.column(ctx);
+        View r1 = Ui.switchItem(ctx, "自动重连", "打开应用时自动连接上次的设备", rt.autoConnect(), on -> { if (!binding) rt.setAutoConnect(on); });
+        swAutoConnect = lastSwitch(r1);
+        addSeparated(ab, r1);
+        View r2 = Ui.switchItem(ctx, "开盖弹窗", "检测到充电盒靠近并开盖时弹出电量卡片", rt.popup(), on -> { if (!binding) rt.setPopup(on); });
+        swPopup = lastSwitch(r2);
+        addSeparated(ab, r2);
+        View r3 = Ui.switchItem(ctx, "入耳自动播放", "所有耳机入耳恢复播放，全部取出暂停", rt.earAuto(), on -> { if (!binding) rt.setEarAuto(on); });
+        swEarAuto = lastSwitch(r3);
+        addSeparated(ab, r3);
+        View r4 = Ui.switchItem(ctx, "耳机柄按键控制媒体", "单击播放/暂停、双击下一首、三击上一首、长按切换模式", rt.stemKeys(), on -> { if (!binding) rt.setStemKeys(on); });
+        swStemKeys = lastSwitch(r4);
+        addSeparated(ab, r4);
+        View r5 = Ui.switchItem(ctx, "连接时接管音频", "发送 OwnsConnection 请求，模仿苹果设备的行为", rt.claimOwnership(), on -> { if (!binding) rt.setClaimOwnership(on); });
+        swClaim = lastSwitch(r5);
+        addSeparated(ab, r5);
+        View r6 = Ui.switchItem(ctx, "断线自动重连", "连接意外断开时自动重试（最多 5 次）", rt.autoReconnect(), on -> { if (!binding) rt.setAutoReconnect(on); });
+        swAutoReconnect = lastSwitch(r6);
+        addSeparated(ab, r6);
+        lowBatterySlider = Ui.slider(ctx, "低电量提醒阈值（0 为关闭）", 0, 50, rt.lowBatteryThreshold(), v -> {
+            if (!binding) rt.setLowBatteryThreshold(v);
+        });
+        addSeparated(ab, lowBatterySlider.view);
+        addCard("本应用行为", ab);
+
+        if (conn == PodRuntime.Connection.CONNECTED) {
+            buildConnectedSections(st);
+        }
+
+        LinearLayout about = Ui.column(ctx);
+        about.addView(Ui.kv(ctx, "PodBridge", appVersion()));
+        about.addView(Ui.text(ctx, "Java 原生协议核心 + 原生界面；免 root 直连 AirPods。数据只保存在本机，不联网。", 12, ctx.getColor(R.color.sub), false));
+        addCard("关于", about);
+    }
+
+    private void buildConnectedSections(Session.State st) {
+        // headphone stem controls
+        LinearLayout ec = Ui.column(ctx);
+        String[] buttonLabels = new String[Controls.BUTTON_CHOICES.length];
+        for (int i = 0; i < buttonLabels.length; i++) buttonLabels[i] = Controls.BUTTON_CHOICES[i].label;
+        singleChoice = Ui.selectableChoices(ctx, "单击", buttonLabels, indexOfButton(st.byteValue(Controls.SINGLE_CLICK_MODE)),
+                i -> rt.apply(Controls.SINGLE_CLICK_MODE, Controls.BUTTON_CHOICES[i].value));
+        ec.addView(singleChoice.view);
+        ec.addView(Ui.divider(ctx));
+        doubleChoice = Ui.selectableChoices(ctx, "双击", buttonLabels, indexOfButton(st.byteValue(Controls.DOUBLE_CLICK_MODE)),
+                i -> rt.apply(Controls.DOUBLE_CLICK_MODE, Controls.BUTTON_CHOICES[i].value));
+        ec.addView(doubleChoice.view);
+        ec.addView(Ui.divider(ctx));
+        Controls.PressHold[] holds = Controls.PressHold.values();
+        String[] holdLabels = new String[holds.length];
+        for (int i = 0; i < holds.length; i++) holdLabels[i] = holds[i].label;
+        byte[] holdRaw = st.control(Controls.CLICK_HOLD_MODE);
+        rightHoldChoice = Ui.selectableChoices(ctx, "长按右耳", holdLabels, indexOfHold(holdRaw, 0),
+                i -> rt.apply(Controls.CLICK_HOLD_MODE, holds[i].value, currentHold(1, Controls.PressHold.ASSISTANT.value)));
+        ec.addView(rightHoldChoice.view);
+        ec.addView(Ui.divider(ctx));
+        leftHoldChoice = Ui.selectableChoices(ctx, "长按左耳", holdLabels, indexOfHold(holdRaw, 1),
+                i -> rt.apply(Controls.CLICK_HOLD_MODE, currentHold(0, Controls.PressHold.ASSISTANT.value), holds[i].value));
+        ec.addView(leftHoldChoice.view);
+        addCard("耳机控制", ec);
+
+        // connection & call toggles
+        LinearLayout cc = Ui.column(ctx);
+        for (Object[] t : CONN_TOGGLES) {
+            final int id = (Integer) t[2];
+            Boolean val = st.toggle(id);
+            if (val == null) continue;
+            View row = Ui.switchItem(ctx, (String) t[0], (String) t[1], val, on -> {
+                if (!binding) rt.toggle(id, on);
+            });
+            connSwitches.put(id, lastSwitch(row));
+            addSeparated(cc, row);
+        }
+        if (cc.getChildCount() > 0) addCard("连接与通话", cc);
+
+        Integer crown = st.byteValue(Controls.CROWN_ROTATION_DIRECTION);
+        if (crown != null) {
+            String[] crownLabels = {Controls.CrownDirection.FRONT_TO_BACK.label, Controls.CrownDirection.BACK_TO_FRONT.label};
+            crownChoice = Ui.selectableChoices(ctx, null, crownLabels, crown == 1 ? 0 : crown == 2 ? 1 : -1,
+                    i -> rt.apply(Controls.CROWN_ROTATION_DIRECTION, i + 1));
+            addCard("数码旋钮方向", crownChoice.view);
+        }
+
+        // microphone & volume
+        LinearLayout mv = Ui.column(ctx);
+        Controls.MicMode[] mics = Controls.MicMode.values();
+        String[] micLabels = new String[mics.length];
+        for (int i = 0; i < mics.length; i++) micLabels[i] = mics[i].label;
+        micChoice = Ui.selectableChoices(ctx, "通话麦克风", micLabels, indexOfMic(st.byteValue(Controls.MIC_MODE)),
+                i -> rt.apply(Controls.MIC_MODE, mics[i].value));
+        mv.addView(micChoice.view);
+        mv.addView(Ui.divider(ctx));
+        Controls.SwipeSpeed[] swipes = Controls.SwipeSpeed.values();
+        String[] swipeLabels = new String[swipes.length];
+        for (int i = 0; i < swipes.length; i++) swipeLabels[i] = swipes[i].label;
+        swipeChoice = Ui.selectableChoices(ctx, "音量滑动速度", swipeLabels, st.byteValue(Controls.VOLUME_SWIPE_INTERVAL),
+                i -> rt.apply(Controls.VOLUME_SWIPE_INTERVAL, swipes[i].value));
+        mv.addView(swipeChoice.view);
+        mv.addView(Ui.divider(ctx));
+        Controls.PressSpeed[] speeds = Controls.PressSpeed.values();
+        String[] speedLabels = new String[speeds.length];
+        for (int i = 0; i < speeds.length; i++) speedLabels[i] = speeds[i].label;
+        dblSpeedChoice = Ui.selectableChoices(ctx, "双击间隔", speedLabels, st.byteValue(Controls.DOUBLE_CLICK_INTERVAL),
+                i -> rt.apply(Controls.DOUBLE_CLICK_INTERVAL, speeds[i].value));
+        mv.addView(dblSpeedChoice.view);
+        mv.addView(Ui.divider(ctx));
+        holdSpeedChoice = Ui.selectableChoices(ctx, "长按持续时间", speedLabels, st.byteValue(Controls.CLICK_HOLD_INTERVAL),
+                i -> rt.apply(Controls.CLICK_HOLD_INTERVAL, speeds[i].value));
+        mv.addView(holdSpeedChoice.view);
+        Integer chime = st.byteValue(Controls.CHIME_VOLUME);
+        if (chime != null) {
+            mv.addView(Ui.divider(ctx));
+            chimeSlider = Ui.slider(ctx, "提示音音量", 0, 100, chime, v -> rt.apply(Controls.CHIME_VOLUME, v));
+            mv.addView(chimeSlider.view);
+        }
+        Integer toneVol = st.byteValue(Controls.IN_CASE_TONE_VOLUME);
+        if (toneVol != null) {
+            mv.addView(Ui.divider(ctx));
+            toneVolSlider = Ui.slider(ctx, "入盒提示音音量", 0, 100, toneVol, v -> rt.apply(Controls.IN_CASE_TONE_VOLUME, v));
+            mv.addView(toneVolSlider.view);
+        }
+        addCard("麦克风与音量", mv);
+
+        byte[] aid = st.control(Controls.HEARING_AID);
+        if (aid != null) {
+            LinearLayout hc = Ui.column(ctx);
+            View row = Ui.switchItem(ctx, "已录入听力图", "使用听力测试结果进行补偿", (aid[0] & 0xFF) == 1, on -> {
+                if (binding) return;
+                byte[] cur = rt.state().control(Controls.HEARING_AID);
+                boolean enabled = cur != null && (cur[1] & 0xFF) == 1;
+                rt.apply(Controls.HEARING_AID, on ? 1 : 2, enabled ? 1 : 2);
+            });
+            aidEnrolledSwitch = lastSwitch(row);
+            hc.addView(row);
+            hc.addView(Ui.divider(ctx));
+            View row2 = Ui.switchItem(ctx, "助听器模式", "把耳机当作助听器使用", (aid[1] & 0xFF) == 1, on -> {
+                if (binding) return;
+                byte[] cur = rt.state().control(Controls.HEARING_AID);
+                boolean enrolled = cur != null && (cur[0] & 0xFF) == 1;
+                rt.apply(Controls.HEARING_AID, enrolled ? 1 : 2, on ? 1 : 2);
+            });
+            aidEnabledSwitch = lastSwitch(row2);
+            hc.addView(row2);
+            addCard("助听与听力", hc);
+        }
+
+        // equalizer: edits are a local draft until "应用" sends them
+        LinearLayout eqc = Ui.column(ctx);
+        eqOn[0] = st.hasEq && st.eqState == 2;
+        eqVals[0] = st.hasEq ? st.eqLow : 50;
+        eqVals[1] = st.hasEq ? st.eqMid : 50;
+        eqVals[2] = st.hasEq ? st.eqHigh : 50;
+        View eqRow = Ui.switchItem(ctx, "自定义均衡器", null, eqOn[0], on -> { if (!binding) eqOn[0] = on; });
+        eqEnableSwitch = lastSwitch(eqRow);
+        eqc.addView(eqRow);
+        eqLowSlider = Ui.slider(ctx, "低频", 0, 100, eqVals[0], v -> eqVals[0] = v);
+        eqc.addView(eqLowSlider.view);
+        eqMidSlider = Ui.slider(ctx, "中频", 0, 100, eqVals[1], v -> eqVals[1] = v);
+        eqc.addView(eqMidSlider.view);
+        eqHighSlider = Ui.slider(ctx, "高频", 0, 100, eqVals[2], v -> eqVals[2] = v);
+        eqc.addView(eqHighSlider.view);
+        eqc.addView(Ui.item(ctx, null, null, "应用", true, true, () -> rt.setEq(eqOn[0], eqVals[0], eqVals[1], eqVals[2])));
+        addCard("均衡器", eqc);
+
+        if (st.hasPme) {
+            LinearLayout tc = Ui.column(ctx);
+            View row = Ui.switchItem(ctx, "通话增强", "电话音频均衡", st.pmePhone, on -> {
+                if (binding) return;
+                Session.State cur = rt.state();
+                rt.setTone(on, cur.pmeMedia, cur.pmeEq);
+            });
+            tonePhoneSwitch = lastSwitch(row);
+            tc.addView(row);
+            tc.addView(Ui.divider(ctx));
+            View row2 = Ui.switchItem(ctx, "媒体增强", "媒体音频均衡", st.pmeMedia, on -> {
+                if (binding) return;
+                Session.State cur = rt.state();
+                rt.setTone(cur.pmePhone, on, cur.pmeEq);
+            });
+            toneMediaSwitch = lastSwitch(row2);
+            tc.addView(row2);
+            addCard("音调增强", tc);
+        }
+
+        LinearLayout lc = Ui.column(ctx);
+        lc.addView(Ui.item(ctx, "数据包日志", "查看最近收发的十六进制帧", "查看日志", false, true, host::showLogDialog));
+        addCard("调试", lc);
+    }
+
+    private void addPermissionRow(LinearLayout col, String title, String sub, String what, int pid) {
+        Ui.Row row = Ui.itemRow(ctx, title, sub, "去设置", false, null);
+        Ui.clickable(row.button, () -> host.openPage(what, pid));
+        addSeparated(col, row.view);
+    }
+
+    private static int indexOfButton(Integer value) {
+        if (value == null) return -1;
+        for (int i = 0; i < Controls.BUTTON_CHOICES.length; i++) {
+            if (Controls.BUTTON_CHOICES[i].value == value) return i;
+        }
+        return -1;
+    }
+
+    private static int indexOfHold(byte[] raw, int index) {
+        if (raw == null) return -1;
+        int value = raw[index] & 0xFF;
+        Controls.PressHold[] holds = Controls.PressHold.values();
+        for (int i = 0; i < holds.length; i++) {
+            if (holds[i].value == value) return i;
+        }
+        return -1;
+    }
+
+    private static int indexOfMic(Integer value) {
+        if (value == null) return -1;
+        Controls.MicMode[] modes = Controls.MicMode.values();
+        for (int i = 0; i < modes.length; i++) {
+            if (modes[i].value == value) return i;
+        }
+        return -1;
+    }
+
+    private int currentHold(int index, int fallback) {
+        byte[] raw = rt.state().control(Controls.CLICK_HOLD_MODE);
+        if (raw == null) return fallback;
+        return raw[index] & 0xFF;
+    }
+
+    private String appVersion() {
+        try {
+            String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
+            return v == null ? "0.1.0" : v;
+        } catch (Exception e) {
+            return "0.1.0";
+        }
+    }
+
+    // ---- bind (in place) ---------------------------------------------------
+    @Override
+    protected void bind(Session.State st, PodRuntime.Connection conn) {
+        syncText(subOverlay, android.provider.Settings.canDrawOverlays(ctx) ? "已开启" : "未开启");
+        syncText(subNotification, hasNotificationAccess() ? "已开启" : "未开启");
+        syncText(subBattery, batteryIgnored() ? "已忽略电池优化" : "未设置");
+
+        syncSwitch(swAutoConnect, rt.autoConnect());
+        syncSwitch(swPopup, rt.popup());
+        syncSwitch(swEarAuto, rt.earAuto());
+        syncSwitch(swStemKeys, rt.stemKeys());
+        syncSwitch(swClaim, rt.claimOwnership());
+        syncSwitch(swAutoReconnect, rt.autoReconnect());
+        if (lowBatterySlider != null) lowBatterySlider.bind(rt.lowBatteryThreshold());
+
+        if (conn != PodRuntime.Connection.CONNECTED) return;
+
+        if (singleChoice != null) singleChoice.setSelected(indexOfButton(st.byteValue(Controls.SINGLE_CLICK_MODE)));
+        if (doubleChoice != null) doubleChoice.setSelected(indexOfButton(st.byteValue(Controls.DOUBLE_CLICK_MODE)));
+        byte[] holdRaw = st.control(Controls.CLICK_HOLD_MODE);
+        if (rightHoldChoice != null) rightHoldChoice.setSelected(indexOfHold(holdRaw, 0));
+        if (leftHoldChoice != null) leftHoldChoice.setSelected(indexOfHold(holdRaw, 1));
+        for (Map.Entry<Integer, Switch> e : connSwitches.entrySet()) {
+            Boolean v = st.toggle(e.getKey());
+            if (v != null) syncSwitch(e.getValue(), v);
+        }
+        if (crownChoice != null) {
+            Integer crown = st.byteValue(Controls.CROWN_ROTATION_DIRECTION);
+            crownChoice.setSelected(crown == null ? -1 : crown == 1 ? 0 : crown == 2 ? 1 : -1);
+        }
+        if (micChoice != null) micChoice.setSelected(indexOfMic(st.byteValue(Controls.MIC_MODE)));
+        if (swipeChoice != null) swipeChoice.setSelected(indexOrMinusOne(st.byteValue(Controls.VOLUME_SWIPE_INTERVAL)));
+        if (dblSpeedChoice != null) dblSpeedChoice.setSelected(indexOrMinusOne(st.byteValue(Controls.DOUBLE_CLICK_INTERVAL)));
+        if (holdSpeedChoice != null) holdSpeedChoice.setSelected(indexOrMinusOne(st.byteValue(Controls.CLICK_HOLD_INTERVAL)));
+        if (chimeSlider != null) chimeSlider.bind(st.byteValue(Controls.CHIME_VOLUME));
+        if (toneVolSlider != null) toneVolSlider.bind(st.byteValue(Controls.IN_CASE_TONE_VOLUME));
+
+        byte[] aid = st.control(Controls.HEARING_AID);
+        if (aid != null) {
+            syncSwitch(aidEnrolledSwitch, (aid[0] & 0xFF) == 1);
+            syncSwitch(aidEnabledSwitch, (aid[1] & 0xFF) == 1);
+        }
+
+        // Equalizer: only pull from state when the accessory-side values changed,
+        // otherwise the user's unsent draft would be overwritten by battery polls.
+        String eqSig = (st.hasEq ? st.eqState : -1) + "/" + (st.hasEq ? st.eqLow : -1) + "/" + (st.hasEq ? st.eqMid : -1) + "/" + (st.hasEq ? st.eqHigh : -1);
+        if (!eqSig.equals(lastEqSig)) {
+            lastEqSig = eqSig;
+            eqOn[0] = st.hasEq && st.eqState == 2;
+            eqVals[0] = st.hasEq ? st.eqLow : 50;
+            eqVals[1] = st.hasEq ? st.eqMid : 50;
+            eqVals[2] = st.hasEq ? st.eqHigh : 50;
+            syncSwitch(eqEnableSwitch, eqOn[0]);
+            if (eqLowSlider != null) eqLowSlider.bind(eqVals[0]);
+            if (eqMidSlider != null) eqMidSlider.bind(eqVals[1]);
+            if (eqHighSlider != null) eqHighSlider.bind(eqVals[2]);
+        }
+
+        if (tonePhoneSwitch != null) syncSwitch(tonePhoneSwitch, st.pmePhone);
+        if (toneMediaSwitch != null) syncSwitch(toneMediaSwitch, st.pmeMedia);
+    }
+
+    private static int indexOrMinusOne(Integer value) {
+        return value == null ? -1 : value;
+    }
+}

@@ -1,0 +1,173 @@
+package com.podbridge.app.ui;
+
+import android.content.Context;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+
+import com.podbridge.app.PodRuntime;
+import com.podbridge.app.core.Models;
+import com.podbridge.app.core.Session;
+
+/**
+ * One tab of the UI. A page owns a ScrollView + content column that stay alive
+ * across state updates. State changes are diffed by a structural key: when the
+ * shape of the page is unchanged only [bind] runs and updates widgets in place
+ * (scroll position, slider drags and switch animations are preserved); when
+ * the shape changes (connection state, available controls, …) the content is
+ * rebuilt and the previous scroll position is restored.
+ */
+public abstract class Page {
+    public interface Host {
+        Context context();
+
+        PodRuntime runtime();
+
+        void switchTab(int index);
+
+        void requestCorePermissions();
+
+        void openPage(String what, int pid);
+
+        void showRenameDialog(String current);
+
+        void showLogDialog();
+    }
+
+    protected final Host host;
+    protected final PodRuntime rt;
+    protected final Context ctx;
+    protected final ScrollView scroll;
+    protected final LinearLayout container;
+    /** True while widgets are being populated from state; action callbacks ignore changes. */
+    protected boolean binding;
+    private String lastKey;
+
+    protected Page(Host host) {
+        this.host = host;
+        this.rt = host.runtime();
+        this.ctx = host.context();
+        scroll = new ScrollView(ctx);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        container = Ui.column(ctx);
+        container.setPadding(0, Ui.dp(ctx, 8), 0, Ui.dp(ctx, 28));
+        scroll.addView(container, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    public View view() {
+        return scroll;
+    }
+
+    /** Called by the activity whenever runtime state (or settings) changed. */
+    public final void refresh() {
+        Session.State st = rt.state();
+        PodRuntime.Connection conn = rt.connection();
+        String key = key(st, conn);
+        if (!key.equals(lastKey)) {
+            lastKey = key;
+            final int y = scroll.getScrollY();
+            container.removeAllViews();
+            binding = true;
+            try {
+                rebuild(st, conn);
+            } finally {
+                binding = false;
+            }
+            if (y > 0) scroll.post(() -> scroll.scrollTo(0, y));
+        }
+        binding = true;
+        try {
+            bind(st, conn);
+        } finally {
+            binding = false;
+        }
+    }
+
+    /** Forces a rebuild with fresh resource colors (light/dark switch). */
+    public final void themeChanged() {
+        lastKey = null;
+        refresh();
+    }
+
+    /** Structural fingerprint: equal key → bind in place, different → rebuild. */
+    protected abstract String key(Session.State st, PodRuntime.Connection conn);
+
+    protected abstract void rebuild(Session.State st, PodRuntime.Connection conn);
+
+    protected abstract void bind(Session.State st, PodRuntime.Connection conn);
+
+    // ---- shared helpers ----------------------------------------------------
+    protected void addCard(String title, View content) {
+        View card = Ui.card(ctx, title, content);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(Ui.dp(ctx, 12), Ui.dp(ctx, 4), Ui.dp(ctx, 12), Ui.dp(ctx, 6));
+        container.addView(card, lp);
+    }
+
+    protected void addSeparated(LinearLayout col, View item) {
+        if (col.getChildCount() > 0) col.addView(Ui.divider(ctx));
+        col.addView(item);
+    }
+
+    protected static String join(String sep, String... parts) {
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            if (p == null || p.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(sep);
+            sb.append(p);
+        }
+        return sb.toString();
+    }
+
+    protected static String earLabel(String summary) {
+        if ("bothIn".equals(summary)) return "双耳入耳";
+        if ("oneIn".equals(summary)) return "单耳入耳";
+        if ("noneIn".equals(summary)) return "未入耳";
+        return "未知";
+    }
+
+    protected static boolean hasListeningMode(Session.State st) {
+        return st.supports(Models.CAP_LISTENING_MODE) || st.listeningMode() != 0;
+    }
+
+    protected static void syncSwitch(android.widget.Switch sw, boolean checked) {
+        if (sw != null && sw.isChecked() != checked) sw.setChecked(checked);
+    }
+
+    protected static void syncText(android.widget.TextView tv, String text) {
+        if (tv != null && !text.contentEquals(tv.getText())) tv.setText(text);
+    }
+
+    /** The Switch inside a row built by Ui.switchItem (text column, then Switch). */
+    protected static android.widget.Switch lastSwitch(View row) {
+        if (row instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) row;
+            for (int i = g.getChildCount() - 1; i >= 0; i--) {
+                View c = g.getChildAt(i);
+                if (c instanceof android.widget.Switch) return (android.widget.Switch) c;
+            }
+        }
+        return null;
+    }
+
+    protected boolean hasNotificationAccess() {
+        try {
+            String enabled = android.provider.Settings.Secure.getString(ctx.getContentResolver(), "enabled_notification_listeners");
+            return enabled != null && enabled.contains(ctx.getPackageName());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    protected boolean batteryIgnored() {
+        try {
+            android.os.PowerManager pm = ctx.getSystemService(android.os.PowerManager.class);
+            return pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+}
