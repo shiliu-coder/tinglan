@@ -135,7 +135,7 @@ final class MediaKeys {
         try {
             am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0));
             am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0));
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 

@@ -8,6 +8,19 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.2.2 真机启动闪退加固
+
+- 新增 `PodApp` 全局异常捕获（崩溃堆栈写入应用文件 + 应用内“数据包日志”对话框可查看/复制）。
+- `MainActivity.onCreate` 外层加 `Throwable` 兜底：即使启动阶段抛错也不再闪退，而是显示
+  “PodBridge 启动出错”诊断页（含机型 / Android 版本 / 完整堆栈 / 一键复制日志）。
+- 所有 `sessionExec` 任务统一 try/catch Throwable；`Session.ingest` 对畸形/未知帧逐帧兜底，
+  真实耳机返回异常数据不会再让进程崩溃；`L2capClient` 连接线程、`BleScanner` 回调、
+  `BaseWidgetProvider` 均改为 Throwable 兜底。
+- 来电监听从已废弃的 `PhoneStateListener` 迁移到 API 31+ 的 `TelephonyCallback`
+  （Android 17 兼容）；`PodNotify` Live Updates 反射失败时回退普通常驻通知；
+  系统栏等废弃 API 调用全部改为 `catch Throwable`；`Ui.font` 字重回退。
+- 版本 0.2.2（versionCode 4）。
+
 ## 0.2.1 代码审查与业务闭环修复
 
 - **通知使用权真正可用**：新增 `PodNotificationListener`（NotificationListenerService），
@@ -104,15 +117,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.2.1.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.2.2.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.2.1.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.2.1-debug.apk）
+                  # 产物：dist/PodBridge-v0.2.2.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.2.2-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -215,6 +228,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.2.2** — 真机启动闪退加固：启动兜底诊断页、全局崩溃日志、TelephonyCallback、会话/解码/线程全链路 Throwable 防护。
 - **0.2.1** — 代码审查修复轮：通知监听媒体控制、音量/重连/传输/查找耳机/组件/权限闭环修复。
 - **0.2.0** — Apple 风格产品级重构：设计系统/自绘控件、三页重排、自研灵动岛、Live Updates 通知、三个桌面组件、HyperOS 权限中心与开机自连；APK 见 GitHub Releases `v0.2.0`。
 - **0.1.0** — 首个可用版本（原生实现）。

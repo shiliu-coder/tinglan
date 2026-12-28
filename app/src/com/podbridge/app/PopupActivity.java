@@ -41,7 +41,7 @@ public final class PopupActivity extends Activity {
                         | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
                 wic.setSystemBarsAppearance(night ? 0 : mask, mask);
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
 
         Intent intent = getIntent();
@@ -108,7 +108,7 @@ public final class PopupActivity extends Activity {
             int flags = night ? 0
                     : (android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
             getWindow().getDecorView().setSystemUiVisibility(flags);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
 
         // slide-down entrance

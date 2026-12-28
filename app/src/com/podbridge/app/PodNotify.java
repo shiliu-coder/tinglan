@@ -61,13 +61,29 @@ final class PodNotify {
                 .setCategory(Notification.CATEGORY_STATUS)
                 .addAction(new Notification.Action.Builder(actionIcon, "切换模式", cycle).build())
                 .addAction(new Notification.Action.Builder(actionIcon, "断开", disconnect).build());
-        if (Build.VERSION.SDK_INT >= 36) applyLiveUpdate(ctx, b);
-        Notification n = b.build();
+        Notification n = null;
         if (Build.VERSION.SDK_INT >= 36) {
             try {
+                applyLiveUpdate(ctx, b);
+                n = b.build();
                 n.extras.putBoolean("android.requestPromotedOngoing", true);
-            } catch (Exception ignored) {
+            } catch (Throwable t) {
+                n = null;
             }
+        }
+        if (n == null) {
+            Notification.Builder plain = new Notification.Builder(ctx, CHANNEL)
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle(lastTitle)
+                    .setContentText(lastText)
+                    .setContentIntent(content)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setShowWhen(false)
+                    .setCategory(Notification.CATEGORY_STATUS)
+                    .addAction(new Notification.Action.Builder(actionIcon, "切换模式", cycle).build())
+                    .addAction(new Notification.Action.Builder(actionIcon, "断开", disconnect).build());
+            n = plain.build();
         }
         return n;
     }
