@@ -39,7 +39,7 @@
 
 ### 3.2 单端 Android 架构（已确定）
 
-- **路线**：后续只维护 Android 原生客户端（Java 协议核心 + 原生 View），不保留 Flutter/多端维护线；此前 Flutter 多端实验已停止维护。
+- **路线**：后续只维护 Android 原生客户端（Java 协议核心 + 原生 View），不保留 Flutter/多端维护线；此前 Flutter 多端实验已停止并清理（本地 SDK/工程/缓存已移除；GitHub 实验仓库转私有并归档）。
 - **发布**：仅通过 Android APK + GitHub Releases 分发与自更新；版本号、固件目录与更新元数据以 Android 仓库为单一事实源。
 - **代码边界**：`core/` Rust 参考核心仅用于对拍测试与协议参考，不进入 APK；不引入 NDK，除非未来明确重启跨端/共享核心计划并经用户批准。
 
@@ -89,7 +89,7 @@
 
 - 建立多品牌识别与第三方 BLE 管理（OPPO/华为/vivo 等），补齐 ColorOS/HarmonyOS/OriginOS 权限引导。
 - 自更新闭环 + 安全校验 + 只读固件升级助手 + 开发者诊断 + Apple×极客 UI 壳子 + 完整法律/隐私/安全文档。
-- （已停止）独立 Flutter 多端实验工程；后续只维护 Android 原生版本。
+- （已停止并清理）独立 Flutter 多端实验工程；后续只维护 Android 原生版本。
 - 后续迭代按上述 P0/P1 顺序推进，每一步以真机/模拟器/CI 证据为准，不以文档替代实现。
 
 ### 3.6 与小米 Watch S3（Vela QuickApp）的衔接

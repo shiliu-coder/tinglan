@@ -1,6 +1,6 @@
 # 2.0.0 App 整体重构审查记录（2026-12-29）
 
-范围：原生 Android 全部 UI 层 + `PodRuntime` 新增能力（后续仅维护 Android；Flutter 多端实验已停止）。
+范围：原生 Android 全部 UI 层 + `PodRuntime` 新增能力（后续仅维护 Android；Flutter 多端实验已停止并清理）。
 
 ## 架构与业务流程变化
 
@@ -168,7 +168,7 @@ AirPods/Xiaomi/第三方/ATT/心率/固件/更新状态、最近事件、崩溃�
 2. 第三方私有协议（ANC/EQ/多点/佩戴）未实现是合规/稳定决策；若未来获得厂商授权 SDK 或明确许可，可作为独立插件加入。
 3. 自更新依赖 GitHub 公开仓库与匿名 API 限流（60 次/小时/IP）；如仓库转私有需改用公开 Release 镜像或授权分发方案。
 4. 公开仓库无法从技术上阻止 Claude/Anthropic 抓取，仅能依靠 `LICENSE` Part B 合同/版权约束；严格隔离需私有仓库 + 书面许可（见 `LEGAL.md`）。
-5. （历史）Flutter 多端实验已停止，不再作为交付物维护；后续仅维护 Android 原生版本。
+5. （历史）Flutter 多端实验已停止并清理：本地 SDK/工程/缓存已移除，GitHub 实验仓库转私有并归档；后续仅维护 Android 原生版本。
 
 ## 6. 1.0.1 布局/交互审查与修复（仅 Android）
 
