@@ -3044,7 +3044,10 @@ public final class PodRuntime {
             }
         } else if (e instanceof Session.MagicKeysEvent || e instanceof Session.InfoEvent) {
             persistIdentity();
-            if (e instanceof Session.InfoEvent) maybeStartAppleAtt();
+            if (e instanceof Session.InfoEvent) {
+                // state is refreshed at the end of handlePacket; check eligibility after that copy lands.
+                postSession(this::maybeStartAppleAtt);
+            }
         } else if (e instanceof Session.LinkEvent) {
             if ("disconnect".equals(((Session.LinkEvent) e).kind)) handleClosed("设备已断开");
         } else if (e instanceof Session.HeadTrackingEvent) {

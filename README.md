@@ -8,6 +8,13 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.8.1 真机回归前静态审查修复
+
+- **ATT 启动时机**：`InfoEvent` 到达时 `state` 副本尚未发布，立即判断机型能力会读到旧状态导致 ATT 通道不启动；改为排队到 `handlePacket` 发布新状态后再检查（另有启动 settle 后的定时兜底）。
+- **Powerbeats HR 扫描重试**：扫到 Beats 音频 BLE 接口（无 0x180D 服务）时不再直接失败，记录地址跳过并继续扫描直到找到 “Powerbeats HR” 接口；15 秒总超时内仍有效。
+- 测试：Java 60 项 + Rust 86+1 全部通过；模拟器 demo 回归通过；**真机逐项回归仍待连接 AirPods Pro 3 / 小米或 Redmi / Powerbeats Pro 2 硬件**（当前环境 `adb devices` 为空，无法执行）。
+- 版本 0.8.1（versionCode 16）。
+
 ## 0.8.0 完整能力补齐：Xiaomi BLE GATT 回退、小米高级控制、AirPods ATT 高级音频、Powerbeats BLE 心率
 
 - **小米 BLE-only GATT 回退（`XiaomiClient`）**：RFCOMM 三个串口全部失败（或串口连上但 RCSP 认证/读取静默失败）时自动回退到 BLE GATT
@@ -355,15 +362,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.8.0.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.8.1.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.8.0.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.8.0-debug.apk）
+                  # 产物：dist/PodBridge-v0.8.1.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.8.1-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -493,6 +500,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.8.1** — 真机回归前修复：ATT 启动时机（InfoEvent 后置检查）、Powerbeats HR 扫描跳过无心率服务的 Beats BLE 接口；Java 60 项 + Rust 86+1；真机回归待硬件连接。
 - **0.8.0** — 完整能力补齐：小米 BLE GATT AF00 回退、小米高级控制/降噪等级/触控自定义、AirPods ATT 响度保护/通透自定义/助听器微调、Powerbeats Pro 2 BLE 心率；Java 60 项 + Rust 86+1；模拟器验证，ATT/小米/Beats 真机待实测。
 - **0.7.1** — 最终稳定版：全量回归修复（弹窗不透明、XiaomiClient 读线程竞态、小米低电量/扫描清理/固件刷新兜底、权限行去重、崩溃页状态栏）；Java 57 项 + Rust 86+1 测试；模拟器完整回归与 0.7.1 APK。
 - **0.7.0** — 二期基线：小米/Redmi/POCO RCSP RFCOMM 兼容（认证/电量/降噪/EQ/查找）与设备页；Apple + 小米固件更新识别（官方页/MiBudsM8 表解析 + 内置基线 + 主动联网刷新）；56 项 Java 测试。
