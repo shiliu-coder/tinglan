@@ -67,6 +67,7 @@ public final class CoreTests {
         testMalformedXiaomiAndFirmware();
         testAppleAttAndBleHeartRate();
         testXiaomiAdvanced();
+        testHearingTest();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -1504,6 +1505,57 @@ public final class CoreTests {
             ok(ids.contains(XiaomiProtocol.CONFIG_PROMPT_VOLUME), "prompt volume id included");
         });
     }
+    static void testHearingTest() {
+        check("hearing screening state machine and audiogram interpolation", () -> {
+            HearingTest t = new HearingTest();
+            eq(t.ear(), 0, "starts with left ear");
+            eq(t.freqHz(), 500, "starts at 500 Hz");
+            eq(t.level(), 40, "starts at 40 dB HL");
+            eq(t.completedSteps(), 0, "no completed steps");
+            int[][] targets = {{20, 35, 50, 65, 80}, {10, 25, 40, 55, 70}};
+            int guard = 0;
+            while (!t.isDone() && guard++ < 500) {
+                boolean heard = t.level() >= targets[t.ear()][t.testIndex()];
+                t.respond(heard);
+            }
+            ok(t.isDone(), "test completes");
+            eq(t.completedSteps(), 10, "all ten steps completed");
+            int[][] measured = t.measured();
+            eq(measured[0][0], 20, "left 500");
+            eq(measured[0][1], 35, "left 1000");
+            eq(measured[0][2], 50, "left 2000");
+            eq(measured[0][3], 65, "left 4000");
+            eq(measured[0][4], 80, "left 8000");
+            eq(measured[1][0], 10, "right 500");
+            eq(measured[1][1], 25, "right 1000");
+            eq(measured[1][2], 40, "right 2000");
+            eq(measured[1][3], 55, "right 4000");
+            eq(measured[1][4], 70, "right 8000");
+            int[][] bands = t.bands();
+            eq(bands[0][0], 20, "left 250 interpolated from 500");
+            eq(bands[0][4], 58, "left 3000 average rounded");
+            eq(bands[0][6], 73, "left 6000 average rounded");
+            eq(bands[1][4], 48, "right 3000 average rounded");
+            eq(bands[1][6], 63, "right 6000 average rounded");
+            HearingTest.Step again = t.respond(true);
+            ok(again.allDone, "responses after done ignored");
+            eq(t.measured()[0][0], 20, "post-done response does not change data");
+
+            HearingTest allHeard = new HearingTest();
+            while (!allHeard.isDone()) allHeard.respond(true);
+            for (int e = 0; e < 2; e++) {
+                for (int i = 0; i < 5; i++) eq(allHeard.measured()[e][i], 0, "all-heard threshold 0");
+                for (int i = 0; i < 8; i++) eq(allHeard.bands()[e][i], 0, "all-heard band 0");
+            }
+            HearingTest allMissed = new HearingTest();
+            int guard2 = 0;
+            while (!allMissed.isDone() && guard2++ < 500) allMissed.respond(false);
+            ok(allMissed.isDone(), "all-missed completes at max level");
+            for (int i = 0; i < 5; i++) eq(allMissed.measured()[0][i], 100, "all-missed threshold 100");
+            ok(guard2 < 200, "all-missed stays bounded");
+        });
+    }
+
     static byte[] tlv8(int type, byte[] value) {
         byte[] out = new byte[2 + value.length];
         out[0] = (byte) (value.length + 1);

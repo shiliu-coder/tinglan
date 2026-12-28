@@ -621,6 +621,27 @@ public final class SettingsPage extends Page {
                 }
                 col.addView(row, rlp);
             }
+            TextView selfTestBtn = Ui.button(ctx, "运行听力自测（应用内筛查）", false);
+            Ui.clickable(selfTestBtn, () -> {
+                if (binding) return;
+                if (attHearDraft == null) {
+                    host.toast("听力图尚未就绪");
+                    return;
+                }
+                HearingTestDialog.show(ctx, bands -> {
+                    if (attHearDraft == null) return;
+                    for (int i = 0; i < 8; i++) {
+                        attHearDraft.leftEq[i] = bands[0][i];
+                        attHearDraft.rightEq[i] = bands[1][i];
+                        if (attHearBands[0][i] != null) attHearBands[0][i].bind(bands[0][i]);
+                        if (attHearBands[1][i] != null) attHearBands[1][i].bind(bands[1][i]);
+                    }
+                    host.toast("听力图已填入，请点击“应用助听器微调与听力图”");
+                });
+            });
+            LinearLayout.LayoutParams stlp = Ui.wrap();
+            stlp.topMargin = Ui.dp(ctx, 8);
+            col.addView(selfTestBtn, stlp);
             TextView applyHear = Ui.button(ctx, "应用助听器微调与听力图", true);
             Ui.clickable(applyHear, () -> {
                 if (attHearDraft != null) rt.attSetHearingAid(attHearDraft);
@@ -844,9 +865,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.9.5" : v;
+            return v == null ? "0.9.6" : v;
         } catch (Throwable e) {
-            return "0.9.5";
+            return "0.9.6";
         }
     }
 

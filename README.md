@@ -8,6 +8,14 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.9.6 应用内听力自测（5 频筛查 → 8 段听力图）
+
+- **听力自测流程（`core/HearingTest` + `HearingTonePlayer` + `HearingTestDialog`）**：在 ATT 助听器听力图区域新增「运行听力自测（应用内筛查）」按钮。依次测左/右耳 500/1000/2000/4000/8000 Hz：手机通过 `AudioTrack` 双声道只播放被测耳的单声道纯音（电平等比映射，10 ms 淡入淡出防爆音），用户点「听到了 / 没听到」；采用简化升降法（起始 40 dB HL，听到降 10、没听到升 5，回升确认或到 0/100 或 16 次上限结束），每频点记录听阈，全部完成后按最近邻/相邻平均插值生成 8 段（250/500/1000/2000/3000/4000/6000/8000 Hz）左右耳听阈。
+- **结果写入**：完成后展示实测 5 频与 8 段结果，点「填入听力图」把 8 段数值写入 0x2A 助听器微调稿并同步滑块，再由用户点击「应用助听器微调与听力图」写回耳机（保留原有 Apply + 读回校验流程）。关闭对话框/切页会停止播放。
+- **诚实定位**：这是应用内筛查工具，不是苹果官方引导式听力测试、没有经过医疗设备校准，也不提供诊断；界面与 README 均明确提示，仅用于生成可手动修正的听阈并写入助听器听力图。
+- **测试**：Java 核心测试 **62 项**（新增 `HearingTest` 全流程状态机：目标听阈模拟、全听到/全听不到边界、8 段插值、完成后响应忽略）+ Rust 86+1 通过；模拟器验证对话框渲染、播放/应答推进、完成后填入听力图并同步滑块、无崩溃。真机回归仍待硬件连接。
+- 版本 0.9.6（versionCode 24）。
+
 ## 0.9.5 小米降噪等级补全与模式切换刷新修正
 
 - **按模式补全等级选项**：降噪模式支持 均衡 / 轻度 / 深度 / 抗风噪（配置值 0/1/2/4），通透模式支持 标准 / 增强人声 / 增强环境音 / 增强人声+（配置值 0/1/2/3）；写入仍保持 `[mode, level]` 并读回校验，非法/不支持的等级在写入前拒绝。
@@ -431,15 +439,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.9.5.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.9.6.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.9.5.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.5-debug.apk）
+                  # 产物：dist/PodBridge-v0.9.6.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.6-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -549,8 +557,8 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
   部分机型固件会忽略未知配置或返回不支持，具体可用项以读回为准；**尚未在真实小米/Redmi 耳机上实测**（包括 GATT 回退与贴合度测试）。
 - 固件更新识别依赖 Apple 官方 HTML 页面与第三方 MiBudsM8 固件表的页面结构；页面改版时解析可能失效并自动回退
   内置基线/缓存；Xiaomi 区域/渠道版本可能存在差异，结果仅供参考，不执行 OTA 刷写。
-- AirPods ATT 高级音频（响度保护、通透自定义、助听器微调、0x2A 听力图 8 段听阈手动调整）依赖 L2CAP PSM 31 与系统把手机识别为 Apple 设备（Apple DID /
-  Android 17 系统支持）；普通未适配系统会拒绝通道，应用会显示原因并保留重试，不会伪造成功；苹果引导式听力测试/听力检测流程本身未实现（仅支持手动填入或按已验证听力图结果写入听阈），以及需要
+- AirPods ATT 高级音频（响度保护、通透自定义、助听器微调、0x2A 听力图 8 段听阈）依赖 L2CAP PSM 31 与系统把手机识别为 Apple 设备（Apple DID /
+  Android 17 系统支持）；普通未适配系统会拒绝通道，应用会显示原因并保留重试，不会伪造成功；已提供应用内 5 频听力自测/筛查生成 8 段听阈（非苹果官方引导式听力测试、非医疗校准诊断），苹果官方测试协议与医疗级校准未实现；需要
   系统级 DID 欺骗/Xposed 的路径未实现；未接入 CompanionDeviceManager 与 MediaSession。
 - 心率监测支持两条通道：AirPods Pro 3 的 AACP/RTBuddy 通道与 Powerbeats Pro 2 的标准 BLE Heart Rate Service（`0x180D/0x2A37`，“Powerbeats HR”广播，需在耳机上开启心率共享）；两条通道的真实 BPM 上报、校准时长与多固件兼容仍需真机验证；已支持最近 1 小时会话本地持久化与 CSV（SAF）导出；暂未实现通用 BLE 心率外设选择与 Health Connect SDK 直接写入，数据仅供运动参考，不能用于医疗诊断。
 
@@ -570,6 +578,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.9.6** — 应用内听力自测（5 频 × 左右耳简化升降法 + AudioTrack 单耳纯音 + 8 段插值听力图），结果一键填入 ATT 0x2A 听力图草稿并随助听器微调写回；明确非苹果官方/非医疗诊断；Java 62 项 + Rust 86+1；模拟器验证，真机回归待硬件。
 - **0.9.5** — 小米降噪等级补齐 4 档（降噪 均衡/轻度/深度/抗风噪 0/1/2/4；通透 标准/增强人声/增强环境音/增强人声+ 0/1/2/3）+ 修复直接切换降噪↔通透时等级控件不刷新（key 纳入实际 noiseMode）；Java 61 项 + Rust 86+1；模拟器验证，真机回归待硬件。
 - **0.9.4** — 心率会话本地持久化（最近 3600 条/1 小时，重启恢复）+ 心率卡片上次记录摘要 + SAF CSV 导出（epoch_ms,time_iso,bpm，后台写入）；Java 61 项 + Rust 86+1；模拟器验证导出流程，真机回归待硬件。
 - **0.9.3** — 小米自定义均衡器（配置项 55）：解析设备报告（频点/增益/maxDb/名称），按段生成滑块，应用写入原始频点+编码增益并读回比较，支持重置；ALL_CONFIG_IDS 29 项；Java 61 项 + Rust 86+1；模拟器回归通过，真机回归待硬件。
