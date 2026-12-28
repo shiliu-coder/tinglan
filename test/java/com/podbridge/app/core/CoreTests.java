@@ -1447,6 +1447,14 @@ public final class CoreTests {
             ok(XiaomiProtocol.isNoiseLevelSupported(XiaomiProtocol.NOISE_TRANSPARENCY, 3), "transparency level 3 supported");
             ok(!XiaomiProtocol.isNoiseLevelSupported(XiaomiProtocol.NOISE_OFF, 0), "off has no levels");
             ok(!XiaomiProtocol.isNoiseLevelSupported(XiaomiProtocol.NOISE_ANC, 9), "unknown level rejected");
+            eqHex(XiaomiProtocol.dialogueDurationValue(0), "00", "dialogue 10s value");
+            eqHex(XiaomiProtocol.dialogueDurationValue(2), "02", "dialogue 30s value");
+            eq(XiaomiProtocol.dialogueDurationValue(3), null, "dialogue invalid index");
+            eq(XiaomiProtocol.dialogueDurationName(1), "20 秒", "dialogue name");
+            java.util.Set<Integer> ids2 = new java.util.HashSet<>();
+            for (int id : XiaomiProtocol.ALL_CONFIG_IDS) ok(ids2.add(id), "duplicate id " + id);
+            ok(ids2.contains(XiaomiProtocol.CONFIG_ASSISTANT_WAKE), "assistant wake id included");
+            ok(ids2.contains(XiaomiProtocol.CONFIG_ASSISTANT_DIALOGUE), "assistant dialogue id included");
             XiaomiProtocol.CustomEq ceq = XiaomiProtocol.parseCustomEq(
                     hex("01 0A 0A 00 01 02 45 51 03 64 00 00 E8 03 02 A0 0F 83"));
             ok(ceq != null, "custom eq parsed");

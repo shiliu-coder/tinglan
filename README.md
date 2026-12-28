@@ -8,6 +8,14 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.9.13 小米语音助手唤醒与连续对话时长（配置项 122/123）
+
+- **语音助手唤醒（配置项 122）**：加入小米高级开关列表（0/1 写入并读回校验）。
+- **连续对话时长（配置项 123）**：设备上报时显示 10 秒 / 20 秒 / 30 秒选择，写入索引 0/1/2 并读回校验。
+- `ALL_CONFIG_IDS` 扩至 31 项（仍带 11 项基线回退）；演示状态默认 唤醒=开、连续对话=20 秒。
+- 测试与验证：Java 62 项（新增对话时长编码/非法索引/名称与配置 ID 完整性检查）+ Rust 86+1 通过；模拟器验证小米演示页出现「语音助手唤醒」开关与「连续对话时长」三档选择并切换 30 秒，无崩溃。真机回归仍待硬件连接。
+- 版本 0.9.13（versionCode 31）。
+
 ## 0.9.12 BLE 心率错误提示与授权拒绝反馈细节
 
 - **拒绝授权反馈**：点击「选择/更换」触发权限请求后，若用户未授予蓝牙扫描/位置权限，原先返回应用后无提示；现在权限回调中会提示「未授予蓝牙扫描/位置权限，无法选择 BLE 心率设备」。
@@ -485,15 +493,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.9.12.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.9.13.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.9.12.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.12-debug.apk）
+                  # 产物：dist/PodBridge-v0.9.13.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.13-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -624,6 +632,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.9.13** — 小米语音助手唤醒 (122) 与连续对话时长 (123：10/20/30 秒) 配置；ALL_CONFIG_IDS 31 项；Java 62 项 + Rust 86+1；模拟器验证，真机回归待硬件。
 - **0.9.12** — BLE 心率细节：权限拒绝提示、连接无 0x180D 服务时在超时错误中附带拒绝原因、不支持文案补充通用 BLE 设备；Java 62 项 + Rust 86+1；真机回归待硬件。
 - **0.9.11** — BLE 心率设备选择器在权限授予后自动续扫（pendingBleHrPicker），无需再次点击；Java 62 项 + Rust 86+1；模拟器验证授权→扫描→结果对话框，真机回归待硬件。
 - **0.9.10** — 通用 BLE 心率设备选择：6 秒候选扫描（0x180D 或 Beats 名称）、选择/更换/清除并持久化、指定地址连接、通用心率监测脱离 AACP 会话运行与启动自启恢复；Java 62 项 + Rust 86+1；模拟器验证扫描对话框与无会话超时/重试/错误提示，真机回归待硬件。
