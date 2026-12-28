@@ -1437,6 +1437,35 @@ public final class CoreTests {
             eq(XiaomiProtocol.swimLengthValue(255), null, "swim custom not writable");
             eq(XiaomiProtocol.swimLengthName(2), "50 米", "swim name");
 
+            XiaomiProtocol.CustomEq ceq = XiaomiProtocol.parseCustomEq(
+                    hex("01 0A 0A 00 01 02 45 51 03 64 00 00 E8 03 02 A0 0F 83"));
+            ok(ceq != null, "custom eq parsed");
+            eq(ceq.mode, 10, "custom eq mode");
+            eq(ceq.maxDb, 10, "custom eq maxDb");
+            eq(ceq.name, "EQ", "custom eq name");
+            eq(ceq.bandCount, 3, "custom eq band count");
+            eq(ceq.freqHz[0], 100, "custom eq freq 100");
+            eq(ceq.freqHz[1], 1000, "custom eq freq 1000");
+            eq(ceq.freqHz[2], 4000, "custom eq freq 4000");
+            eq(ceq.gains[0], 0, "custom eq gain 0");
+            eq(ceq.gains[1], 2, "custom eq positive gain");
+            eq(ceq.gains[2], -3, "custom eq negative gain");
+            eqHex(XiaomiProtocol.customEqWriteValue(ceq, new int[]{0, 2, -3}),
+                    "010A0101010003 640000 E80302 A00F83", "custom eq write round trip");
+            eqHex(XiaomiProtocol.customEqWriteValue(ceq, new int[]{1, -2, 50}),
+                    "010A0101010003 640001 E80382 A00F0A", "custom eq write clamps and encodes");
+            eq(XiaomiProtocol.customEqWriteValue(ceq, new int[]{1, 2}), null, "custom eq wrong band count rejected");
+            eq(XiaomiProtocol.customEqWriteValue(null, new int[]{1}), null, "custom eq null rejected");
+            eqHex(XiaomiProtocol.customEqResetValue(), "04010101", "custom eq reset value");
+            eq(XiaomiProtocol.customEqFreqLabel(1000), "1 kHz", "custom eq freq label khz");
+            eq(XiaomiProtocol.customEqFreqLabel(1500), "1500 Hz", "custom eq freq label hz");
+            XiaomiProtocol.CustomEq zeroMax = XiaomiProtocol.parseCustomEq(
+                    hex("01 0A 00 00 01 00 01 64 00 05"));
+            ok(zeroMax != null && zeroMax.maxDb == 10 && zeroMax.gains[0] == 5, "custom eq zero maxDb defaults 10");
+            eq(XiaomiProtocol.parseCustomEq(hex("02 0A 0A 00 01 00 01 64 00 00")), null, "custom eq wrong report kind");
+            eq(XiaomiProtocol.parseCustomEq(hex("01 0A 0A 00 01 00 20 64 00 00")), null, "custom eq huge band count rejected");
+            eq(XiaomiProtocol.parseCustomEq(new byte[0]), null, "custom eq empty rejected");
+
             int[] cyc = XiaomiProtocol.parseNoiseCycle(new byte[]{7, 5});
             eq(cyc[0], 7, "cycle left mask");
             eq(cyc[1], 5, "cycle right mask");
