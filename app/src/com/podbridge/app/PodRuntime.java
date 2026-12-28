@@ -333,7 +333,7 @@ public final class PodRuntime {
     private boolean xRinging;
     private long xUpdatedAt;
     private ScheduledFuture<?> xiaomiPoll;
-    private volatile boolean xiaomiDemoRinging;
+    private volatile boolean xiaomiBatteryAlerted;
 
     // ---- firmware update identification ------------------------------------
     private volatile boolean firmwareBusy;
@@ -1116,17 +1116,28 @@ public final class PodRuntime {
             try {
                 XiaomiProtocol.Frame rsp = xiaomiClient.setNoiseMode(mode);
                 if (rsp.status() == XiaomiProtocol.STATUS_OK) {
+                    int actual = mode;
                     int level = 0;
+                    boolean readBack = false;
                     try {
                         Map<Integer, byte[]> cfg = xiaomiClient.getConfig(XiaomiProtocol.CONFIG_NOISE_STATE);
                         byte[] v = cfg.get(XiaomiProtocol.CONFIG_NOISE_STATE);
-                        if (v != null && v.length > 1) level = v[1] & 0xFF;
+                        if (v != null && v.length > 0) {
+                            actual = v[0] & 0xFF;
+                            level = v.length > 1 ? (v[1] & 0xFF) : 0;
+                            readBack = true;
+                        }
                     } catch (Throwable ignored) {
                     }
+                    if (!readBack) {
+                        err = "切换降噪失败：设备未返回配置项 11 状态";
+                    } else if (actual != mode) {
+                        err = "降噪模式未生效（读回 " + XiaomiProtocol.noiseName(actual) + "）";
+                    }
                     synchronized (xiaomiLock) {
-                        xNoise = mode;
+                        xNoise = actual;
                         xNoiseLevel = level;
-                        xError = null;
+                        if (err == null) xError = null;
                         xUpdatedAt = System.currentTimeMillis();
                         xiaomiSnap = buildXiaomiLocked();
                     }
@@ -1159,9 +1170,25 @@ public final class PodRuntime {
             try {
                 XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(XiaomiProtocol.CONFIG_EQ_PRESET, new byte[]{(byte) preset});
                 if (rsp.status() == XiaomiProtocol.STATUS_OK) {
+                    int actual = preset;
+                    boolean readBack = false;
+                    try {
+                        Map<Integer, byte[]> cfg = xiaomiClient.getConfig(XiaomiProtocol.CONFIG_EQ_PRESET);
+                        byte[] v = cfg.get(XiaomiProtocol.CONFIG_EQ_PRESET);
+                        if (v != null && v.length > 0) {
+                            actual = v[0] & 0xFF;
+                            readBack = true;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (!readBack) {
+                        err = "该机型未返回均衡器状态，可能不支持此预设";
+                    } else if (actual != preset) {
+                        err = "该机型未接受此均衡器预设（读回 " + XiaomiProtocol.eqPresetName(actual) + "）";
+                    }
                     synchronized (xiaomiLock) {
-                        xEqPreset = preset;
-                        xError = null;
+                        xEqPreset = actual;
+                        if (err == null) xError = null;
                         xUpdatedAt = System.currentTimeMillis();
                         xiaomiSnap = buildXiaomiLocked();
                     }
@@ -1241,9 +1268,41 @@ public final class PodRuntime {
     }
 
     private void xiaomiPublish() {
+        try {
+            if (!demoMode && connection == Connection.CONNECTED) checkXiaomiLowBattery();
+        } catch (Throwable t) {
+            Log.w(TAG, "xiaomi low battery: " + t);
+        }
         updateNotification();
         persistWidgetSnapshot();
         notifyChanged();
+    }
+
+    private void checkXiaomiLowBattery() {
+        int threshold = lowBatteryThreshold();
+        if (threshold <= 0) {
+            xiaomiBatteryAlerted = false;
+            return;
+        }
+        XiaomiState xs = xiaomiSnap;
+        boolean leftLow = xs.left >= 0 && !xs.leftCharging && xs.left <= threshold;
+        boolean rightLow = xs.right >= 0 && !xs.rightCharging && xs.right <= threshold;
+        boolean caseLow = xs.caseLevel >= 0 && !xs.caseCharging && xs.caseLevel <= threshold;
+        if ((leftLow || rightLow || caseLow) && !xiaomiBatteryAlerted) {
+            xiaomiBatteryAlerted = true;
+            String which;
+            int level;
+            if (leftLow) { which = "左耳"; level = xs.left; }
+            else if (rightLow) { which = "右耳"; level = xs.right; }
+            else { which = "充电盒"; level = xs.caseLevel; }
+            PodNotify.alert(app, xs.displayName(), which + "电量 " + level + "%，请注意充电");
+        } else if (!leftLow && !rightLow && !caseLow && xiaomiBatteryAlerted) {
+            boolean recovered = true;
+            if (xs.left >= 0 && !xs.leftCharging && xs.left <= threshold + 5) recovered = false;
+            if (xs.right >= 0 && !xs.rightCharging && xs.right <= threshold + 5) recovered = false;
+            if (xs.caseLevel >= 0 && !xs.caseCharging && xs.caseLevel <= threshold + 5) recovered = false;
+            if (recovered) xiaomiBatteryAlerted = false;
+        }
     }
 
     private boolean resolveXiaomi(String target) {
@@ -1273,7 +1332,9 @@ public final class PodRuntime {
         address = target;
         connection = Connection.CONNECTING;
         xiaomiMode = true;
+        xiaomiBatteryAlerted = false;
         prefs.edit().putString(KEY_ADDRESS, target).putString(KEY_BRAND, BRAND_XIAOMI).apply();
+        updateScan(); // stop any AirPods BLE proximity/find scanning
         cancelXiaomiPoll();
         xiaomiClient.close();
         postSession(this::teardownSession);
@@ -1406,6 +1467,7 @@ public final class PodRuntime {
         boolean wasConnecting = connection == Connection.CONNECTING;
         connection = Connection.DISCONNECTED;
         error = reason;
+        xiaomiBatteryAlerted = false;
         synchronized (xiaomiLock) {
             xError = reason;
             xRinging = false;
@@ -1433,8 +1495,9 @@ public final class PodRuntime {
         String m = t.getMessage();
         if (m == null || m.trim().isEmpty()) m = t.getClass().getSimpleName();
         if (m.contains("Connection refused") || m.contains("ECONNREFUSED")) return "耳机拒绝了控制通道连接（请先在系统蓝牙中连接并佩戴耳机）";
-        if (m.contains("Service discovery failed") || m.contains("read failed") || m.contains("socket closed")) {
-            return "无法打开 RCSP 控制串口（请确认耳机已与手机配对并连接，或该型号仅支持 BLE 通道）";
+        if (m.contains("Service discovery failed") || m.contains("read failed") || m.contains("socket closed")
+                || m.contains("无法建立小米/Redmi 控制通道")) {
+            return "无法打开 RCSP 控制串口（请确认耳机已与手机配对并连接，或该型号仅支持 BLE 通道）：" + m;
         }
         return m;
     }
@@ -1527,6 +1590,7 @@ public final class PodRuntime {
             String appleErr = null;
             String xiaomiErr = null;
             try {
+            try {
                 String html = fetchFirmwareText(APPLE_FW_URL, 512 * 1024);
                 Map<String, String> parsed = Firmware.parseAppleSupport(html);
                 if (parsed.isEmpty()) throw new IllegalStateException("未解析到 AirPods 固件条目");
@@ -1568,8 +1632,12 @@ public final class PodRuntime {
             } else {
                 firmwareMessage = "检查失败（Apple：" + appleErr + "；小米：" + xiaomiErr + "），继续使用缓存/内置基线";
             }
-            firmwareBusy = false;
-            notifyChanged();
+            } catch (Throwable t) {
+                firmwareMessage = "检查失败：" + shortError(t);
+            } finally {
+                firmwareBusy = false;
+                notifyChanged();
+            }
         });
     }
 
@@ -1586,7 +1654,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "PodBridge/0.7 (Android)");
+            conn.setRequestProperty("User-Agent", "PodBridge/0.7.1 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -1727,6 +1795,7 @@ public final class PodRuntime {
     public void setLowBatteryThreshold(int v) {
         prefs.edit().putInt(KEY_LOW_BATTERY, Math.max(0, Math.min(50, v))).apply();
         batteryAlerted = false;
+        xiaomiBatteryAlerted = false;
         notifyChanged();
     }
 
@@ -2904,6 +2973,13 @@ public final class PodRuntime {
     /** Debug builds only: synthetic Redmi Buds 6 state to preview the Xiaomi UI. */
     public void enableXiaomiDemoState() {
         demoMode = true;
+        stopDemoHr();
+        hrEnabled = false;
+        synchronized (hrLock) {
+            hrClearDataLocked();
+            hrStatus = HrStatus.OFF;
+            hrCached = buildHrSnapshotLocked();
+        }
         userDisconnected = false;
         finding = false;
         scanRssi = 0;

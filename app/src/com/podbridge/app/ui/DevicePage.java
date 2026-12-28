@@ -228,7 +228,7 @@ public final class DevicePage extends Page {
             LinearLayout col = Ui.column(ctx);
             statusMsg = Ui.text(ctx, "未连接", 20, ctx.getColor(R.color.text), true);
             col.addView(statusMsg);
-            statusSub = Ui.text(ctx, "请在“连接”页选择已配对的 AirPods；首次使用需先在系统蓝牙里配对。", 14, ctx.getColor(R.color.sub), false);
+            statusSub = Ui.text(ctx, "请在“连接”页选择已配对的 AirPods / Beats / 小米耳机；未配对可用连接页的应用内扫描配对，首次配对会弹出一次系统确认。", 14, ctx.getColor(R.color.sub), false);
             statusSub.setLineSpacing(0f, 1.2f);
             LinearLayout.LayoutParams slp = Ui.matchWrap();
             slp.topMargin = Ui.dp(ctx, 4);

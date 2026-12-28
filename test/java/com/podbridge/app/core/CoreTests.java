@@ -64,6 +64,7 @@ public final class CoreTests {
         testHeartRate();
         testXiaomi();
         testFirmware();
+        testMalformedXiaomiAndFirmware();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -1212,6 +1213,39 @@ public final class CoreTests {
             ok(XiaomiProtocol.isXiaomiName("POCO Buds Pro"), "poco name");
             ok(!XiaomiProtocol.isXiaomiName("AirPods Pro"), "airpods not xiaomi");
             ok(!XiaomiProtocol.isXiaomiName("Mi Band"), "mi band not earbuds");
+        });
+    }
+
+    static void testMalformedXiaomiAndFirmware() {
+        check("malformed Xiaomi/Firmware inputs never throw", () -> {
+            java.util.Random rnd = new java.util.Random(20261228);
+            for (int i = 0; i < 250; i++) {
+                byte[] junk = new byte[rnd.nextInt(96)];
+                rnd.nextBytes(junk);
+                XiaomiProtocol.Parser parser = new XiaomiProtocol.Parser();
+                parser.feed(junk);
+                parser.feed(junk);
+                XiaomiProtocol.parseTargetInfo(junk);
+                XiaomiProtocol.parseConfig(junk);
+                XiaomiProtocol.formatVersion(junk);
+                if (junk.length > 0) XiaomiProtocol.parseInEar(junk[0]);
+                String text = new String(junk, StandardCharsets.ISO_8859_1);
+                Firmware.parseAppleSupport(text);
+                Firmware.parseXiaomiReadme(text);
+                Firmware.compareVersions(text, "1.0");
+            }
+            XiaomiProtocol.Parser p = new XiaomiProtocol.Parser();
+            eq(p.feed(hex("FEDCBA C4 F3 FFFF")).size(), 0, "oversized length yields no frame");
+            ok(p.pendingBytes() <= 2, "parser keeps at most a prefix tail");
+            eq(Firmware.parseAppleSupport(null).size(), 0, "null Apple html");
+            eq(Firmware.parseXiaomiReadme(null).size(), 0, "null Xiaomi markdown");
+            eq(Firmware.checkApple(null, null, null).status, Firmware.Status.UNKNOWN, "null Apple lookup");
+            eq(Firmware.checkXiaomi("Unknown", -1, -1, "", null).status, Firmware.Status.UNKNOWN, "empty Xiaomi lookup");
+            try {
+                XiaomiAuth.respond(new byte[5]);
+                throw new AssertionError("expected IllegalArgumentException");
+            } catch (IllegalArgumentException expected) {
+            }
         });
     }
 

@@ -521,20 +521,17 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.7.0" : v;
+            return v == null ? "0.7.1" : v;
         } catch (Throwable e) {
-            return "0.7.0";
+            return "0.7.1";
         }
     }
 
-    private void bindPermRow(Ui.Row row, boolean ok, String okText, String offText) {
-        bindPermRow(row, ok, okText, offText, "去设置");
-    }
-
-    private void bindPermRow(Ui.Row row, boolean ok, String okText, String offText, String offAction) {
-        if (row == null || row.sub == null) return;
-        syncText(row.sub, ok ? okText : offText);
-        row.sub.setTextColor(ctx.getColor(ok ? R.color.green : R.color.sub));
+    private void bindPermRow(Ui.Row row, boolean ok, String offAction) {
+        if (row == null) return;
+        // Keep the row description intact; the action button carries the on/off state,
+        // avoiding the old duplicated "已开启 / 已开启" title+subtitle+button layout.
+        if (row.sub != null) row.sub.setTextColor(ctx.getColor(ok ? R.color.green : R.color.sub));
         if (row.button != null) {
             Ui.styleButton(ctx, row.button, ok ? "已开启" : offAction, false);
             row.button.setEnabled(!ok);
@@ -546,13 +543,13 @@ public final class SettingsPage extends Page {
     @Override
     protected void bind(Session.State st, PodRuntime.Connection conn) {
         boolean overlay = Settings.canDrawOverlays(ctx);
-        bindPermRow(permOverlay, overlay, "已开启", "未开启");
-        bindPermRow(permNotification, hasNotificationAccess(), "已开启", "未开启");
-        bindPermRow(permNotify, notificationsEnabled(), "已开启", "未开启");
-        bindPermRow(permBattery, batteryIgnored(), "已放行", "未设置");
+        bindPermRow(permOverlay, overlay, "去设置");
+        bindPermRow(permNotification, hasNotificationAccess(), "去设置");
+        bindPermRow(permNotify, notificationsEnabled(), "去设置");
+        bindPermRow(permBattery, batteryIgnored(), "去设置");
         boolean phoneOk = ctx.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
                 && ctx.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED;
-        bindPermRow(permPhone, phoneOk, "已开启", "未授权（头部手势不可用）", "授权");
+        bindPermRow(permPhone, phoneOk, "授权");
 
         syncSwitch(swAutoConnect, rt.autoConnect());
         syncSwitch(swPopup, rt.popup());

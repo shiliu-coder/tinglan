@@ -349,6 +349,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             col.addView(body);
             sv.addView(col);
             setContentView(sv);
+            styleCrashBars();
         } catch (Throwable ignored) {
             try {
                 TextView tv = new TextView(this);
@@ -357,8 +358,24 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 tv.setBackgroundColor(0xFFFFFFFF);
                 tv.setTextIsSelectable(true);
                 setContentView(tv);
+                styleCrashBars();
             } catch (Throwable ignored2) {
             }
+        }
+    }
+
+    private void styleCrashBars() {
+        try {
+            Window w = getWindow();
+            w.setStatusBarColor(0xFFFFFFFF);
+            w.setNavigationBarColor(0xFFFFFFFF);
+            WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                c.setSystemBarsAppearance(mask, mask);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
