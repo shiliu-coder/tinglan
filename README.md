@@ -8,6 +8,15 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.9.4 心率会话本地持久化与 CSV 导出
+
+- **上次会话持久化**：每新增 10 个实时心率样本把当前会话（最多保留最近 3600 条，约 1 小时）写入本地 `SharedPreferences`（`hr.last` / `hr.lastAt`）；关闭心率开关前强制保存；应用重启后恢复上次会话样本与保存时间。演示模式不写入磁盘，避免污染真实记录。
+- **心率卡片**：未启用或新会话尚无样本时显示「上次记录：N 次采样 · 保存于 MM-dd HH:mm」；新增「导出心率 CSV」按钮（当前会话有样本优先导出当前，否则导出上次会话；无数据时提示）。
+- **CSV 导出（SAF，无需存储权限）**：点击后通过系统 `ACTION_CREATE_DOCUMENT` 选择保存位置（默认文件名 `PodBridge-heart-rate-yyyyMMdd-HHmmss.csv`，`text/csv`），后台线程写入 UTF-8 文件并 Toast 成功/失败；列：`epoch_ms,time_iso,bpm`（`time_iso` 为本地时区 ISO-8601）。
+- **边界说明**：未接入 Health Connect SDK 直接写入（避免引入 AndroidX/额外依赖），以本地持久化 + CSV 导出提供可迁移的运动心率记录；真机实测仍待硬件接入。
+- **模拟器验证**：心率演示运行 85+ 样本后点击「导出心率 CSV」，在系统文件选择器保存到 Downloads，校验文件内容为 `epoch_ms,time_iso,bpm` 且 ISO 时间带本地时区偏移；向应用 prefs 注入 3 条上次会话数据并重启，心率卡片恢复显示「上次记录：3 次采样 · 保存于…」并成功导出 3 行 CSV；无崩溃。
+- 版本 0.9.4（versionCode 22）。
+
 ## 0.9.3 小米自定义均衡器（配置项 55）
 
 - **解析设备报告**：按 `[1, mode, maxDb(0 视为 10), min, id, nameLen, name, bandCount]` + 每段 `[频率 2 字节, 增益 1 字节]` 解析配置项 55 报告；频率字节序按 16–24000 Hz 合理性识别（并原样保留原始字节），增益 0–127 为正、128+n 为 -n；校验长度/段数上限避免畸形数据。
@@ -415,15 +424,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.9.3.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.9.4.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.9.3.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.3-debug.apk）
+                  # 产物：dist/PodBridge-v0.9.4.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.4-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -460,7 +469,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 | 机型/固件/序列号 + 完整 Information 字段 | 设备页“设备信息” |
 | 开盖弹窗 + 精确电量（AES 解密 + IRK 校验地址后才显示；已存 IRK + 开启弹窗即监听，不要求 AACP 已连接；后台启动被拒时通知兜底） | `Proximity` + BLE 扫描 + `PopupActivity` |
 | 控制项：单击/双击/长按功能、麦克风、入耳检测、对话感知、个性化音量、单耳降噪、睡眠检测、入盒提示音、助听增强、动态结束充电、语音唤醒、助听器录入/开启、听力保护+等级、自动接听、软件静音、自动连接、允许自动回连、Siri 多音调、高增益滑动、数码旋钮方向 | 设备页“功能开关”、设置页 |
-| 心率监测：AirPods Pro 3 AACP/RTBuddy 实时 BPM、Powerbeats Pro 2 标准 BLE 心率 0x180D/0x2A37、60 秒曲线、最低/平均/最高、6 档区间、最大心率基准（本地内存，不上传） | 设备页“心率监测” |
+| 心率监测：AirPods Pro 3 AACP/RTBuddy 实时 BPM、Powerbeats Pro 2 标准 BLE 心率 0x180D/0x2A37、60 秒曲线、最低/平均/最高、6 档区间、最大心率基准（本地内存不上传；最近 1 小时会话本地持久化 + 上次记录摘要 + SAF CSV 导出） | 设备页“心率监测” |
 | 三频 EQ（低/中/高 0–100，仅设备上报 0x63 EQ 状态时显示）、音调增强（通话/媒体） | 设置页（草稿 + 应用） |
 | 数据包日志 | 设置页圆角对话框 |
 | HyperOS 4 权限引导（自启动 1624 / 后台弹出界面 1625 / 蓝牙自主重新配对 2297 仅入口）+ 悬浮窗/通知使用权（媒体控制）/通知权限/电池白名单/电话与通话权限实时状态 | 设置页 |
@@ -536,7 +545,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 - AirPods ATT 高级音频（响度保护、通透自定义、助听器微调、0x2A 听力图 8 段听阈手动调整）依赖 L2CAP PSM 31 与系统把手机识别为 Apple 设备（Apple DID /
   Android 17 系统支持）；普通未适配系统会拒绝通道，应用会显示原因并保留重试，不会伪造成功；苹果引导式听力测试/听力检测流程本身未实现（仅支持手动填入或按已验证听力图结果写入听阈），以及需要
   系统级 DID 欺骗/Xposed 的路径未实现；未接入 CompanionDeviceManager 与 MediaSession。
-- 心率监测支持两条通道：AirPods Pro 3 的 AACP/RTBuddy 通道与 Powerbeats Pro 2 的标准 BLE Heart Rate Service（`0x180D/0x2A37`，“Powerbeats HR”广播，需在耳机上开启心率共享）；两条通道的真实 BPM 上报、校准时长与多固件兼容仍需真机验证；暂未实现通用 BLE 心率外设选择、Health Connect 导出与运动历史持久化，数据仅供运动参考，不能用于医疗诊断。
+- 心率监测支持两条通道：AirPods Pro 3 的 AACP/RTBuddy 通道与 Powerbeats Pro 2 的标准 BLE Heart Rate Service（`0x180D/0x2A37`，“Powerbeats HR”广播，需在耳机上开启心率共享）；两条通道的真实 BPM 上报、校准时长与多固件兼容仍需真机验证；已支持最近 1 小时会话本地持久化与 CSV（SAF）导出；暂未实现通用 BLE 心率外设选择与 Health Connect SDK 直接写入，数据仅供运动参考，不能用于医疗诊断。
 
 ## 实现来源与原创性（避免版权 / 开源协议风险）
 
@@ -554,6 +563,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.9.4** — 心率会话本地持久化（最近 3600 条/1 小时，重启恢复）+ 心率卡片上次记录摘要 + SAF CSV 导出（epoch_ms,time_iso,bpm，后台写入）；Java 61 项 + Rust 86+1；模拟器验证导出流程，真机回归待硬件。
 - **0.9.3** — 小米自定义均衡器（配置项 55）：解析设备报告（频点/增益/maxDb/名称），按段生成滑块，应用写入原始频点+编码增益并读回比较，支持重置；ALL_CONFIG_IDS 29 项；Java 61 项 + Rust 86+1；模拟器回归通过，真机回归待硬件。
 - **0.9.2** — 小米空间音频位域 (29，空间音频/头部追踪/音质偏好，保留虚拟环绕位)、个性化 HRTF 开关 (85/87)、泳池长度 (84)；ALL_CONFIG_IDS 扩至 28 项含基线回退；Java 61 项 + Rust 86+1；模拟器回归通过，真机回归待硬件。
 - **0.9.1** — ATT 助听器新增 8 段听力图/听阈（250–8000 Hz，dB HL）左右耳滑块，随 0x2A 载荷写入并读回校验；诚实说明苹果引导式听力测试未实现；Java 61 项 + Rust 86+1；模拟器验证，真机回归待硬件。

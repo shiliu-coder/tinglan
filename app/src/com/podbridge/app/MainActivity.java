@@ -47,8 +47,13 @@ import com.podbridge.app.ui.SettingsPage;
 import com.podbridge.app.ui.Ui;
 
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Hosts three long-lived [Page] instances (each owns its ScrollView), switching
@@ -79,6 +84,8 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     private Bitmap bgBitmap;
     private String bgBitmapUri;
     private static final int REQ_PICK_BG = 42;
+    private static final int REQ_EXPORT_HR = 43;
+    private String pendingHrCsv;
     private FrameLayout rootView;
     private FrameLayout pageHost;
     private Page[] pages;
@@ -850,10 +857,51 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     }
 
     @Override
+    public void exportHeartRateCsv() {
+        try {
+            String csv = rt.heartRateCsv();
+            if (csv == null || csv.isEmpty()) {
+                toast("暂无可导出的心率数据");
+                return;
+            }
+            pendingHrCsv = csv;
+            String name = "PodBridge-heart-rate-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".csv";
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("text/csv");
+            i.putExtra(Intent.EXTRA_TITLE, name);
+            startActivityForResult(i, REQ_EXPORT_HR);
+        } catch (Throwable t) {
+            PodApp.report(this, "exportHeartRateCsv", t);
+            toast("无法打开文件选择器");
+        }
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         try {
-            if (requestCode == REQ_PICK_BG) {
+            if (requestCode == REQ_EXPORT_HR) {
+                final String csv = pendingHrCsv;
+                pendingHrCsv = null;
+                if (resultCode == RESULT_OK && data != null && data.getData() != null && csv != null) {
+                    final Uri uri = data.getData();
+                    new Thread(() -> {
+                        boolean ok = false;
+                        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                            if (os != null) {
+                                os.write(csv.getBytes(StandardCharsets.UTF_8));
+                                os.flush();
+                                ok = true;
+                            }
+                        } catch (Throwable t) {
+                            PodApp.report(MainActivity.this, "hrExportWrite", t);
+                        }
+                        final boolean done = ok;
+                        runOnUiThread(() -> toast(done ? "心率 CSV 已导出" : "心率 CSV 导出失败"));
+                    }, "hr-export").start();
+                }
+            } else if (requestCode == REQ_PICK_BG) {
                 if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                     android.net.Uri uri = data.getData();
                     try {

@@ -43,6 +43,8 @@ public abstract class Page {
         void toast(String msg);
 
         void pickBackgroundImage();
+
+        void exportHeartRateCsv();
     }
 
     protected final Host host;
