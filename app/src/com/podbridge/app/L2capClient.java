@@ -178,15 +178,7 @@ final class L2capClient {
     private static synchronized void prepareHiddenApi() {
         if (hiddenApiPrepared) return;
         hiddenApiPrepared = true;
-        try {
-            hiddenApiOk = HiddenApiBypass.addHiddenApiExemptions(
-                    "Landroid/bluetooth/BluetoothSocket;",
-                    "Landroid/bluetooth/BluetoothDevice;");
-            Log.i(TAG, "l2cap: hidden api exemptions=" + hiddenApiOk);
-        } catch (Throwable t) {
-            hiddenApiOk = false;
-            Log.w(TAG, "l2cap: hidden api exemption failed: " + t);
-        }
+        hiddenApiOk = HiddenApi.prepare();
     }
 
     private static BluetoothSocket createSecureSocket(BluetoothAdapter adapter, BluetoothDevice device) throws IOException {

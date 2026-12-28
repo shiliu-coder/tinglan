@@ -8,6 +8,22 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.5.0 应用内扫描配对（免先去系统蓝牙设置）
+
+- **连接页新增「添加新耳机（应用内配对）」**：无需先手动进系统蓝牙设置——
+  1. 按页面指引让耳机进入配对模式（含 AirPods 1/2/3/Pro 长按盒背按钮、AirPods 4/4 ANC 双击盒正面
+     指示灯下方、AirPods Max 长按噪声控制按钮、Beats 长按电源/配对按钮）；
+  2. 应用内点「扫描附近耳机」启动经典蓝牙发现（`BluetoothAdapter.startDiscovery` + `ACTION_FOUND`
+     接收器，AirPods/Beats 优先、按信号排序）；
+  3. 点「配对」调用 `BluetoothDevice.createBond()` —— Android 会弹一次系统配对确认框（安全要求，
+     免 root 无法跳过），确认后自动通过隐藏 profile 接口（`BluetoothA2dp/BluetoothHeadset.connect`，
+     HiddenApiBypass 豁免，失败不影响后续）尝试拉起音频，再 700ms 自动建立 AACP L2CAP 连接并跳到设备页。
+- 已配对设备在扫描列表里直接显示「连接」（跳过配对）；扫描/配对状态、错误提示、停止扫描均实时更新；
+  页面销毁时自动取消扫描并注销广播接收器。
+- 复用扩展后的 `HiddenApi` 工具类（统一管理 BluetoothSocket/Device/A2dp/Headset 的 hidden API 豁免）。
+- 模拟器验证：连接页配对卡片与指引渲染、扫描开始/停止/12 秒结束、无崩溃；纯逻辑测试 43 项 + Rust 86+1 通过。
+- 版本 0.5.0（versionCode 10）。
+
 ## 0.4.0 一期增强：主题/背景管理、灵动岛媒体控制、全系列兼容
 
 - **背景切换**：设置页「外观 → 背景」支持 系统默认 / 晨雾 / 海洋 / 暮色 三种渐变，
@@ -211,15 +227,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.4.0.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.5.0.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.4.0.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.4.0-debug.apk）
+                  # 产物：dist/PodBridge-v0.5.0.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.5.0-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -323,6 +339,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.5.0** — 应用内扫描/配对耳机（经典蓝牙发现 + createBond + 自动拉起音频与 AACP 连接）。
 - **0.4.0** — 一期增强：背景切换（渐变/相册图片）、主题管理（深浅+6 主题色）、灵动岛媒体控制与低电量提示、全系列高级控制兼容、修复可选控制缺失 NPE。
 - **0.3.0** — 功能扩展：外观切换、长按循环模式自定义、多设备/音频源卡片、连接页系统蓝牙状态、EQ 预设、日志复制。
 - **0.2.5** — Pro 3 协议适配与自查修复：未知消息流切分、魔钥响应容错、PPE 布尔语义、连接页错误条/改名设备兜底。

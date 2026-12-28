@@ -77,6 +77,10 @@ public abstract class Page {
         return scroll;
     }
 
+    /** Called when the hosting activity is destroyed. */
+    public void onDestroy() {
+    }
+
     /** Called by the activity whenever runtime state (or settings) changed. */
     public final void refresh() {
         try {

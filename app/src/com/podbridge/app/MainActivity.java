@@ -187,6 +187,14 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     @Override
     protected void onDestroy() {
         rt.removeListener(this);
+        if (pages != null) {
+            for (Page p : pages) {
+                try {
+                    p.onDestroy();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
         super.onDestroy();
     }
 

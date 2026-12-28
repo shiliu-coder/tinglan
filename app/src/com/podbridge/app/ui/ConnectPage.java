@@ -1,8 +1,17 @@
 package com.podbridge.app.ui;
 
 import android.Manifest;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -12,16 +21,263 @@ import com.podbridge.app.R;
 import com.podbridge.app.core.Session;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
-/** Tab 3: permissions, paired devices, and connection control. */
+/** Tab 3: permissions, paired devices, in-app pairing and connection control. */
 public final class ConnectPage extends Page {
+    private static final class FoundDevice {
+        final BluetoothDevice device;
+        final String name;
+        final String address;
+        final int rssi;
+        final boolean airpods;
+
+        FoundDevice(BluetoothDevice device, String name, String address, int rssi, boolean airpods) {
+            this.device = device;
+            this.name = name;
+            this.address = address;
+            this.rssi = rssi;
+            this.airpods = airpods;
+        }
+    }
+
     private boolean showAllDevices;
     private Ui.Row permRow;
     private TextView errorView;
+    // in-app discovery / pairing state
+    private final Map<String, FoundDevice> found = new LinkedHashMap<>();
+    private boolean scanning;
+    private boolean pairing;
+    private String pairingAddress;
+    private String pairingName;
+    private String pairingError;
+    private int pairRevision;
+    private BroadcastReceiver btReceiver;
+    private final Handler main = new Handler(Looper.getMainLooper());
 
     public ConnectPage(Host host) {
         super(host);
+    }
+
+    private BluetoothAdapter adapter() {
+        try {
+            BluetoothManager bm = (BluetoothManager) ctx.getSystemService(Context.BLUETOOTH_SERVICE);
+            return bm == null ? null : bm.getAdapter();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void ensureReceiver() {
+        if (btReceiver != null) return;
+        btReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent intent) {
+                try {
+                    handleBtBroadcast(intent);
+                } catch (Throwable t) {
+                    android.util.Log.w("PodBridge", "pairing receiver: " + t);
+                }
+            }
+        };
+        IntentFilter f = new IntentFilter();
+        f.addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED);
+        f.addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
+        f.addAction(BluetoothDevice.ACTION_FOUND);
+        f.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+        f.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
+        try {
+            if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(btReceiver, f, Context.RECEIVER_EXPORTED);
+            else ctx.registerReceiver(btReceiver, f);
+        } catch (Throwable t) {
+            btReceiver = null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static BluetoothDevice deviceExtra(Intent intent) {
+        if (intent == null) return null;
+        try {
+            if (Build.VERSION.SDK_INT >= 33) return intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            return intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void handleBtBroadcast(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (BluetoothAdapter.ACTION_DISCOVERY_STARTED.equals(action)) {
+            scanning = true;
+            pairRevision++;
+            refresh();
+        } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
+            scanning = false;
+            pairRevision++;
+            refresh();
+        } else if (BluetoothDevice.ACTION_FOUND.equals(action)) {
+            BluetoothDevice d = deviceExtra(intent);
+            if (d == null) return;
+            String addr;
+            String name;
+            try {
+                addr = d.getAddress();
+                name = d.getName();
+            } catch (Throwable t) {
+                return;
+            }
+            if (addr == null || addr.isEmpty()) return;
+            if (name == null || name.trim().isEmpty()) name = "未知设备";
+            int rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE);
+            found.put(addr, new FoundDevice(d, name, addr, rssi, PodRuntime.isAirpods(name)));
+            pairRevision++;
+            refresh();
+        } else if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(action)) {
+            BluetoothDevice d = deviceExtra(intent);
+            if (d == null) return;
+            int state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR);
+            String addr;
+            try {
+                addr = d.getAddress();
+            } catch (Throwable t) {
+                return;
+            }
+            if (pairingAddress != null && pairingAddress.equalsIgnoreCase(addr)) {
+                if (state == BluetoothDevice.BOND_BONDED) {
+                    pairing = false;
+                    pairingError = null;
+                    String bondedAddr = pairingAddress;
+                    pairingAddress = null;
+                    pairingName = null;
+                    rt.connectAfterBond(bondedAddr, d);
+                    host.switchTab(0);
+                } else if (state == BluetoothDevice.BOND_NONE) {
+                    pairing = false;
+                    pairingAddress = null;
+                    pairingName = null;
+                    pairingError = "配对未完成：请在系统弹窗点“配对”，或让耳机重新进入配对模式后重试";
+                }
+            }
+            pairRevision++;
+            refresh();
+        } else if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
+            int st = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
+            if (st != BluetoothAdapter.STATE_ON) {
+                scanning = false;
+                pairing = false;
+                pairingAddress = null;
+                pairingName = null;
+                stopScanInternal(adapter());
+            }
+            pairRevision++;
+            refresh();
+        }
+    }
+
+    private void stopScanInternal(BluetoothAdapter a) {
+        try {
+            if (a != null && a.isDiscovering()) a.cancelDiscovery();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void startScan() {
+        if (!rt.isBluetoothEnabled()) {
+            host.openPage("bluetooth", 0);
+            return;
+        }
+        if (!granted(Manifest.permission.BLUETOOTH_SCAN) || !granted(Manifest.permission.BLUETOOTH_CONNECT)
+                || !granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            host.requestCorePermissions();
+            return;
+        }
+        BluetoothAdapter a = adapter();
+        if (a == null) {
+            pairingError = "此设备不支持蓝牙";
+            refresh();
+            return;
+        }
+        ensureReceiver();
+        stopScanInternal(a);
+        found.clear();
+        pairingError = null;
+        scanning = true;
+        pairRevision++;
+        try {
+            boolean started = a.startDiscovery();
+            if (!started) {
+                scanning = false;
+                pairingError = "无法开始扫描，请稍后重试或确认系统蓝牙已开启";
+            }
+        } catch (Throwable t) {
+            scanning = false;
+            pairingError = "扫描失败：" + t;
+        }
+        refresh();
+    }
+
+    private void pairOrConnect(FoundDevice fd) {
+        if (!granted(Manifest.permission.BLUETOOTH_CONNECT)) {
+            host.requestCorePermissions();
+            return;
+        }
+        if (!rt.isBluetoothEnabled()) {
+            host.openPage("bluetooth", 0);
+            return;
+        }
+        try {
+            int bond = fd.device.getBondState();
+            if (bond == BluetoothDevice.BOND_BONDED) {
+                stopScanInternal(adapter());
+                scanning = false;
+                pairRevision++;
+                rt.connect(fd.address);
+                host.switchTab(0);
+                return;
+            }
+            if (bond == BluetoothDevice.BOND_BONDING) return;
+            ensureReceiver();
+            stopScanInternal(adapter());
+            scanning = false;
+            boolean ok = fd.device.createBond();
+            if (ok) {
+                pairing = true;
+                pairingAddress = fd.address;
+                pairingName = fd.name;
+                pairingError = null;
+            } else {
+                pairing = false;
+                pairingError = "无法发起配对，请确认耳机处于配对模式并靠近手机";
+            }
+        } catch (Throwable t) {
+            pairing = false;
+            pairingError = "配对失败：" + t;
+        }
+        pairRevision++;
+        refresh();
+    }
+
+    @Override
+    public void onDestroy() {
+        try {
+            stopScanInternal(adapter());
+        } catch (Throwable ignored) {
+        }
+        if (btReceiver != null) {
+            try {
+                ctx.unregisterReceiver(btReceiver);
+            } catch (Throwable ignored) {
+            }
+            btReceiver = null;
+        }
+        super.onDestroy();
     }
 
     private boolean granted(String permission) {
@@ -44,6 +300,12 @@ public final class ConnectPage extends Page {
         for (PodRuntime.DeviceEntry d : rt.bondedDevices()) {
             k.append(d.name).append('\u0001').append(d.address).append(d.airpods ? "1" : "0")
                     .append(d.systemConnected == null ? "?" : d.systemConnected ? "1" : "0").append('\u0002');
+        }
+        k.append('|').append(scanning ? 'S' : '-').append(pairing ? 'P' : '-').append(pairRevision)
+                .append('|').append(pairingAddress == null ? "" : pairingAddress)
+                .append('|').append(pairingError == null ? "" : pairingError);
+        for (FoundDevice fd : found.values()) {
+            k.append('|').append(fd.address).append(':').append(fd.name).append(':').append(fd.rssi);
         }
         return k.toString();
     }
@@ -87,7 +349,7 @@ public final class ConnectPage extends Page {
         if (!bt) {
             addSeparated(pc, Ui.text(ctx, "蓝牙未开启，请先打开系统蓝牙。", 13, ctx.getColor(R.color.sub), false));
         } else if (shown.isEmpty()) {
-            addSeparated(pc, Ui.text(ctx, "未发现已配对的 AirPods / Beats 设备。请先在系统“蓝牙”里配对并连接耳机。", 13, ctx.getColor(R.color.sub), false));
+            addSeparated(pc, Ui.text(ctx, "未发现已配对的 AirPods / Beats 设备。可直接用下方“添加新耳机”在应用内扫描配对；也可在系统蓝牙里配对。", 13, ctx.getColor(R.color.sub), false));
         } else {
             if (apple.isEmpty()) {
                 addSeparated(pc, Ui.text(ctx, "没有名称含 AirPods / Beats 的已配对设备（可能被改过名），下面列出全部已配对设备供尝试。", 13, ctx.getColor(R.color.sub), false));
@@ -123,12 +385,93 @@ public final class ConnectPage extends Page {
                 refresh();
             }));
         }
-        TextView connHint = Ui.text(ctx, "提示：点“连接”前，请先在系统“蓝牙”里连接 AirPods（开盖或佩戴）；AirPods Pro 3 需系统为 Android 17 / HyperOS 4 并授予“附近的设备”权限。", 12, ctx.getColor(R.color.sub), false);
+        TextView connHint = Ui.text(ctx, "提示：已配对的耳机请先在系统“蓝牙”里连接（开盖或佩戴）；未配对可直接用下方“添加新耳机”在应用内扫描配对。AirPods Pro 3 需系统为 Android 17 / HyperOS 4 并授予“附近的设备”权限。", 12, ctx.getColor(R.color.sub), false);
         connHint.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams chlp = Ui.matchWrap();
         chlp.topMargin = Ui.dp(ctx, 6);
         pc.addView(connHint, chlp);
         addCard("耳机与连接", pc);
+
+        // in-app pairing: discover headphones in pairing mode and bond from here
+        LinearLayout pc2 = Ui.column(ctx);
+        TextView guide = Ui.text(ctx, "无需先去系统蓝牙设置：让耳机进入配对模式后在此扫描并配对。\n"
+                + "• AirPods 1/2/3/Pro：开盖，长按盒背配对按钮直到白灯闪烁\n"
+                + "• AirPods 4 / 4 ANC：开盖，双击盒正面指示灯下方直到白灯闪烁\n"
+                + "• AirPods Max：取下耳罩，长按噪声控制按钮约 5 秒直到白灯闪烁\n"
+                + "• Beats：长按耳机/充电盒上的电源或配对按钮直到指示灯闪烁", 12, ctx.getColor(R.color.sub), false);
+        guide.setLineSpacing(0f, 1.25f);
+        pc2.addView(guide);
+
+        LinearLayout scanRow = Ui.row(ctx);
+        LinearLayout.LayoutParams srlp = Ui.matchWrap();
+        srlp.topMargin = Ui.dp(ctx, 8);
+        pc2.addView(scanRow, srlp);
+        if (pairing) {
+            String waitName = pairingName == null ? "" : "“" + pairingName + "”";
+            scanRow.addView(Ui.text(ctx, "等待配对" + waitName + "…请在系统弹窗点“配对”", 13, ctx.getColor(R.color.accent), false), Ui.weight());
+        } else if (scanning) {
+            scanRow.addView(Ui.text(ctx, "正在扫描附近设备…", 13, ctx.getColor(R.color.accent), false), Ui.weight());
+            TextView stop = Ui.button(ctx, "停止", false);
+            Ui.clickable(stop, () -> {
+                stopScanInternal(adapter());
+                scanning = false;
+                pairRevision++;
+                refresh();
+            });
+            scanRow.addView(stop);
+        } else {
+            boolean ready = permOk() && bt;
+            TextView scanBtn = Ui.button(ctx, ready ? "扫描附近耳机" : (bt ? "授权并扫描" : "打开蓝牙"), true);
+            Ui.clickable(scanBtn, this::startScan);
+            scanRow.addView(scanBtn);
+        }
+        if (pairingError != null && !pairingError.isEmpty()) {
+            TextView perr = Ui.text(ctx, pairingError, 13, ctx.getColor(R.color.danger), false);
+            perr.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams plp = Ui.matchWrap();
+            plp.topMargin = Ui.dp(ctx, 6);
+            pc2.addView(perr, plp);
+        }
+        List<FoundDevice> foundList = new ArrayList<>(found.values());
+        Collections.sort(foundList, (a, b) -> {
+            if (a.airpods != b.airpods) return a.airpods ? -1 : 1;
+            return Integer.compare(b.rssi, a.rssi);
+        });
+        if (foundList.isEmpty()) {
+            if (scanning) {
+                TextView hint = Ui.text(ctx, "正在搜索，请保持耳机处于配对模式并靠近手机。", 12, ctx.getColor(R.color.sub), false);
+                LinearLayout.LayoutParams hlp = Ui.matchWrap();
+                hlp.topMargin = Ui.dp(ctx, 6);
+                pc2.addView(hint, hlp);
+            }
+        } else {
+            for (FoundDevice fd : foundList) {
+                int bondState;
+                try {
+                    bondState = fd.device.getBondState();
+                } catch (Throwable t) {
+                    bondState = BluetoothDevice.BOND_NONE;
+                }
+                boolean isPairing = (pairing && fd.address.equalsIgnoreCase(pairingAddress)) || bondState == BluetoothDevice.BOND_BONDING;
+                String sub = fd.address + (fd.rssi != Short.MIN_VALUE ? " · " + fd.rssi + " dBm" : "")
+                        + (bondState == BluetoothDevice.BOND_BONDED ? " · 已配对" : "");
+                String label = isPairing ? "配对中…" : bondState == BluetoothDevice.BOND_BONDED ? "连接" : "配对";
+                Ui.Row row = Ui.itemRow(ctx, fd.name, sub, label, true, null);
+                if (isPairing) {
+                    row.button.setEnabled(false);
+                    row.button.setAlpha(0.5f);
+                } else {
+                    Ui.clickable(row.button, () -> pairOrConnect(fd));
+                }
+                addSeparated(pc2, row.view);
+            }
+        }
+        TextView pairHint = Ui.text(ctx, "配对时系统会弹出一次确认框（Android 安全要求，无法跳过），点“配对”即可；成功后自动连接并跳到设备页。", 12, ctx.getColor(R.color.sub), false);
+        pairHint.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams phlp = Ui.matchWrap();
+        phlp.topMargin = Ui.dp(ctx, 6);
+        pc2.addView(pairHint, phlp);
+        addCard("添加新耳机（应用内配对）", pc2);
 
         LinearLayout ic = Ui.column(ctx);
         addSeparated(ic, Ui.kv(ctx, "应用版本", appVersion()));
@@ -153,9 +496,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.4.0" : v;
+            return v == null ? "0.5.0" : v;
         } catch (Throwable e) {
-            return "0.2.1";
+            return "0.5.0";
         }
     }
 
