@@ -124,7 +124,7 @@ public final class DevicePage extends Page {
             StringBuilder x = new StringBuilder("X|");
             x.append(conn.ordinal());
             x.append('|').append(xs.hasBattery() ? 'b' : '-');
-            x.append('|').append(xs.noiseMode >= 0 && conn == PodRuntime.Connection.CONNECTED ? 'n' : '-');
+            x.append('|').append(xs.noiseMode >= 0 && conn == PodRuntime.Connection.CONNECTED ? xs.noiseMode : '-');
             x.append('|').append(xs.noiseMode > 0 && xs.noiseLevel >= 0 && conn == PodRuntime.Connection.CONNECTED ? 'l' : '-');
             x.append('|').append(xs.eqPreset >= 0 && conn == PodRuntime.Connection.CONNECTED ? 'e' : '-');
             x.append('|').append(xs.inEarRaw >= 0 ? 'i' : '-');
@@ -830,13 +830,12 @@ public final class DevicePage extends Page {
                 nc.addView(Ui.divider(ctx));
                 LinearLayout.LayoutParams llp = Ui.matchWrap();
                 llp.topMargin = Ui.dp(ctx, 8);
-                String[] levelLabels = xs.noiseMode == XiaomiProtocol.NOISE_TRANSPARENCY
-                        ? new String[]{"标准", "增强人声", "增强环境音"}
-                        : new String[]{"均衡", "轻度", "深度"};
+                final int[] levelValues = XiaomiProtocol.noiseLevelValues(xs.noiseMode);
+                String[] levelLabels = XiaomiProtocol.noiseLevelNames(xs.noiseMode);
                 nc.addView(Ui.text(ctx, "降噪等级（机型相关，配置项 11，写入后读回校验）", 13, ctx.getColor(R.color.sub), false), llp);
-                int lv = xs.noiseLevel <= 2 ? xs.noiseLevel : -1;
+                int lv = XiaomiProtocol.noiseLevelIndex(xs.noiseMode, xs.noiseLevel);
                 xmNoiseLevelSeg = new SegmentedControl(ctx, levelLabels, lv,
-                        i -> rt.xiaomiSetNoiseLevel(i));
+                        i -> rt.xiaomiSetNoiseLevel(levelValues[i]));
                 LinearLayout.LayoutParams nllp = Ui.matchWrap();
                 nllp.topMargin = Ui.dp(ctx, 6);
                 nc.addView(xmNoiseLevelSeg, nllp);
@@ -1294,7 +1293,7 @@ public final class DevicePage extends Page {
             xmError.setVisibility(err.isEmpty() ? View.GONE : View.VISIBLE);
         }
         if (xmNoiseSeg != null && xs.noiseMode >= 0 && xs.noiseMode <= 2) xmNoiseSeg.select(xs.noiseMode);
-        if (xmNoiseLevelSeg != null && xs.noiseLevel >= 0 && xs.noiseLevel <= 2) xmNoiseLevelSeg.select(xs.noiseLevel);
+        if (xmNoiseLevelSeg != null && xs.noiseMode > 0 && xs.noiseLevel >= 0) xmNoiseLevelSeg.select(XiaomiProtocol.noiseLevelIndex(xs.noiseMode, xs.noiseLevel));
         for (Map.Entry<Integer, AppleSwitch> e : xmAdvSwitches.entrySet()) {
             int v = xiaomiBoolValue(xs, e.getKey());
             if (v >= 0) syncSwitch(e.getValue(), v == 1);
