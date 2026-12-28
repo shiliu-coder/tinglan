@@ -8,6 +8,38 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.6.0 AirPods Pro 3 心率监测（AACP / RTBuddy 闭环）
+
+- **协议调研结论**：AirPods Pro 3 的心率数据**不走标准 BLE GATT 心率服务（0x180D）**，而是复用
+  经典蓝牙 L2CAP PSM `0x1001` 上的 AACP 扩展通道：
+  1. 启动前若头部手势占用传感器则先停止（等待 220ms）；
+  2. 发送 AACP 1.3 服务初始化四帧：service 0 Connect (`00 00 00 00 01 00 03 00 …`)、
+     service 0 Capabilities (`04 00 00 00 01 00 00`)、service 4 Connect、service 4 Capabilities；
+  3. 等待设备上报的 `HeartRateService` 元数据解析出心率服务 id（最多 1.5s，未发现则回退旧版
+     service 19/0x13；被 `HostLibHID` 标记的服务绝不当作心率服务）；
+  4. 发送 `HRM_STATE (0x30)` 布尔开启命令，120ms 后发送 0x17 消息族 RTBuddy 流开始帧
+     （protobuf：service id + interval 1,000,000µs，序列号从 9059 递增，启动/停止帧字节已单测锁定）；
+  5. 以 1Hz 接收 18 字节 SensorDataWX 上报：校验 protobuf 封装、实时日志类型（1/3）、BPM 范围
+     （30–220）与合法状态尾字节，拒绝校准/收敛态脏数据；连续 4 个有效样本校准后开始展示实时心率；
+  6. 8 秒首样本超时、3.5 秒断流超时：先停止流并用同一 service 发送零周期停止帧，自动重试 1 次，
+     仍失败则做一次完整 AACP 重连恢复；仍失败停在可手动重试的错误态，不无限重连；
+  7. 摘下双耳自动暂停（发送停止帧），重新佩戴自动恢复；头部手势与心率共用传感器路径，开启心率时
+     来电不启动头部手势（心率优先）；退出/断线时清理定时器并停止采集。
+- **修改已存在的流式解帧器**：`Frames.StreamDecoder` 识别 RTBuddy 0x17 帧头
+  `04 00 04 00 17 00 00 00 10 00` + u16 载荷长度，按真实长度切分（支持逐字节拆分、粘包、未知消息后
+  重同步），避免把心率上报误当成 49 字节头部追踪通知而破坏后续帧；其余 AACP 帧路径保持不变。
+- **设备页「心率监测」卡片**：开关启用（持久化 `set.heartRate`，重连自动恢复）；实时大号 BPM +
+  当前心率区间百分比；校准进度（n/4）、信号/等待/重连/错误状态与「重试」按钮；最近 60 秒平滑曲线；
+  本次监测最低/平均/最高 BPM、持续时长与有效采样数；可调最大心率基准（120–240，默认 190，持久化）
+  与 6 档心率区间（低于目标 / 恢复 / 耐力 / 节奏 / 阈值 / 峰值）计数与比例条；不支持的已知机型
+  显示明确提示且不发起协议请求；数据仅在内存与本地界面展示，不上传。
+- **调试与验证**：debug 包支持 `--ez demo true --es preview hr` 一键进入模拟 AirPods Pro 3 心率演示
+  （1Hz 合成数据、校准→实时、区间统计）；模拟器已验证浅色/深色、开关起停与重新校准、曲线与统计、
+  滑条调整最大心率后区间实时重算、无崩溃。新增 Java 核心测试 6 组（共 49 项）覆盖初始化帧/启停帧
+  精确字节、实时上报解析与脏数据拒绝、元数据服务发现与 HostLibHID 排除、区间计算、RTBuddy 流式
+  拆包/粘包/重同步、畸形帧模糊输入；Rust 参考核心 86+1 项继续通过。
+- 版本 0.6.0（versionCode 11）。
+
 ## 0.5.0 应用内扫描配对（免先去系统蓝牙设置）
 
 - **连接页新增「添加新耳机（应用内配对）」**：无需先手动进系统蓝牙设置——
@@ -227,15 +259,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.5.0.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.6.0.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.5.0.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.5.0-debug.apk）
+                  # 产物：dist/PodBridge-v0.6.0.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.6.0-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -327,6 +359,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 - 未实现（需要 BLE GATT / ATT 通道）：响度保护、通透模式自定义、助听器精细调节 / 听力测试；
   未接入 CompanionDeviceManager 与 MediaSession。
 - 真机（HyperOS 4 + AirPods）尚未实测，需要真机安装验证。
+- 心率监测当前仅面向 AirPods Pro 3 的 AACP/RTBuddy 通道（其他 AirPods 无硬件传感器）；真机上实际 BPM 上报、校准时长与多固件兼容仍需真机验证；暂未实现 BLE 心率外设广播（GATT Heart Rate Service）、Health Connect 导出与运动历史持久化，数据仅供运动参考，不能用于医疗诊断。
 
 ## 实现来源与原创性（避免版权 / 开源协议风险）
 
@@ -339,6 +372,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.6.0** — AirPods Pro 3 心率监测：AACP 1.3 服务初始化 + RTBuddy 流控制/心跳上报解析与校验、自动暂停/重试/传输恢复、设备页实时 BPM 曲线/统计/心率区间/最大心率设置、完整核心测试与模拟器验证。
 - **0.5.0** — 应用内扫描/配对耳机（经典蓝牙发现 + createBond + 自动拉起音频与 AACP 连接）。
 - **0.4.0** — 一期增强：背景切换（渐变/相册图片）、主题管理（深浅+6 主题色）、灵动岛媒体控制与低电量提示、全系列高级控制兼容、修复可选控制缺失 NPE。
 - **0.3.0** — 功能扩展：外观切换、长按循环模式自定义、多设备/音频源卡片、连接页系统蓝牙状态、EQ 预设、日志复制。

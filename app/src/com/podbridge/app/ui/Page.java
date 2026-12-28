@@ -188,7 +188,7 @@ public abstract class Page {
     }
 
     protected static void syncText(TextView tv, String text) {
-        if (tv != null && !text.contentEquals(tv.getText())) tv.setText(text);
+        if (tv != null && text != null && !text.contentEquals(tv.getText())) tv.setText(text);
     }
 
     /** The AppleSwitch inside a row built by Ui.switchItem. */

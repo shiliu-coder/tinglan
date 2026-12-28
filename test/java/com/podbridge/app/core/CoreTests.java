@@ -60,6 +60,7 @@ public final class CoreTests {
         testSession();
         testGestures();
         testStreamAndFuzz();
+        testHeartRate();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -872,6 +873,213 @@ public final class CoreTests {
             Session s = new Session();
             s.ingest(longFfs);
             ok(s.packetLog(10).size() > 0, "packets logged even when undecodable");
+        });
+    }
+
+    // ---- Heart rate (AirPods Pro 3 RTBuddy) --------------------------------
+    static byte[] rtBuddyFrame(byte[] body) {
+        byte[] frame = new byte[12 + body.length];
+        byte[] prefix = hex("04 00 04 00 17 00 00 00 10 00");
+        System.arraycopy(prefix, 0, frame, 0, 10);
+        frame[10] = (byte) (body.length & 0xFF);
+        frame[11] = (byte) ((body.length >>> 8) & 0xFF);
+        System.arraycopy(body, 0, frame, 12, body.length);
+        return frame;
+    }
+
+    static byte[] heartRateBody(int seq, int logType, int service, byte[] payload) {
+        byte[] envelope = new byte[4 + payload.length];
+        envelope[0] = 0x08;
+        envelope[1] = (byte) service;
+        envelope[2] = 0x1A;
+        envelope[3] = (byte) payload.length;
+        System.arraycopy(payload, 0, envelope, 4, payload.length);
+        byte[] body = new byte[6 + envelope.length];
+        int i = 0;
+        body[i++] = 0x08;
+        body[i++] = (byte) seq;
+        body[i++] = 0x10;
+        body[i++] = (byte) logType;
+        body[i++] = 0x42;
+        body[i++] = (byte) envelope.length;
+        System.arraycopy(envelope, 0, body, i, envelope.length);
+        return body;
+    }
+
+    static byte[] hrPayload(int bpm, int tail0, int tail1, int tail2) {
+        byte[] p = new byte[18];
+        p[0] = 0x01;
+        p[1] = (byte) bpm;
+        p[5] = 0x3C;
+        p[6] = 0x2A;
+        p[15] = (byte) tail0;
+        p[16] = (byte) tail1;
+        p[17] = (byte) tail2;
+        return p;
+    }
+
+    static byte[] metadataBody(int service, String marker) {
+        byte[] text = marker.getBytes(StandardCharsets.US_ASCII);
+        byte[] meta = new byte[2 + text.length];
+        meta[0] = 0x12;
+        meta[1] = (byte) text.length;
+        System.arraycopy(text, 0, meta, 2, text.length);
+        byte[] sub = new byte[2 + meta.length];
+        sub[0] = 0x08;
+        sub[1] = (byte) service;
+        System.arraycopy(meta, 0, sub, 2, meta.length);
+        byte[] body = new byte[2 + sub.length];
+        body[0] = 0x32;
+        body[1] = (byte) sub.length;
+        System.arraycopy(sub, 0, body, 2, sub.length);
+        return body;
+    }
+
+    static void testHeartRate() {
+        check("heart-rate AACP 1.3 service frames and control frame bytes", () -> {
+            eqHex(HeartRate.connectServiceFrame(0), "00000000010003000000000000000000", "connect service 0");
+            eqHex(HeartRate.connectServiceFrame(4), "00000400010003000000000000000000", "connect service 4");
+            eqHex(HeartRate.capabilitiesServiceFrame(0), "04000000010000", "caps service 0");
+            eqHex(HeartRate.capabilitiesServiceFrame(4), "04000400010000", "caps service 4");
+            HeartRate.Connection c = new HeartRate.Connection();
+            eq(c.serviceId(), 19, "legacy HR service fallback");
+            eqHex(c.startFrame(19), "04000400170000001000100008E346420B081310021A050140420F00", "HR start frame");
+            eqHex(c.stopFrame(19), "04000400170000001000100008E446420B081310021A050100000000", "HR stop frame");
+            ok(HeartRate.isRtBuddyFrame(c.startFrame(19)), "control frame matches RTBuddy layout");
+            ok(HeartRate.isRtBuddyFrame(hex("00000400010003000000000000000000")) == false, "service connect is not RTBuddy");
+        });
+        check("heart-rate live report decode and validation", () -> {
+            HeartRate.Connection c = new HeartRate.Connection();
+            byte[] report = rtBuddyFrame(heartRateBody(7, 1, 19, hrPayload(72, 0x10, 0x00, 0x80)));
+            HeartRate.DecodeResult r = c.process(report);
+            eq(r.samples.size(), 1, "one sample");
+            eq(r.samples.get(0).bpm, 72, "bpm");
+            eq(r.samples.get(0).sequence, 7, "sequence");
+            ok(r.samples.get(0).atMillis > 0, "timestamp");
+
+            // log type 3 is also live; type 2 is not.
+            HeartRate.DecodeResult r3 = new HeartRate.Connection().process(rtBuddyFrame(heartRateBody(8, 3, 19, hrPayload(88, 0x20, 0x02, 0x80))));
+            eq(r3.samples.size(), 1, "log type 3 accepted");
+            eq(r3.samples.get(0).bpm, 88, "log type 3 bpm");
+            HeartRate.DecodeResult r2 = new HeartRate.Connection().process(rtBuddyFrame(heartRateBody(9, 2, 19, hrPayload(88, 0x10, 0x00, 0x00))));
+            eq(r2.samples.size(), 0, "non-live log type rejected");
+
+            // bpm range and status tail checks.
+            eq(new HeartRate.Connection().process(rtBuddyFrame(heartRateBody(10, 1, 19, hrPayload(29, 0x10, 0x00, 0x00)))).samples.size(), 0, "bpm too low");
+            eq(new HeartRate.Connection().process(rtBuddyFrame(heartRateBody(11, 1, 19, hrPayload(221, 0x10, 0x00, 0x00)))).samples.size(), 0, "bpm too high");
+            eq(new HeartRate.Connection().process(rtBuddyFrame(heartRateBody(12, 1, 19, hrPayload(70, 0x10, 0x02, 0x81)))).samples.size(), 0, "settling tail rejected");
+            eq(new HeartRate.Connection().process(rtBuddyFrame(heartRateBody(13, 1, 19, hrPayload(70, 0x30, 0x00, 0x00)))).samples.size(), 0, "unknown tail rejected");
+            eq(new HeartRate.Connection().process(rtBuddyFrame(heartRateBody(14, 1, 20, hrPayload(70, 0x10, 0x00, 0x00)))).samples.size(), 0, "wrong service rejected");
+            byte[] shortPayload = Arrays.copyOf(hrPayload(70, 0x10, 0x00, 0x00), 17);
+            eq(new HeartRate.Connection().process(rtBuddyFrame(heartRateBody(15, 1, 19, shortPayload))).samples.size(), 0, "short payload rejected");
+        });
+        check("heart-rate metadata service discovery and HostLibHID exclusion", () -> {
+            HeartRate.Connection c = new HeartRate.Connection();
+            HeartRate.DecodeResult meta = c.process(rtBuddyFrame(metadataBody(83, "HeartRateService")));
+            ok(meta.metadataOnly, "metadata frame recognized");
+            ok(c.discoveredFromMetadata(), "service discovered");
+            eq(c.serviceId(), 83, "discovered service id");
+            eq(c.process(rtBuddyFrame(heartRateBody(1, 1, 83, hrPayload(81, 0x10, 0x00, 0x00)))).samples.size(), 1, "discovered service data accepted");
+            eq(c.process(rtBuddyFrame(heartRateBody(2, 1, 19, hrPayload(81, 0x10, 0x00, 0x00)))).samples.size(), 0, "legacy service ignored after discovery");
+
+            c.process(rtBuddyFrame(metadataBody(83, "HostLibHID")));
+            ok(!c.discoveredFromMetadata(), "HostLibHID clears discovered HR service");
+            eq(c.process(rtBuddyFrame(heartRateBody(3, 1, 83, hrPayload(81, 0x10, 0x00, 0x00)))).samples.size(), 0, "HostLibHID service rejected");
+            eq(c.serviceId(), 19, "legacy fallback allowed after other service excluded");
+
+            c.process(rtBuddyFrame(metadataBody(19, "HostLibHID")));
+            eq(c.serviceId(), -1, "legacy blocked when proved HostLibHID");
+            eq(c.process(rtBuddyFrame(heartRateBody(4, 1, 19, hrPayload(81, 0x10, 0x00, 0x00)))).samples.size(), 0, "blocked legacy rejected");
+        });
+        check("heart-rate zones and distribution", () -> {
+            eq(HeartRate.zoneIndex(94, 190), 0, "below target");
+            eq(HeartRate.zoneIndex(100, 190), 1, "recovery");
+            eq(HeartRate.zoneIndex(120, 190), 2, "endurance");
+            eq(HeartRate.zoneIndex(140, 190), 3, "tempo");
+            eq(HeartRate.zoneIndex(160, 190), 4, "threshold");
+            eq(HeartRate.zoneIndex(180, 190), 5, "peak");
+            eq(HeartRate.zoneIndex(240, 999), 5, "max HR clamped to 240");
+            eq(HeartRate.zoneIndex(100, 50), 4, "max HR clamped to 120 (83% = threshold)");
+            List<HeartRate.Sample> list = Arrays.asList(
+                    new HeartRate.Sample(94, 1, 1), new HeartRate.Sample(100, 2, 2),
+                    new HeartRate.Sample(120, 3, 3), new HeartRate.Sample(140, 4, 4),
+                    new HeartRate.Sample(160, 5, 5), new HeartRate.Sample(180, 6, 6),
+                    new HeartRate.Sample(185, 7, 7));
+            int[] dist = HeartRate.zoneDistribution(list, 190);
+            eq(Arrays.toString(dist), "[1, 1, 1, 1, 1, 2]", "zone distribution");
+        });
+        check("StreamDecoder splits and coalesces RTBuddy heart-rate frames", () -> {
+            byte[] hr1 = rtBuddyFrame(heartRateBody(1, 1, 19, hrPayload(75, 0x10, 0x00, 0x00)));
+            byte[] hr2 = rtBuddyFrame(heartRateBody(2, 1, 19, hrPayload(78, 0x20, 0x00, 0x00)));
+            byte[] req = Frames.message(Messages.batteryRequest()).encode();
+            byte[] all = new byte[hr1.length + hr2.length + req.length];
+            System.arraycopy(hr1, 0, all, 0, hr1.length);
+            System.arraycopy(hr2, 0, all, hr1.length, hr2.length);
+            System.arraycopy(req, 0, all, hr1.length + hr2.length, req.length);
+            Frames.StreamDecoder d = new Frames.StreamDecoder();
+            List<byte[]> out = new ArrayList<>();
+            for (int i = 0; i < all.length; i++) {
+                // feed byte by byte: worst-case split including inside the RTBuddy header
+                out.addAll(d.feed(new byte[]{all[i]}));
+            }
+            eq(out.size(), 3, "three frames out");
+            eqHex(out.get(0), Bytes.hex(hr1), "first HR frame intact");
+            eqHex(out.get(1), Bytes.hex(hr2), "second HR frame intact");
+            eqHex(out.get(2), Bytes.hex(req), "standard frame intact");
+            eq(d.pending(), 0, "no leftover bytes");
+            HeartRate.Connection c = new HeartRate.Connection();
+            eq(c.process(out.get(0)).samples.get(0).bpm, 75, "decoded first");
+            eq(c.process(out.get(1)).samples.get(0).bpm, 78, "decoded second");
+            Session s = new Session();
+            List<Session.Event> ev = s.ingest(out.get(2));
+            ok(ev.size() == 1 && ev.get(0) instanceof Session.UnknownEvent, "standard request frame still decoded by Session");
+
+            // A normal 49-byte head-tracking notification (payload not starting with the RTBuddy header) still works.
+            byte[] htPayload = new byte[49];
+            htPayload[0] = 0x11;
+            byte[] ht = new byte[6 + 49];
+            ht[0] = 4; ht[2] = 4; ht[4] = 0x17;
+            System.arraycopy(htPayload, 0, ht, 6, 49);
+            Frames.StreamDecoder d2 = new Frames.StreamDecoder();
+            List<byte[]> htOut = d2.feed(ht);
+            eq(htOut.size(), 1, "standard head tracking frame emitted");
+            eqHex(htOut.get(0), Bytes.hex(ht), "standard head tracking intact");
+            List<Session.Event> htEv = new Session().ingest(htOut.get(0));
+            eq(htEv.size(), 1, "head tracking event");
+            ok(htEv.get(0) instanceof Session.HeadTrackingEvent, "head tracking typed event");
+
+            // Unknown-length frame followed by an RTBuddy frame resynchronises on the RTBuddy boundary.
+            byte[] unknown = hex("04 00 04 00 FF 00 01 02 03");
+            byte[] combo = new byte[unknown.length + hr1.length];
+            System.arraycopy(unknown, 0, combo, 0, unknown.length);
+            System.arraycopy(hr1, 0, combo, unknown.length, hr1.length);
+            Frames.StreamDecoder d3 = new Frames.StreamDecoder();
+            List<byte[]> comboOut = d3.feed(combo);
+            eq(comboOut.size(), 2, "unknown + HR frame split");
+            eqHex(comboOut.get(1), Bytes.hex(hr1), "HR frame after unknown");
+        });
+        check("malformed RTBuddy frames never throw", () -> {
+            java.util.Random rnd = new java.util.Random(99);
+            HeartRate.Connection c = new HeartRate.Connection();
+            for (int i = 0; i < 300; i++) {
+                byte[] body = new byte[rnd.nextInt(64)];
+                rnd.nextBytes(body);
+                byte[] f = rtBuddyFrame(body);
+                HeartRate.DecodeResult r = c.process(f);
+                ok(r != null, "result");
+            }
+            // truncated and oversized frames are ignored safely
+            HeartRate.DecodeResult none = c.process(hex("04000400170000001000"));
+            eq(none.samples.size(), 0, "ignored short frame");
+            ok(!HeartRate.isRtBuddyFrame(hex("04000400170000001000FFFF")), "oversized length rejected");
+            // truncated RTBuddy frame stays buffered in StreamDecoder
+            Frames.StreamDecoder d = new Frames.StreamDecoder();
+            byte[] report = rtBuddyFrame(heartRateBody(1, 1, 19, hrPayload(72, 0x10, 0x00, 0x80)));
+            List<byte[]> first = d.feed(Arrays.copyOf(report, 9));
+            eq(first.size(), 0, "partial header waits");
+            List<byte[]> rest = d.feed(Arrays.copyOfRange(report, 9, report.length));
+            eq(rest.size(), 1, "rest completes frame");
+            eqHex(rest.get(0), Bytes.hex(report), "split HR frame intact");
         });
     }
 }
