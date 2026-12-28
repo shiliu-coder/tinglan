@@ -104,7 +104,7 @@ public final class DevicePage extends Page {
     private TextView xmFitStatus, xmFitLeft, xmFitRight, xmFitBtn;
     private final TextView[][] xmCycleChips = new TextView[2][3];
     private AppleSwitch xmSpatialAudioSwitch, xmHeadTrackingSwitch, xmPersonalSpatialSwitch;
-    private Ui.Choices xmSpatialPrefChoice, xmSwimChoice;
+    private Ui.Choices xmSpatialPrefChoice, xmSwimChoice, xmDialogueChoice;
     private Ui.Slider[] xmEqBandSliders;
     private int[] xmEqDraft;
     private String xmEqStateSig = "";
@@ -136,7 +136,7 @@ public final class DevicePage extends Page {
                         XiaomiProtocol.CONFIG_AUTO_ANC, XiaomiProtocol.CONFIG_VIRTUAL_SURROUND,
                         XiaomiProtocol.CONFIG_ADAPTIVE_SOUND, XiaomiProtocol.CONFIG_PROMPT_SOUNDS,
                         XiaomiProtocol.CONFIG_PERSONALIZED_NOISE, XiaomiProtocol.CONFIG_AUDIBILITY_ADAPTATION,
-                        XiaomiProtocol.CONFIG_SMART_NOISE};
+                        XiaomiProtocol.CONFIG_SMART_NOISE, XiaomiProtocol.CONFIG_ASSISTANT_WAKE};
                 for (int i = 0; i < ids.length; i++) {
                     if (xiaomiBoolValue(xs, ids[i]) >= 0) mask |= (1 << i);
                 }
@@ -155,6 +155,7 @@ public final class DevicePage extends Page {
                 x.append('|').append(adv.spatialAudioRaw >= 0 ? adv.spatialAudioRaw : '-');
                 x.append('|').append(adv.personalSpatialReady).append(':').append(adv.personalSpatialOn);
                 x.append('|').append(adv.swimLength);
+                x.append('|').append(adv.dialogueDuration >= 0 ? adv.dialogueDuration : '-');
                 x.append('|').append(xs.customEq == null ? '-' : xs.customEq.bandCount + "x" + xs.customEq.maxDb);
             }
             return x.toString();
@@ -275,7 +276,7 @@ public final class DevicePage extends Page {
         xmFitStatus = xmFitLeft = xmFitRight = xmFitBtn = null;
         for (TextView[] row : xmCycleChips) Arrays.fill(row, null);
         xmSpatialAudioSwitch = xmHeadTrackingSwitch = xmPersonalSpatialSwitch = null;
-        xmSpatialPrefChoice = xmSwimChoice = null;
+        xmSpatialPrefChoice = xmSwimChoice = xmDialogueChoice = null;
         xmEqBandSliders = null;
         xmEqDraft = null;
         xmEqStateSig = "";
@@ -1100,6 +1101,19 @@ public final class DevicePage extends Page {
                 ca.addView(hint, hlp);
                 addCard("自动接听延时", ca);
             }
+            if (adv.dialogueDuration >= 0) {
+                LinearLayout dc = Ui.column(ctx);
+                String[] labels = {"10 秒", "20 秒", "30 秒"};
+                xmDialogueChoice = Ui.selectableChoices(ctx, "连续对话时长", labels,
+                        Math.max(0, Math.min(2, adv.dialogueDuration)),
+                        i -> rt.xiaomiSetDialogueDuration(i));
+                dc.addView(xmDialogueChoice.view);
+                TextView hint = Ui.text(ctx, "语音助手连续对话等待时长（配置项 123，写入后读回校验）。", 12, ctx.getColor(R.color.text3), false);
+                LinearLayout.LayoutParams hlp = Ui.matchWrap();
+                hlp.topMargin = Ui.dp(ctx, 6);
+                dc.addView(hint, hlp);
+                addCard("连续对话时长", dc);
+            }
             if (adv.promptVolume >= 0 && adv.promptVolumeMin >= 0 && adv.promptVolumeMax >= adv.promptVolumeMin) {
                 LinearLayout pv = Ui.column(ctx);
                 int cur = Math.max(adv.promptVolumeMin, Math.min(adv.promptVolumeMax, adv.promptVolume));
@@ -1120,14 +1134,14 @@ public final class DevicePage extends Page {
                     XiaomiProtocol.CONFIG_AUTO_ANC, XiaomiProtocol.CONFIG_VIRTUAL_SURROUND,
                     XiaomiProtocol.CONFIG_ADAPTIVE_SOUND, XiaomiProtocol.CONFIG_PROMPT_SOUNDS,
                     XiaomiProtocol.CONFIG_PERSONALIZED_NOISE, XiaomiProtocol.CONFIG_AUDIBILITY_ADAPTATION,
-                    XiaomiProtocol.CONFIG_SMART_NOISE};
+                    XiaomiProtocol.CONFIG_SMART_NOISE, XiaomiProtocol.CONFIG_ASSISTANT_WAKE};
             final String[] advLabels = {"自动接听", "双连接", "低延迟 / 游戏模式", "自适应音量", "自动降噪", "虚拟环绕",
-                    "自适应音效", "提示音", "个性化降噪", "可听度自适应", "智能降噪"};
+                    "自适应音效", "提示音", "个性化降噪", "可听度自适应", "智能降噪", "语音助手唤醒"};
             final String[] advSubs = {"来电自动接听（配置项 3）", "同时连接两台设备（配置项 4）", "降低音频延迟（配置项 47）",
                     "按环境自动调整音量（配置项 72）", "根据环境自动切换降噪（配置项 37）", "空间环绕效果（配置项 36）",
                     "按耳道与佩戴状态调整音效（配置项 41）", "操作与状态提示音（配置项 58）",
                     "针对个人耳道定制降噪（配置项 59）", "按环境自动调整可听度（配置项 89）",
-                    "智能识别环境噪声（配置项 102）"};
+                    "智能识别环境噪声（配置项 102）", "语音助手常驻唤醒（配置项 122）"};
             LinearLayout adv = Ui.column(ctx);
             for (int i = 0; i < advIds.length; i++) {
                 int val = xiaomiBoolValue(xs, advIds[i]);
@@ -1242,6 +1256,7 @@ public final class DevicePage extends Page {
             case XiaomiProtocol.CONFIG_PERSONALIZED_NOISE: return xs.adv.personalizedNoise;
             case XiaomiProtocol.CONFIG_AUDIBILITY_ADAPTATION: return xs.adv.audibilityAdapt;
             case XiaomiProtocol.CONFIG_SMART_NOISE: return xs.adv.smartNoise;
+            case XiaomiProtocol.CONFIG_ASSISTANT_WAKE: return xs.adv.assistantWake;
             default: return -1;
         }
     }
@@ -1362,6 +1377,7 @@ public final class DevicePage extends Page {
         if (xmSpatialChoice != null) xmSpatialChoice.setSelected(adv.spatialMode);
         if (xmImmersionChoice != null) xmImmersionChoice.setSelected(adv.immersion);
         if (xmCallAnswerChoice != null) xmCallAnswerChoice.setSelected(callAnswerIndex(adv.callAnswer));
+        if (xmDialogueChoice != null) xmDialogueChoice.setSelected(adv.dialogueDuration);
         if (xs.customEq != null && xmEqBandSliders != null && xmEqBandSliders.length == xs.customEq.bandCount) {
             String sig = gainsSignature(xs.customEq.gains);
             if (!sig.equals(xmEqStateSig) && !eqBandsDragging()) {

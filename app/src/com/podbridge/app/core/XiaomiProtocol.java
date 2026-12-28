@@ -71,6 +71,8 @@ public final class XiaomiProtocol {
     public static final int CONFIG_SMART_NOISE = 102;
     public static final int CONFIG_COMMUTING_IMMERSION = 103;
     public static final int CONFIG_SPATIAL_AUDIO_MODE = 104;
+    public static final int CONFIG_ASSISTANT_WAKE = 122;
+    public static final int CONFIG_ASSISTANT_DIALOGUE = 123;
     public static final int CONFIG_PROMPT_VOLUME = 161;
 
     /** Config ids fetched on connect/poll: the 0.7 baseline plus the 0.9 extension batch. */
@@ -87,7 +89,8 @@ public final class XiaomiProtocol {
             CONFIG_PERSONALIZED_NOISE, CONFIG_FIT_RESULT, CONFIG_FIT_SUPPORT, CONFIG_ADAPTIVE_VOLUME,
             CONFIG_SWIM_LENGTH, CONFIG_PERSONAL_SPATIAL_READY, CONFIG_PERSONAL_SPATIAL_ON,
             CONFIG_AUDIBILITY_ADAPTATION, CONFIG_SMART_NOISE, CONFIG_COMMUTING_IMMERSION,
-            CONFIG_SPATIAL_AUDIO_MODE, CONFIG_PROMPT_VOLUME,
+            CONFIG_SPATIAL_AUDIO_MODE, CONFIG_ASSISTANT_WAKE, CONFIG_ASSISTANT_DIALOGUE,
+            CONFIG_PROMPT_VOLUME,
     };
 
     public static final int TOUCH_SLOT_DOUBLE = 1;
@@ -935,6 +938,21 @@ public final class XiaomiProtocol {
     public static String customEqFreqLabel(int hz) {
         if (hz >= 1000 && hz % 1000 == 0) return (hz / 1000) + " kHz";
         return hz + " Hz";
+    }
+
+    /** Config 123: index into the assistant's continuous-dialogue durations 10/20/30 seconds. */
+    public static byte[] dialogueDurationValue(int index) {
+        if (index < 0 || index > 2) return null;
+        return new byte[]{(byte) index};
+    }
+
+    public static String dialogueDurationName(int index) {
+        switch (index) {
+            case 0: return "10 秒";
+            case 1: return "20 秒";
+            case 2: return "30 秒";
+            default: return "未知";
+        }
     }
 
     public static boolean isXiaomiName(String name) {
