@@ -11,9 +11,10 @@ import android.os.Build;
 
 /**
  * Ongoing status notification (battery + mode, with quick actions) and one-shot
- * alerts. On Android 16+ it requests a promoted ongoing Live Update
- * (Notification.ProgressStyle via reflection, since we compile against API 35);
- * HyperOS 4 renders these as its status-bar capsule without any Xiaomi review.
+ * alerts. On Android 16+ it makes a best-effort request for a promoted ongoing
+ * Live Update (Notification.ProgressStyle via reflection, since we compile
+ * against API 35). Promotion depends on the ROM/oem policy and is not verified
+ * on HyperOS 4; any failure falls back to a normal ongoing notification.
  */
 final class PodNotify {
     static final int ID = 0x0B01;
@@ -64,9 +65,13 @@ final class PodNotify {
         Notification n = null;
         if (Build.VERSION.SDK_INT >= 36) {
             try {
-                applyLiveUpdate(ctx, b);
-                n = b.build();
-                n.extras.putBoolean("android.requestPromotedOngoing", true);
+                if (applyLiveUpdate(ctx, b)) {
+                    Notification candidate = b.build();
+                    if (candidate.extras != null) {
+                        candidate.extras.putBoolean("android.requestPromotedOngoing", true);
+                    }
+                    n = candidate;
+                }
             } catch (Throwable t) {
                 n = null;
             }
@@ -98,8 +103,13 @@ final class PodNotify {
         return n;
     }
 
-    /** Best-effort Android 16+ promoted ongoing (Live Updates) styling via reflection. */
-    private static void applyLiveUpdate(Context ctx, Notification.Builder b) {
+    /**
+     * Attempts Android 16+ promoted ongoing (Live Updates) styling via reflection.
+     * Returns true only when the ProgressStyle was actually installed; the caller
+     * then builds from this builder and requests promotion. On any reflective or
+     * OEM mismatch returns false so the caller uses the plain notification path.
+     */
+    private static boolean applyLiveUpdate(Context ctx, Notification.Builder b) {
         try {
             Class<?> psClass = Class.forName("android.app.Notification$ProgressStyle");
             Object ps = psClass.getConstructor().newInstance();
@@ -112,11 +122,20 @@ final class PodNotify {
             }
             Class<?> styleClass = Class.forName("android.app.Notification$Style");
             b.getClass().getMethod("setStyle", styleClass).invoke(b, ps);
-            b.getClass().getMethod("setRequestPromotedOngoing", boolean.class).invoke(b, true);
-            // HyperOS 4 expects non-colorized promoted notifications.
-            b.getClass().getMethod("setColorized", boolean.class).invoke(b, false);
-        } catch (Throwable ignored) {
-            // keep the plain ongoing notification
+            // Requesting promotion is optional; some ROMs expose the style without
+            // the hidden builder method, in which case the promoted-ongoing extra is
+            // still attached by build() only when styling succeeded above.
+            try {
+                b.getClass().getMethod("setRequestPromotedOngoing", boolean.class).invoke(b, true);
+            } catch (Throwable ignored) {
+            }
+            try {
+                b.getClass().getMethod("setColorized", boolean.class).invoke(b, false);
+            } catch (Throwable ignored) {
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
     }
 

@@ -439,7 +439,7 @@ final class L2capClient {
 
     private static String describe(Throwable e) {
         if (e instanceof SecurityException) {
-            return "系统拒绝了 L2CAP 连接：请确认已授予“附近的设备”权限，且系统版本为 Android 16 QPR3 / Android 17（HyperOS 4）";
+            return "系统拒绝了 L2CAP 连接：请确认已授予“附近的设备”权限，并先在系统蓝牙中连接耳机；部分 ROM 仅在 Android 16 QPR3 / Android 17（HyperOS 4）放宽经典 L2CAP";
         }
         if (e instanceof NoSuchMethodException || e instanceof NoClassDefFoundError || e instanceof IllegalAccessException) {
             return "系统隐藏了经典蓝牙 L2CAP 接口（Android " + android.os.Build.VERSION.RELEASE + "）：" + e.getMessage();

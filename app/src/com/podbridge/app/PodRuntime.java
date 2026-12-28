@@ -230,6 +230,11 @@ public final class PodRuntime {
     private volatile boolean finding;
     private volatile int scanRssi;
     private volatile long scanRssiAt;
+    private volatile String scanError;
+    private String bondRetryAddr;
+    private android.bluetooth.BluetoothDevice bondRetryDevice;
+    private int bondRetryAttempt;
+    private int bondRetrySeq;
     private boolean lidOpen;
     private long lastPopupAt;
     private boolean batteryAlerted;
@@ -241,7 +246,7 @@ public final class PodRuntime {
     private TelephonyCallback telephonyCallback;
 
     // ---- heart-rate monitoring ---------------------------------------------
-    private static final int HR_SESSION_MAX_SAMPLES = 1800;
+    private static final int HR_SESSION_MAX_SAMPLES = 6 * 60 * 60; // 6 h at 1 Hz, session is in memory only
     private static final int HR_WARMUP_SAMPLES = 4;
     private static final int HR_FIRST_SAMPLE_TIMEOUT_MS = 8000;
     private static final int HR_STALL_TIMEOUT_MS = 3500;
@@ -411,6 +416,11 @@ public final class PodRuntime {
 
     public long scanRssiAt() {
         return scanRssiAt;
+    }
+
+    /** Last BLE scan failure to show in the find-earbuds card, or null. */
+    public String scanError() {
+        return scanError;
     }
 
     public boolean gestureActive() {
@@ -1111,19 +1121,85 @@ public final class PodRuntime {
         return saved != null && !saved.isEmpty();
     }
 
-    /** After in-app bonding: bring up audio profiles (best effort) then connect AACP. */
+    /**
+     * After in-app bonding: bring up audio profiles (best effort) then connect AACP.
+     * Retail ROMs often reject the hidden profile connect calls, and the accessory may
+     * need a few seconds to become connectable after bonding, so try up to three times.
+     */
     public void connectAfterBond(String addr, android.bluetooth.BluetoothDevice device) {
+        if (addr == null || addr.isEmpty()) return;
         try {
             HiddenApi.connectProfiles(app, device);
         } catch (Throwable ignored) {
         }
+        final int seq = ++bondRetrySeq;
+        bondRetryAddr = addr;
+        bondRetryDevice = device;
+        bondRetryAttempt = 0;
         main.postDelayed(() -> {
             try {
-                if (connection == Connection.DISCONNECTED) connect(addr);
+                tryBondConnect(seq);
             } catch (Throwable t) {
                 Log.w(TAG, "connectAfterBond: " + t);
             }
-        }, 700);
+        }, 800);
+    }
+
+    private void tryBondConnect(final int seq) {
+        if (seq != bondRetrySeq) return;
+        String addr = bondRetryAddr;
+        if (addr == null) return;
+        if (demoMode || userDisconnected) {
+            clearBondRetry();
+            return;
+        }
+        if (connection == Connection.CONNECTED || connection == Connection.CONNECTING) return;
+        String saved = prefStr(KEY_ADDRESS, null);
+        if (saved != null && !saved.isEmpty() && !saved.equalsIgnoreCase(addr)) {
+            clearBondRetry();
+            return;
+        }
+        bondRetryAttempt++;
+        if (bondRetryAttempt > 1 && bondRetryDevice != null) {
+            try {
+                HiddenApi.connectProfiles(app, bondRetryDevice);
+            } catch (Throwable ignored) {
+            }
+        }
+        connect(addr);
+        if (bondRetryAttempt < 3) {
+            // L2CAP connect has an 8s watchdog; poll until that attempt resolves,
+            // then retry immediately (or stop if the user disconnected/cancelled).
+            scheduleBondRetryCheck(seq, SystemClock.uptimeMillis() + 10000);
+        }
+    }
+
+    private void scheduleBondRetryCheck(final int seq, final long deadline) {
+        main.postDelayed(() -> {
+            try {
+                if (seq != bondRetrySeq) return;
+                if (connection == Connection.DISCONNECTED) {
+                    if (userDisconnected) clearBondRetry();
+                    else tryBondConnect(seq);
+                } else if (connection == Connection.CONNECTED) {
+                    clearBondRetry();
+                } else if (SystemClock.uptimeMillis() < deadline) {
+                    scheduleBondRetryCheck(seq, deadline);
+                } else {
+                    // Did not settle within connect timeout + margin; stop auto retries.
+                    clearBondRetry();
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "bond connect retry check: " + t);
+            }
+        }, 450);
+    }
+
+    private void clearBondRetry() {
+        bondRetrySeq++;
+        bondRetryAddr = null;
+        bondRetryDevice = null;
+        bondRetryAttempt = 0;
     }
 
     /** Persists the state widgets render from (so they work without the process alive). */
@@ -1258,6 +1334,7 @@ public final class PodRuntime {
         userDisconnected = true;
         reconnectAttempt = 0;
         clearReconnect();
+        clearBondRetry();
         gestureActive = false;
         gestureStatus = "";
         removeGestureTimeout();
@@ -1461,6 +1538,8 @@ public final class PodRuntime {
         else ed.remove(KEY_NAME);
         ed.apply();
         if (address != null) rememberProfile(address, name, irk == null ? null : Bytes.hex(irk), enc == null ? null : Bytes.hex(enc));
+        // Newly learned keys make proximity verification (case popup) possible even when disconnected.
+        if (irk != null) updateScan();
     }
 
     private void publishState() {
@@ -1781,16 +1860,28 @@ public final class PodRuntime {
         }
         boolean leftLow = st.batteryLeft != null && st.batteryLeft.status != 1 && st.batteryLeft.level <= threshold;
         boolean rightLow = st.batteryRight != null && st.batteryRight.status != 1 && st.batteryRight.level <= threshold;
-        if ((leftLow || rightLow) && !batteryAlerted) {
+        boolean singleLow = st.batterySingle != null && st.batterySingle.status != 1 && st.batterySingle.level <= threshold;
+        if ((leftLow || rightLow || singleLow) && !batteryAlerted) {
             batteryAlerted = true;
-            String which = leftLow ? "左耳" : "右耳";
-            int level = leftLow ? st.batteryLeft.level : st.batteryRight.level;
+            String which;
+            int level;
+            if (leftLow) {
+                which = "左耳";
+                level = st.batteryLeft.level;
+            } else if (rightLow) {
+                which = "右耳";
+                level = st.batteryRight.level;
+            } else {
+                which = "耳机";
+                level = st.batterySingle.level;
+            }
             String text = which + "电量 " + level + "%，请注意充电";
             PodNotify.alert(app, st.name(), text);
-        } else if (!leftLow && !rightLow && batteryAlerted) {
+        } else if (!leftLow && !rightLow && !singleLow && batteryAlerted) {
             boolean recovered = true;
             if (st.batteryLeft != null && st.batteryLeft.status != 1 && st.batteryLeft.level <= threshold + 5) recovered = false;
             if (st.batteryRight != null && st.batteryRight.status != 1 && st.batteryRight.level <= threshold + 5) recovered = false;
+            if (st.batterySingle != null && st.batterySingle.status != 1 && st.batterySingle.level <= threshold + 5) recovered = false;
             if (recovered) batteryAlerted = false;
         }
     }
@@ -1907,32 +1998,74 @@ public final class PodRuntime {
             scanner.stop();
             return;
         }
-        boolean want = (connection == Connection.CONNECTED && popup()) || finding;
+        boolean want = (popup() && hasPopupIdentity()) || finding;
         if (!want) {
             scanner.stop();
             lidOpen = false;
+            scanError = null;
             return;
         }
         BluetoothAdapter a = adapter();
-        boolean can = a != null && a.isEnabled()
-                && app.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
+        if (a == null || !a.isEnabled()) {
+            scanner.stop();
+            lidOpen = false;
+            if (finding) scanError = "蓝牙未开启，请先打开系统蓝牙";
+            return;
+        }
+        boolean can = app.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
         if (!can) {
             scanner.stop();
             lidOpen = false;
+            if (finding) scanError = "缺少蓝牙扫描权限，请先在连接页授权";
             return;
         }
-        scanner.start(a, finding, (data, addr, rssi) -> main.post(() -> {
-            try {
-                onAdvert(data, addr, rssi);
-            } catch (Throwable t) {
-                Log.e(TAG, "onAdvert failed", t);
+        scanError = null;
+        scanner.start(a, finding, new BleScanner.Listener() {
+            @Override
+            public void onAdvert(byte[] data, String addr, int rssi) {
+                main.post(() -> {
+                    try {
+                        onAdvert(data, addr, rssi);
+                    } catch (Throwable t) {
+                        Log.e(TAG, "onAdvert failed", t);
+                    }
+                });
             }
-        }));
+
+            @Override
+            public void onScanFailed(int errorCode) {
+                main.post(() -> {
+                    try {
+                        if (finding) {
+                            scanError = "扫描启动失败（错误 " + errorCode + "），请关闭再打开蓝牙后重试";
+                            notifyChanged();
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "scan failure handling: " + t);
+                    }
+                });
+            }
+        });
+    }
+
+    /** True when at least one saved device has a 16-byte IRK usable for proximity verification. */
+    private boolean hasPopupIdentity() {
+        try {
+            byte[] primary = Bytes.parseHex(prefStr(KEY_IRK, null));
+            if (primary != null && primary.length == 16) return true;
+            for (Profile p : profiles()) {
+                byte[] irk = Bytes.parseHex(p.irkHex);
+                if (irk != null && irk.length == 16) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     public void setFinding(boolean on) {
         finding = on;
         main.removeCallbacks(demoScanTick);
+        scanError = null;
         if (on) {
             if (demoMode) {
                 scanRssi = -62;
@@ -2155,11 +2288,9 @@ public final class PodRuntime {
         st.hasPme = true;
         st.pmePhone = false;
         st.pmeMedia = true;
-        st.hasEq = true;
-        st.eqState = 2;
-        st.eqLow = 45;
-        st.eqMid = 55;
-        st.eqHigh = 60;
+        // Demo mirrors AirPods Pro 3, which does not report 0x63 custom-EQ state,
+        // so the Settings EQ card stays hidden unless a device actually advertises it.
+        st.hasEq = false;
         st.infoFields = new ArrayList<>(Arrays.asList(
                 "AirPods Pro", "A3063", "Apple Inc.", "DEMO-A1B2C3D4", "1.2.3", "", "1.0", "",
                 "DEMO-L-0001", "DEMO-R-0001", "1"));

@@ -19,6 +19,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 Source: https://github.com/LSPosed/AndroidHiddenApiBypass
-Used only to exempt `android.bluetooth.BluetoothSocket` and
-`android.bluetooth.BluetoothDevice` from non-SDK interface restrictions so a
-secure classic (BR/EDR) L2CAP channel can be opened to AirPods.
+Used only to exempt the Bluetooth classes (`BluetoothSocket`,
+`BluetoothDevice`, `BluetoothAdapter`, `BluetoothA2dp`, `BluetoothHeadset`)
+from non-SDK interface restrictions so a secure classic (BR/EDR) L2CAP channel
+can be opened to AirPods and audio profiles can be requested after in-app pairing.
