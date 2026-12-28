@@ -87,7 +87,7 @@ public final class SettingsPage extends Page {
         addPermissionRow(pc, "后台弹出界面", "开盖弹窗需要（HyperOS 默认拒绝）", "hyperos", 1625);
         addPermissionRow(pc, "蓝牙自主重新配对", "Android 17 / HyperOS 4 新增", "hyperos", 2297);
         permOverlay = addPermissionRow(pc, "显示在其他应用上层", "灵动岛悬浮胶囊与开盖弹窗", "overlay", 0);
-        permNotification = addPermissionRow(pc, "通知使用权", "读取耳机通知（可选）", "notification", 0);
+        permNotification = addPermissionRow(pc, "通知使用权", "耳机柄媒体控制 / 自动调音量（推荐开启）", "notification", 0);
         permNotify = addPermissionRow(pc, "通知权限", "常驻状态通知与低电量提醒", "appnotify", 0);
         permBattery = addPermissionRow(pc, "电池优化白名单", "避免后台被清理", "battery", 0);
         TextView hint = Ui.text(ctx, PodRuntime.isHyperOs()
@@ -346,9 +346,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.2.0" : v;
+            return v == null ? "0.2.1" : v;
         } catch (Exception e) {
-            return "0.2.0";
+            return "0.2.1";
         }
     }
 

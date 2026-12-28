@@ -8,6 +8,28 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.2.1 代码审查与业务闭环修复
+
+- **通知使用权真正可用**：新增 `PodNotificationListener`（NotificationListenerService），
+  媒体控制改走 `MediaSessionManager.getActiveSessions(listener)` → 活跃 `MediaController`
+  的 `TransportControls`（现代 Android 第三方应用无法再用 `AudioManager.dispatchMediaKeyEvent`
+  注入全局媒体键）；未授权时保留旧回退。设置页“通知使用权”状态改用
+  `NotificationManager.isNotificationListenerAccessGranted`，授权后实时变绿。
+- **音量闭环**：断开 / 重连 / 关闭会话时自动恢复被对话感知压低的媒体音量，不再卡在 40%。
+- **传输与重连闭环**：取消连接时关闭 in-flight L2CAP socket（修复连接线程挂起）；连接前置失败
+  （无蓝牙 / 蓝牙关闭 / 无权限）时停止前台服务并清理通知；设备断开后的重连提示会刷新到通知；
+  `PodService` 被系统粘性重启时若有已保存设备且开启自动重连则自动重连、否则自停；
+  应用被系统回收后重建也执行自动重连；开启“连接时接管音频”立即下发 OwnsConnection；
+  来电中开启头部手势立即开始检测。
+- **查找耳机修复**：断线状态点“开始”后界面切换为信号卡片（结构 key 补 isFinding）；
+  无扫描权限时先走权限申请；RSSI 仅采信通过 IRK 校验的广播（有 IRK 时）；查找模式用
+  `SCAN_MODE_LOW_LATENCY`，开盖检测用 `SCAN_MODE_BALANCED`；停止扫描重置开盖边沿状态。
+- **其他修复**：切 Tab 保留各自滚动位置（仅重点当前 Tab 回顶部）；Android 12/12L 不再请求
+  不存在的 POST_NOTIFICATIONS（避免反复弹授权）；重命名回 AirPods 清理旧名字缓存；连接页优先
+  显示应用内保存的设备名；控制中心磁贴副标题显示当前降噪模式；通知点击回到设备页；
+  开盖弹窗后台启动失败时改发高优先级提醒通知；状态条小组件不再操作不存在的 RemoteViews id；
+  4×2 设备组件在高格子内垂直居中；灵动岛默认关闭（在设置里显式开启并授权悬浮窗后出现）。
+
 ## 0.2.0 产品级重构（Apple 风格 + 生态组件）
 
 - **设计系统**：Apple 语义色板（浅/深色，iOS systemBlue / systemGreen / groupedBackground）、
@@ -56,6 +78,7 @@ podbridge/
 │       ├── L2capClient.java      L2CAP 0x1001 收发线程 + 8 秒连接超时
 │       ├── BleScanner.java       BLE 扫描（苹果 0x004C 广播，含 RSSI）
 │       ├── IslandOverlay.java    自研灵动岛悬浮胶囊（紧凑/展开/动画）
+│       ├── PodNotificationListener.java 通知监听（授予 MediaController 控制权）
 │       ├── PodNotify.java        常驻通知 + Live Updates 反射 + 低电量提醒
 │       ├── PodWidgets.java       桌面组件渲染/刷新/快照/Pin
 │       ├── BaseWidgetProvider.java + Widget{Battery,Device,Status}Provider.java
@@ -81,15 +104,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.2.0.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.2.1.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.2.0.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.2.0-debug.apk）
+                  # 产物：dist/PodBridge-v0.2.1.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.2.1-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -121,14 +144,14 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 | 自适应强度 / 提示音音量 / 入盒提示音音量滑条 | 设备页 / 设置页（自绘滑条） |
 | 入耳检测：双耳入耳播放、全取出暂停（可关） | 事件 → `MediaKeys` |
 | 对话感知：说话压低媒体音量，结束恢复 | 同上 |
-| 耳机柄按键：单击播放/暂停、双击下一首、三击上一首、长按切模式 | 同上 |
+| 耳机柄按键：单击播放/暂停、双击下一首、三击上一首、长按切模式（经通知使用权 + MediaController） | 同上 |
 | 重命名（UTF-8，128 字节截断） | 设备页圆角对话框 |
 | 机型/固件/序列号 + 完整 Information 字段 | 设备页“设备信息” |
-| 开盖弹窗 + 精确电量（AES 解密 + IRK 校验地址后才显示） | `Proximity` + BLE 扫描 + `PopupActivity` |
+| 开盖弹窗 + 精确电量（AES 解密 + IRK 校验地址后才显示；后台启动被拒时提醒通知兜底） | `Proximity` + BLE 扫描 + `PopupActivity` |
 | 控制项：单击/双击/长按功能、麦克风、入耳检测、对话感知、个性化音量、单耳降噪、睡眠检测、入盒提示音、助听增强、动态结束充电、语音唤醒、助听器录入/开启、心率、听力保护+等级、自动接听、软件静音、自动连接、允许自动回连、Siri 多音调、高增益滑动、数码旋钮方向 | 设备页“功能开关”、设置页 |
 | 三频 EQ（低/中/高 0–100）、音调增强（通话/媒体） | 设置页（草稿 + 应用） |
 | 数据包日志 | 设置页圆角对话框 |
-| HyperOS 4 权限引导（自启动 1624 / 后台弹出界面 1625 / 蓝牙自主重新配对 2297）+ 悬浮窗/通知使用权/通知权限/电池白名单实时状态 | 设置页 |
+| HyperOS 4 权限引导（自启动 1624 / 后台弹出界面 1625 / 蓝牙自主重新配对 2297）+ 悬浮窗/通知使用权（媒体控制）/通知权限/电池白名单实时状态 | 设置页 |
 | 头部手势：来电时点头两下接听 / 摇头两下挂断 | `GestureDetector` + 通话状态监听 |
 | 多副耳机档案：按蓝牙地址记住名称与 IRK/ENC_KEY | prefs `devices` |
 | 电量历史（7 天，设备页近 6 小时平滑曲线） | prefs + `SparkView` |
@@ -167,14 +190,16 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 - 开盖弹窗：顶部深色玻璃卡、三电量 + 充电图标（debug 预览）
 - 切换深色模式时保留滚动位置、Tab 背景即时换色；release 构建忽略 `--ez demo true`（待复验）
 - 核心测试：Java 38 项 + Rust 86+1 项全部通过
-- 尚未在真机（HyperOS 4 + AirPods）上验证真实蓝牙连接、HyperOS 桌面组件与超级岛/Live Updates
+- 0.2.1 修复轮回归：Tab 滚动保留、断线状态查找耳机卡片、通知使用权实时状态、无崩溃
+- 尚未在真机（HyperOS 4 + AirPods）上验证真实蓝牙连接、MediaController 媒体控制、HyperOS 桌面组件与超级岛/Live Updates
 
 ## 已知限制（0.2.0）
 
 - 官方小米超级岛需要企业主体 + 上架小米商店 + 审核，个人项目不可用；已用自研悬浮岛 + Live Updates 替代。
 - Android 16+ Live Updates 反射路径在 API 35 模拟器上无法显示系统胶囊（低版本自动退回普通通知），需 HyperOS 4 真机验证。
 - 连接与 BLE 扫描由前台服务保活；从“最近任务”里划掉应用后进程结束，连接断开（重开自动重连 / 开机自启）。
-- 开盖弹窗依赖先连接过一次以取得 IRK / ENC_KEY；未验证地址的广播不弹窗。
+- 开盖弹窗依赖先连接过一次以取得 IRK / ENC_KEY；未验证地址的广播不弹窗；后台 Activity 启动被系统拦截时降级为高优先级通知。
+- 媒体控制需要“通知使用权”；未授权时仍会尝试旧的媒体键注入（在较新 Android 上通常被系统忽略）。
 - 自启动 / 后台弹出界面权限无法程序检测，只能引导用户去设置。
 - 未实现（需要 BLE GATT / ATT 通道）：响度保护、通透模式自定义、助听器精细调节 / 听力测试；
   未接入 CompanionDeviceManager 与 MediaSession。
@@ -190,5 +215,6 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.2.1** — 代码审查修复轮：通知监听媒体控制、音量/重连/传输/查找耳机/组件/权限闭环修复。
 - **0.2.0** — Apple 风格产品级重构：设计系统/自绘控件、三页重排、自研灵动岛、Live Updates 通知、三个桌面组件、HyperOS 权限中心与开机自连；APK 见 GitHub Releases `v0.2.0`。
 - **0.1.0** — 首个可用版本（原生实现）。

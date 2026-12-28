@@ -6,6 +6,8 @@ import android.os.Build;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
+import com.podbridge.app.core.Controls;
+
 /** Quick Settings tile: cycles the listening mode while connected. */
 public final class PodTileService extends TileService {
     @Override
@@ -39,7 +41,12 @@ public final class PodTileService extends TileService {
         PodRuntime rt = PodRuntime.peek();
         boolean connected = rt != null && rt.connection() == PodRuntime.Connection.CONNECTED;
         tile.setLabel("耳机降噪");
-        tile.setSubtitle(connected ? "点击切换模式" : "打开 PodBridge");
+        String subtitle = "打开 PodBridge";
+        if (connected) {
+            Controls.ListeningMode lm = Controls.ListeningMode.fromByte(rt.state().listeningMode());
+            subtitle = (lm != null ? lm.label + " · " : "") + "点击切换";
+        }
+        tile.setSubtitle(subtitle);
         tile.setState(connected ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
         tile.updateTile();
     }

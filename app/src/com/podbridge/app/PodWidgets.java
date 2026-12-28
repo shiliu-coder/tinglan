@@ -134,26 +134,30 @@ public final class PodWidgets {
     private static RemoteViews build(Context ctx, Snap snap, int kind, int layout, Class<?> provider) {
         RemoteViews rv = new RemoteViews(ctx.getPackageName(), layout);
         rv.setTextViewText(R.id.w_name, snap.name);
-        String status = snap.connected ? "已连接" : snap.connecting ? "连接中…" : "未连接";
-        rv.setTextViewText(R.id.w_status, status);
-        rv.setTextColor(R.id.w_status, ctx.getColor(snap.connected ? R.color.green : snap.connecting ? R.color.warn : R.color.sub));
-
+        boolean hasBatteries = layout != R.layout.widget_status;
         int left = snap.left, right = snap.right, caseLevel = snap.caseLevel;
-        if (snap.single >= 0) {
-            left = snap.single;
-            right = -1;
-            caseLevel = -1;
-            rv.setTextViewText(R.id.w_label_left, "电量");
-            rv.setViewVisibility(R.id.w_col_right, View.GONE);
-            rv.setViewVisibility(R.id.w_col_case, View.GONE);
-        } else if (right < 0 && caseLevel < 0) {
-            rv.setViewVisibility(R.id.w_col_right, View.GONE);
-            rv.setViewVisibility(R.id.w_col_case, View.GONE);
+        if (layout != R.layout.widget_status) {
+            String status = snap.connected ? "已连接" : snap.connecting ? "连接中…" : "未连接";
+            rv.setTextViewText(R.id.w_status, status);
+            rv.setTextColor(R.id.w_status, ctx.getColor(snap.connected ? R.color.green : snap.connecting ? R.color.warn : R.color.sub));
         }
-        setBattery(rv, R.id.w_left, R.id.w_left_bar, left);
-        if (!(snap.single >= 0) && !(right < 0 && caseLevel < 0)) {
-            setBattery(rv, R.id.w_right, R.id.w_right_bar, right);
-            setBattery(rv, R.id.w_case, R.id.w_case_bar, caseLevel);
+        if (hasBatteries) {
+            if (snap.single >= 0) {
+                left = snap.single;
+                right = -1;
+                caseLevel = -1;
+                rv.setTextViewText(R.id.w_label_left, "电量");
+                rv.setViewVisibility(R.id.w_col_right, View.GONE);
+                rv.setViewVisibility(R.id.w_col_case, View.GONE);
+            } else if (right < 0 && caseLevel < 0) {
+                rv.setViewVisibility(R.id.w_col_right, View.GONE);
+                rv.setViewVisibility(R.id.w_col_case, View.GONE);
+            }
+            setBattery(rv, R.id.w_left, R.id.w_left_bar, left);
+            if (!(snap.single >= 0) && !(right < 0 && caseLevel < 0)) {
+                setBattery(rv, R.id.w_right, R.id.w_right_bar, right);
+                setBattery(rv, R.id.w_case, R.id.w_case_bar, caseLevel);
+            }
         }
 
         Controls.ListeningMode lm = Controls.ListeningMode.fromByte(snap.mode);

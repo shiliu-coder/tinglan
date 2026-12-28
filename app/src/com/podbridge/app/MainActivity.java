@@ -11,6 +11,7 @@ import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputType;
@@ -81,6 +82,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         if (demoRequested && debuggable) rt.enableDemoState();
         if (debuggable && intent != null && "widgets".equals(intent.getStringExtra("preview"))) {
             setContentView(buildWidgetPreview());
+            applySystemBars();
             return;
         }
         if (debuggable && intent != null && "popup".equals(intent.getStringExtra("preview"))) {
@@ -96,7 +98,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         setContentView(buildRoot());
         applySystemBars();
         rt.addListener(this);
-        if (savedInstanceState == null) rt.autoConnectIfEnabled();
+        rt.autoConnectIfEnabled();
         rt.onPermissionsChanged();
         refreshChrome();
         for (int i = 0; i < pages.length; i++) pages[i].view().setVisibility(i == tab ? View.VISIBLE : View.GONE);
@@ -299,7 +301,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             TextView label = Ui.text(this, TAB_LABELS[i], 10.5f, color, selected);
             label.setPadding(0, Ui.dp(this, 2), 0, 0);
             item.addView(label);
-            Ui.clickable(item, () -> showTab(index, true));
+            Ui.clickable(item, () -> showTab(index, index == tab));
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             ilp.setMarginStart(i == 0 ? 0 : Ui.dp(this, 2));
             ilp.setMarginEnd(i == 2 ? 0 : Ui.dp(this, 2));
@@ -399,7 +401,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
 
     @Override
     public void switchTab(int index) {
-        showTab(index, true);
+        showTab(index, false);
     }
 
     // ---- permissions & system pages ---------------------------------------
@@ -411,6 +413,8 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     public void requestCorePermissions() {
         List<String> missing = new ArrayList<>();
         for (String p : REQUEST_PERMISSIONS) {
+            // POST_NOTIFICATIONS only exists on Android 13+; requesting it on 12/12L loops a denial.
+            if (Manifest.permission.POST_NOTIFICATIONS.equals(p) && Build.VERSION.SDK_INT < 33) continue;
             if (!granted(p)) missing.add(p);
         }
         if (missing.isEmpty()) {

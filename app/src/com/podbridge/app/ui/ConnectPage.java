@@ -77,13 +77,16 @@ public final class ConnectPage extends Page {
                 boolean connectingThis = conn == PodRuntime.Connection.CONNECTING && d.address.equals(rt.address());
                 boolean connectedThis = conn == PodRuntime.Connection.CONNECTED && d.address.equals(rt.address());
                 String sub = d.address + (d.airpods ? "" : " · 非 AirPods，可能连不上");
+                String title = d.name;
+                String savedName = rt.profileName(d.address);
+                if (savedName != null && !savedName.isEmpty()) title = savedName;
                 View item;
                 if (connectingThis) {
-                    item = Ui.item(ctx, d.name, sub, "取消", false, true, () -> rt.disconnect());
+                    item = Ui.item(ctx, title, sub, "取消", false, true, () -> rt.disconnect());
                 } else if (connectedThis) {
-                    item = Ui.item(ctx, d.name, sub, "断开", false, true, () -> rt.disconnect());
+                    item = Ui.item(ctx, title, sub, "断开", false, true, () -> rt.disconnect());
                 } else {
-                    item = Ui.item(ctx, d.name, sub, "连接", true, conn != PodRuntime.Connection.CONNECTING && bt,
+                    item = Ui.item(ctx, title, sub, "连接", true, conn != PodRuntime.Connection.CONNECTING && bt,
                             () -> rt.connect(d.address));
                 }
                 addSeparated(pc, item);
@@ -102,7 +105,7 @@ public final class ConnectPage extends Page {
         addCard("耳机与连接", pc);
 
         LinearLayout ic = Ui.column(ctx);
-        addSeparated(ic, Ui.kv(ctx, "协议核心版本", appVersion()));
+        addSeparated(ic, Ui.kv(ctx, "应用版本", appVersion()));
         addSeparated(ic, Ui.kv(ctx, "控制通道", "L2CAP PSM 0x1001"));
         addSeparated(ic, Ui.kv(ctx, "系统", "Android " + Build.VERSION.RELEASE + "（API " + Build.VERSION.SDK_INT + "）"));
         String note = Build.VERSION.SDK_INT >= 37
@@ -124,9 +127,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "0.2.0" : v;
+            return v == null ? "0.2.1" : v;
         } catch (Exception e) {
-            return "0.2.0";
+            return "0.2.1";
         }
     }
 

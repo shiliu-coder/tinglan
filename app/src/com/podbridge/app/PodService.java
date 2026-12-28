@@ -60,7 +60,15 @@ public final class PodService extends Service {
             return START_NOT_STICKY;
         }
         if (intent == null) {
+            // System restarted the sticky service after the process died:
+            // reconnect when a saved device + auto-connect are configured.
+            PodRuntime rt = PodRuntime.get(this);
+            if (rt.hasSavedDevice() && rt.autoConnect()) {
+                rt.autoConnectIfEnabled();
+                return START_STICKY;
+            }
             running = false;
+            stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         }

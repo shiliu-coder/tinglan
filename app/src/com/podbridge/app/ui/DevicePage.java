@@ -1,5 +1,7 @@
 package com.podbridge.app.ui;
 
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -69,7 +71,11 @@ public final class DevicePage extends Page {
     protected String key(Session.State st, PodRuntime.Connection conn) {
         StringBuilder k = new StringBuilder();
         k.append(conn.ordinal());
-        if (conn != PodRuntime.Connection.CONNECTED) return k.toString();
+        if (conn != PodRuntime.Connection.CONNECTED) {
+            k.append('|').append(rt.isFinding() ? 'f' : '-');
+            k.append('|').append(recentHistoryValues().size() >= 2 ? 'h' : '-');
+            return k.toString();
+        }
         k.append('|').append(st.batterySingle != null ? "S" : st.hasBattery() ? "B" : "-");
         k.append('|').append(st.hasEar ? "E" : "-");
         boolean mode = hasListeningMode(st);
@@ -308,13 +314,19 @@ public final class DevicePage extends Page {
             fc.addView(sr);
         } else {
             Ui.Row idle = Ui.itemRow(ctx, "信号探测", "用 BLE 信号强弱判断耳机远近（开盖或取出时更容易发现）", "开始", false, null);
-            Ui.clickable(idle.button, () -> rt.setFinding(true));
+            Ui.clickable(idle.button, () -> {
+                if (ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+                    host.requestCorePermissions();
+                } else {
+                    rt.setFinding(true);
+                }
+            });
             fc.addView(idle.view);
         }
         addCard("查找耳机", fc);
 
         LinearLayout ab = Ui.column(ctx);
-        View earRow = Ui.switchItem(ctx, "摘下自动暂停", "由本应用暂停 / 恢复其他应用的播放", rt.earAuto(), on -> {
+        View earRow = Ui.switchItem(ctx, "摘下自动暂停", "由本应用暂停 / 恢复其他应用的播放（需通知使用权）", rt.earAuto(), on -> {
             if (!binding) rt.setEarAuto(on);
         });
         earAutoSwitch = lastSwitch(earRow);

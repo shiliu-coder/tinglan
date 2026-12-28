@@ -287,7 +287,7 @@ public final class PodRuntime {
     public boolean headGestures() { return prefs.getBoolean(KEY_HEAD_GESTURES, true); }
     public boolean autoReconnect() { return prefs.getBoolean(KEY_AUTO_RECONNECT, true); }
     public int lowBatteryThreshold() { return prefs.getInt(KEY_LOW_BATTERY, 20); }
-    public boolean island() { return prefs.getBoolean(KEY_ISLAND, true); }
+    public boolean island() { return prefs.getBoolean(KEY_ISLAND, false); }
 
     public void setAutoConnect(boolean v) { prefs.edit().putBoolean(KEY_AUTO_CONNECT, v).apply(); notifyChanged(); }
 
@@ -301,7 +301,12 @@ public final class PodRuntime {
         prefs.edit().putBoolean(KEY_CLAIM, v).apply();
         sessionExec.execute(() -> {
             Session s = session;
-            if (s != null) s.claimOwnershipOnStart = v;
+            if (s == null) return;
+            s.claimOwnershipOnStart = v;
+            if (connection == Connection.CONNECTED) {
+                sendFrame(s.request(v ? Session.REQ_CLAIM_OWNERSHIP : Session.REQ_RELEASE_OWNERSHIP));
+                publishState();
+            }
         });
         notifyChanged();
     }
@@ -314,6 +319,7 @@ public final class PodRuntime {
             removeGestureTimeout();
             notifyChanged();
         } else {
+            if (callState == 1 && connection == Connection.CONNECTED) startGestureSession();
             notifyChanged();
         }
     }
@@ -329,6 +335,16 @@ public final class PodRuntime {
     public void setIsland(boolean v) {
         prefs.edit().putBoolean(KEY_ISLAND, v).apply();
         notifyChanged();
+    }
+
+    /** Called by PodNotificationListener when notification access is granted / revoked. */
+    public void onNotificationAccessChanged() {
+        notifyChanged();
+    }
+
+    public boolean hasSavedDevice() {
+        String saved = prefs.getString(KEY_ADDRESS, null);
+        return saved != null && !saved.isEmpty();
     }
 
     /** Persists the state widgets render from (so they work without the process alive). */
@@ -395,25 +411,29 @@ public final class PodRuntime {
         connect(saved);
     }
 
+    private void failConnect(String message) {
+        error = message;
+        connection = Connection.DISCONNECTED;
+        PodNotify.clear(app);
+        PodService.stop(app);
+        persistWidgetSnapshot();
+        notifyChanged();
+    }
+
     public void connect(String target) {
         if (demoMode) clearDemo();
         if (target == null || target.isEmpty() || connection == Connection.CONNECTING) return;
         final BluetoothAdapter adapter = adapter();
         if (adapter == null) {
-            error = "此设备不支持蓝牙";
-            notifyChanged();
+            failConnect("此设备不支持蓝牙");
             return;
         }
         if (!adapter.isEnabled()) {
-            error = "蓝牙未开启，请先打开系统蓝牙";
-            connection = Connection.DISCONNECTED;
-            notifyChanged();
+            failConnect("蓝牙未开启，请先打开系统蓝牙");
             return;
         }
         if (app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            error = "缺少蓝牙连接权限";
-            connection = Connection.DISCONNECTED;
-            notifyChanged();
+            failConnect("缺少蓝牙连接权限");
             return;
         }
         clearReconnect();
@@ -526,6 +546,7 @@ public final class PodRuntime {
     private void teardownSession() {
         cancelPoll();
         client.close();
+        MediaKeys.restore(app);
         Session s = session;
         session = null;
         if (s != null) s.disconnected();
@@ -597,6 +618,7 @@ public final class PodRuntime {
         if (irk != null) ed.putString(KEY_IRK, Bytes.hex(irk));
         if (enc != null) ed.putString(KEY_ENC, Bytes.hex(enc));
         if (!"AirPods".equals(name)) ed.putString(KEY_NAME, name);
+        else ed.remove(KEY_NAME);
         ed.apply();
         if (address != null) rememberProfile(address, name, irk == null ? null : Bytes.hex(irk), enc == null ? null : Bytes.hex(enc));
     }
@@ -626,6 +648,7 @@ public final class PodRuntime {
         boolean wasActive = wasConnected || wasConnecting;
         cancelPoll();
         client.close();
+        MediaKeys.restore(app);
         session = null;
         if (s != null) s.disconnected();
         connection = Connection.DISCONNECTED;
@@ -647,6 +670,7 @@ public final class PodRuntime {
             PodNotify.clear(app);
             PodService.stop(app);
         }
+        updateNotification();
         persistWidgetSnapshot();
         notifyChanged();
     }
@@ -1000,6 +1024,7 @@ public final class PodRuntime {
         boolean want = (connection == Connection.CONNECTED && popup()) || finding;
         if (!want) {
             scanner.stop();
+            lidOpen = false;
             return;
         }
         BluetoothAdapter a = adapter();
@@ -1007,9 +1032,10 @@ public final class PodRuntime {
                 && app.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
         if (!can) {
             scanner.stop();
+            lidOpen = false;
             return;
         }
-        scanner.start(a, (data, addr, rssi) -> main.post(() -> onAdvert(data, addr, rssi)));
+        scanner.start(a, finding, (data, addr, rssi) -> main.post(() -> onAdvert(data, addr, rssi)));
     }
 
     public void setFinding(boolean on) {
@@ -1030,12 +1056,6 @@ public final class PodRuntime {
     }
 
     private void onAdvert(byte[] data, String addr, int rssi) {
-        if (finding) {
-            scanRssi = rssi;
-            scanRssiAt = System.currentTimeMillis();
-            notifyChanged();
-        }
-        if (!popup() && !finding) return;
         String[] parts = addr == null ? new String[0] : addr.split(":");
         if (parts.length != 6) return;
         byte[] rpa = new byte[6];
@@ -1047,26 +1067,42 @@ public final class PodRuntime {
         List<Profile> candidates = new ArrayList<>();
         candidates.add(new Profile(null, prefs.getString(KEY_NAME, null), prefs.getString(KEY_IRK, null), prefs.getString(KEY_ENC, null)));
         candidates.addAll(profiles());
+        boolean haveIrk = false;
+        Profile matchedProfile = null;
+        Proximity.Ad matchedAd = null;
         for (Profile p : candidates) {
             byte[] irk = Bytes.parseHex(p.irkHex);
             if (irk == null || irk.length != 16) continue;
+            haveIrk = true;
             byte[] enc = Bytes.parseHex(p.encHex);
             Proximity.Result r = Proximity.analyze(data, enc, irk, rpa);
             if (!r.ok || r.verified == null || !r.verified) continue;
-            Proximity.Ad ad = r.ad;
-            if (ad == null || !ad.paired) return;
-            long now = System.currentTimeMillis();
-            boolean open = ad.lidOpen;
-            if (open && !lidOpen && now - lastPopupAt > 4000) {
-                lastPopupAt = now;
-                String name = p.name;
-                if (name == null) name = prefs.getString(KEY_NAME, null);
-                if (name == null && ad.model() != null) name = ad.model().name;
-                launchPopup(name == null ? "AirPods" : name, ad);
+            if (r.ad != null && r.ad.paired) {
+                matchedProfile = p;
+                matchedAd = r.ad;
             }
-            lidOpen = open;
-            return;
+            break;
         }
+        // Find-earbuds RSSI: only trust adverts that verified against a saved IRK,
+        // or any AirPods-pattern advert when no IRK has been learned yet.
+        if (finding && (matchedAd != null || !haveIrk)) {
+            scanRssi = rssi;
+            scanRssiAt = System.currentTimeMillis();
+            notifyChanged();
+        }
+        if (!popup() && !finding) return;
+        if (matchedAd == null) return;
+        Proximity.Ad ad = matchedAd;
+        long now = System.currentTimeMillis();
+        boolean open = ad.lidOpen;
+        if (open && !lidOpen && now - lastPopupAt > 4000) {
+            lastPopupAt = now;
+            String name = matchedProfile != null ? matchedProfile.name : null;
+            if (name == null) name = prefs.getString(KEY_NAME, null);
+            if (name == null && ad.model() != null) name = ad.model().name;
+            launchPopup(name == null ? "AirPods" : name, ad);
+        }
+        lidOpen = open;
     }
 
     private void launchPopup(String name, Proximity.Ad ad) {
@@ -1087,6 +1123,16 @@ public final class PodRuntime {
             app.startActivity(i);
         } catch (Exception e) {
             Log.w(TAG, "popup failed: " + e);
+            // Background activity starts can be refused; surface the same numbers as a heads-up notification.
+            try {
+                StringBuilder sb = new StringBuilder();
+                if (ad.left != null) sb.append("左耳 ").append(ad.left.level).append("% ");
+                if (ad.right != null) sb.append("右耳 ").append(ad.right.level).append("% ");
+                if (ad.caseLevel != null) sb.append("充电盒 ").append(ad.caseLevel.level).append('%');
+                String text = sb.toString().trim();
+                PodNotify.alert(app, name + " 已开盖", text.isEmpty() ? "点击查看电量" : text);
+            } catch (Exception ignored) {
+            }
         }
     }
 
