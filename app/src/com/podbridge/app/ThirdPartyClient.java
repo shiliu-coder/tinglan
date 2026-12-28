@@ -30,6 +30,8 @@ final class ThirdPartyClient {
 
         void onInfo(String manufacturer, String model, String firmware, String serial);
 
+        void onExtendedInfo(String softwareRevision, String systemId, String pnpId);
+
         void onGattState(boolean connected);
 
         void onUnavailable(String reason);
@@ -45,6 +47,9 @@ final class ThirdPartyClient {
     private static final UUID CH_MODEL = UUID.fromString("00002a24-0000-1000-8000-00805f9b34fb");
     private static final UUID CH_FIRMWARE = UUID.fromString("00002a26-0000-1000-8000-00805f9b34fb");
     private static final UUID CH_SERIAL = UUID.fromString("00002a25-0000-1000-8000-00805f9b34fb");
+    private static final UUID CH_SOFTWARE = UUID.fromString("00002a28-0000-1000-8000-00805f9b34fb");
+    private static final UUID CH_SYSTEM_ID = UUID.fromString("00002a23-0000-1000-8000-00805f9b34fb");
+    private static final UUID CH_PNP_ID = UUID.fromString("00002a50-0000-1000-8000-00805f9b34fb");
     private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private static final long SETUP_TIMEOUT_MS = 12000;
 
@@ -57,9 +62,10 @@ final class ThirdPartyClient {
     private volatile long openId;
     private volatile boolean gattConnected;
     private boolean descriptorDone;
-    private boolean reading;
+    private volatile boolean reading;
     private BluetoothGattCharacteristic batteryChar;
     private String manufacturer = "", model = "", firmware = "", serial = "";
+    private String softwareRevision = "", systemId = "", pnpId = "";
     private int battery = -1;
     private Runnable timeout;
 
@@ -86,6 +92,7 @@ final class ThirdPartyClient {
         batteryChar = null;
         reads.clear();
         manufacturer = model = firmware = serial = "";
+        softwareRevision = systemId = pnpId = "";
         battery = -1;
         listener = l;
         try {
@@ -135,7 +142,11 @@ final class ThirdPartyClient {
                     BluetoothGattCharacteristic mdl = infoSvc == null ? null : infoSvc.getCharacteristic(CH_MODEL);
                     BluetoothGattCharacteristic fw = infoSvc == null ? null : infoSvc.getCharacteristic(CH_FIRMWARE);
                     BluetoothGattCharacteristic ser = infoSvc == null ? null : infoSvc.getCharacteristic(CH_SERIAL);
-                    if (batteryChar == null && mfr == null && mdl == null && fw == null && ser == null) {
+                    BluetoothGattCharacteristic sw = infoSvc == null ? null : infoSvc.getCharacteristic(CH_SOFTWARE);
+                    BluetoothGattCharacteristic sysId = infoSvc == null ? null : infoSvc.getCharacteristic(CH_SYSTEM_ID);
+                    BluetoothGattCharacteristic pnp = infoSvc == null ? null : infoSvc.getCharacteristic(CH_PNP_ID);
+                    if (batteryChar == null && mfr == null && mdl == null && fw == null && ser == null
+                            && sw == null && sysId == null && pnp == null) {
                         unavailable("未发现标准 BLE 电池/设备信息服务（0x180F/0x180A）");
                         return;
                     }
@@ -157,12 +168,12 @@ final class ThirdPartyClient {
                         new Handler(Looper.getMainLooper()).postDelayed(() -> {
                             if (id == openId && !descriptorDone) {
                                 descriptorDone = true;
-                                queueAndRead(batteryChar, mfr, mdl, fw, ser);
+                                queueAndRead(batteryChar, mfr, mdl, fw, ser, sw, sysId, pnp);
                             }
                         }, 700);
                     } else {
                         descriptorDone = true;
-                        queueAndRead(batteryChar, mfr, mdl, fw, ser);
+                        queueAndRead(batteryChar, mfr, mdl, fw, ser, sw, sysId, pnp);
                     }
                 }
 
@@ -172,7 +183,8 @@ final class ThirdPartyClient {
                     descriptorDone = true;
                     queueAndRead(batteryChar,
                             infoSvcChar(g, CH_MANUFACTURER), infoSvcChar(g, CH_MODEL),
-                            infoSvcChar(g, CH_FIRMWARE), infoSvcChar(g, CH_SERIAL));
+                            infoSvcChar(g, CH_FIRMWARE), infoSvcChar(g, CH_SERIAL),
+                            infoSvcChar(g, CH_SOFTWARE), infoSvcChar(g, CH_SYSTEM_ID), infoSvcChar(g, CH_PNP_ID));
                 }
 
                 @Override
@@ -249,13 +261,21 @@ final class ThirdPartyClient {
         if (status == BluetoothGatt.GATT_SUCCESS && uuid != null && value != null) {
             if (CH_BATTERY.equals(uuid)) {
                 if (value.length > 0) setBattery(value[0] & 0xFF);
+            } else if (CH_SYSTEM_ID.equals(uuid) || CH_PNP_ID.equals(uuid)) {
+                String hex = hex(value);
+                if (CH_SYSTEM_ID.equals(uuid)) systemId = hex;
+                else pnpId = hex;
+                maybeReportInfo();
+                maybeReportExtended();
             } else {
                 String s = new String(value, StandardCharsets.UTF_8).replace("\0", "").trim();
                 if (CH_MANUFACTURER.equals(uuid)) manufacturer = s;
                 else if (CH_MODEL.equals(uuid)) model = s;
                 else if (CH_FIRMWARE.equals(uuid)) firmware = s;
                 else if (CH_SERIAL.equals(uuid)) serial = s;
+                else if (CH_SOFTWARE.equals(uuid)) softwareRevision = s;
                 maybeReportInfo();
+                if (CH_SOFTWARE.equals(uuid)) maybeReportExtended();
             }
         }
         readNext();
@@ -288,6 +308,24 @@ final class ThirdPartyClient {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    private void maybeReportExtended() {
+        if (softwareRevision.isEmpty() && systemId.isEmpty() && pnpId.isEmpty()) return;
+        Listener cur = listener;
+        if (cur != null) {
+            try {
+                cur.onExtendedInfo(softwareRevision, systemId, pnpId);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static String hex(byte[] b) {
+        if (b == null || b.length == 0) return "";
+        StringBuilder sb = new StringBuilder(b.length * 2);
+        for (byte x : b) sb.append(String.format(java.util.Locale.ROOT, "%02X", x & 0xFF));
+        return sb.toString();
     }
 
     private void scheduleTimeout(final long id) {

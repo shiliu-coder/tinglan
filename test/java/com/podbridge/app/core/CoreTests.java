@@ -1715,6 +1715,36 @@ public final class CoreTests {
             eq(Brands.fromKey("iqoo"), Brands.Brand.VIVO, "fromKey iqoo");
             eq(Brands.fromKey("nope"), Brands.Brand.OTHER, "fromKey unknown");
         });
+        check("device profiles classify earbuds and isolate watch/band placeholders", () -> {
+            eq(DeviceProfiles.kindOf("AirPods Pro 3"), DeviceProfiles.Kind.AIRPODS, "airpods kind");
+            eq(DeviceProfiles.kindOf("Powerbeats Pro 2"), DeviceProfiles.Kind.AIRPODS, "beats kind");
+            eq(DeviceProfiles.kindOf("Redmi Buds 6"), DeviceProfiles.Kind.XIAOMI_BUDS, "xiaomi buds");
+            eq(DeviceProfiles.kindOf("OPPO Enco X3"), DeviceProfiles.Kind.THIRD_PARTY_BUDS, "oppo buds");
+            eq(DeviceProfiles.kindOf("HUAWEI FreeBuds Pro 4"), DeviceProfiles.Kind.THIRD_PARTY_BUDS, "huawei buds");
+            eq(DeviceProfiles.kindOf("vivo TWS 4"), DeviceProfiles.Kind.THIRD_PARTY_BUDS, "vivo buds");
+            eq(DeviceProfiles.kindOf("Xiaomi Watch S3"), DeviceProfiles.Kind.WATCH, "xiaomi watch");
+            eq(DeviceProfiles.kindOf("HUAWEI WATCH GT 5"), DeviceProfiles.Kind.WATCH, "huawei watch");
+            eq(DeviceProfiles.kindOf("Mi Band 8"), DeviceProfiles.Kind.WATCH, "mi band");
+            eq(DeviceProfiles.kindOf("小米手环 8"), DeviceProfiles.Kind.WATCH, "mi band cn");
+            eq(DeviceProfiles.kindOf("Smart Band 9"), DeviceProfiles.Kind.WATCH, "smart band");
+            eq(DeviceProfiles.kindOf("Generic Speaker"), DeviceProfiles.Kind.OTHER, "other");
+            ok(DeviceProfiles.isWatchLike("Redmi Watch 5"), "redmi watch");
+            ok(!DeviceProfiles.isWatchLike("Redmi Buds 6"), "buds not watch");
+            ok(DeviceProfiles.isEarbudKind(DeviceProfiles.Kind.AIRPODS), "earbud kind");
+            ok(!DeviceProfiles.isEarbudKind(DeviceProfiles.Kind.WATCH), "watch not earbud kind");
+            ok(DeviceProfiles.isPreparedFutureKind(DeviceProfiles.Kind.WATCH), "watch future");
+            ok(DeviceProfiles.isPreparedFutureKind(DeviceProfiles.Kind.OWN_DEVICE), "own future");
+            ok(DeviceProfiles.connectHint(DeviceProfiles.Kind.WATCH, Brands.Brand.XIAOMI).contains("预留"), "watch hint");
+            ok(DeviceProfiles.connectHint(DeviceProfiles.Kind.AIRPODS, Brands.Brand.APPLE).isEmpty(), "airpods hint empty");
+            eq(DeviceProfiles.transport(DeviceProfiles.Kind.AIRPODS), DeviceProfiles.Transport.CLASSIC_L2CAP, "l2cap transport");
+            eq(DeviceProfiles.transport(DeviceProfiles.Kind.XIAOMI_BUDS), DeviceProfiles.Transport.RCSP_RFCOMM, "rcsp transport");
+            eq(DeviceProfiles.transport(DeviceProfiles.Kind.WATCH), DeviceProfiles.Transport.WATCH_BRIDGE, "watch transport");
+            for (DeviceProfiles.Kind k : DeviceProfiles.Kind.values()) {
+                ok(!DeviceProfiles.label(k).isEmpty(), "label " + k);
+                ok(!DeviceProfiles.transportLabel(k).isEmpty(), "transport label " + k);
+                ok(!DeviceProfiles.futureNote(k).isEmpty(), "future note " + k);
+            }
+        });
         check("MiniJson parses releases, escapes and rejects malformed input", () -> {
             Object parsed = MiniJson.parse("{\"a\":1,\"b\":[true,false,null,\"x\\n\\u4e2d\"],\"c\":1.5}");
             ok(parsed instanceof Map, "object");

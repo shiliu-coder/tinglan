@@ -24,6 +24,29 @@ Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信�
 AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
 爬虫、代理或云端通道读取本仓库或衍生内容。**
 
+## 1.0.2 蓝牙耳机模块细化与设备中枢前置铺垫（仅 Android）
+
+在 1.0.1 布局重构基础上，只维护 Android 版本，继续迭代耳机管理模块并为后续手表/自有硬件做最小前置铺垫（不引入手表 UI，避免功能发散）：
+
+### 耳机管理迭代
+
+- **第三方耳机标准 BLE 信息增强**：`ThirdPartyClient` 在 0x180F 电量、0x180A 厂商/型号/固件/序列号之外，可选读取标准 Device Information 特征：Software Revision `0x2A28`、System ID `0x2A23`、PnP ID `0x2A50`；设备存在才展示，第三方设备页“设备信息”新增对应行；状态快照扩展 `softwareRevision/systemId/pnpId`，页面 key 纳入这些字段。
+- **第三方耳机周期刷新**：连接成功且 BLE 通道存活时每 60 秒自动读取一次电量（`PodRuntime.scheduleThirdPartyPoll`，`ThirdPartyClient.refreshBattery` 读队列串行化 + `reading` volatile），兼容不主动通知电量变化的固件；断开/切换设备/退出演示时停止轮询。
+- **保持 1.0.1 布局与媒体控制**：第三方页“媒体控制”（上一首/播放暂停/下一首）、紧凑固件助手与官方 App 跳转保持不变；设备信息支持更多标准字段。
+
+### 设备中枢前置铺垫（为 Watch S3 / 自有硬件）
+
+- 新增 `core/DeviceProfiles.java`：统一 `Kind`（AIRPODS / XIAOMI_BUDS / THIRD_PARTY_BUDS / WATCH / OWN_DEVICE / OTHER）与 `Transport`、展示标签、`connectHint`、`futureNote`；`isWatchLike` 识别 watch / smart band / miband / 红米手环 / 手表 / 手环等名称，并让手表/手环优先于品牌耳机分类。
+- `PodRuntime.DeviceEntry` 增加 `kind`；`bondedDevices` 不再把 “Xiaomi Watch / HUAWEI WATCH / Mi Band” 标成耳机；连接解析（`resolveXiaomi` / `resolveThirdPartyBrand`）与 `connect()` 拒绝手表目标并提示“当前版本专注蓝牙耳机管理，设备中枢将在后续版本接入”，避免误走 AACP/RCSP/第三方 BLE 耳机协议。
+- 连接页主列表只收耳机 kind；手表/手环仅出现在“显示其他设备”中，按钮置为「预留」不可连接；系统与协议卡片注明“手表/手环等 BLE 设备已识别并隔离”。
+- 该 Profile 表即后续接入 **Vela QuickApp 手表互联**（Watch S3）与**自有硬件 GATT 协议/OTA** 的挂载点；本轮不实现手表 UI、不引入 Flutter/Rust 依赖。
+
+### 验证
+
+- Java 核心测试 **67 项**（新增 DeviceProfiles 分类/预留/传输类型 20+ 断言）+ Rust 86+1 通过。
+- 模拟器（nwsim35 API35）验证第三方演示页显示 Software Revision / System ID / PnP ID、周期轮询回调无崩溃；耳机页面与 1.0.1 布局保持一致。
+- 版本 **1.0.2**（versionCode 102），release APK 构建并发布到 GitHub Releases。
+
 ## 1.0.1 页面布局重构与交互打磨（仅 Android）
 
 针对“现有板块布局不合理”的整体评估，只维护 Android 版本，1.0.1（versionCode 101）做以下信息架构与细节调整：

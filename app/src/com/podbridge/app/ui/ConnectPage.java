@@ -19,6 +19,7 @@ import android.widget.TextView;
 import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
 import com.podbridge.app.core.Brands;
+import com.podbridge.app.core.DeviceProfiles;
 import com.podbridge.app.core.Session;
 
 import java.util.ArrayList;
@@ -402,7 +403,9 @@ public final class ConnectPage extends Page {
         // 2) bonded headphones
         List<PodRuntime.DeviceEntry> all = bt ? rt.bondedDevices() : new ArrayList<>();
         List<PodRuntime.DeviceEntry> primary = new ArrayList<>();
-        for (PodRuntime.DeviceEntry d : all) if (d.airpods || d.xiaomi || d.thirdParty) primary.add(d);
+        for (PodRuntime.DeviceEntry d : all) {
+            if ((d.airpods || d.xiaomi || d.thirdParty) && DeviceProfiles.isEarbudKind(d.kind)) primary.add(d);
+        }
         // If nothing matches a known brand (for example the buds were renamed), show every bonded device.
         boolean fallbackAll = !primary.isEmpty() ? showAllDevices : !all.isEmpty();
         List<PodRuntime.DeviceEntry> shown = fallbackAll ? all : primary;
@@ -419,17 +422,15 @@ public final class ConnectPage extends Page {
                     boolean connectedThis = conn == PodRuntime.Connection.CONNECTED && d.address.equals(rt.address());
                     String sys = d.systemConnected == null ? ""
                             : d.systemConnected ? "系统蓝牙已连接 · " : "系统蓝牙未连接，请先连接 · ";
-                    String kindHint;
-                    if (d.airpods) kindHint = "";
-                    else if (d.xiaomi) kindHint = " · 小米/Redmi（RCSP 控制）";
-                    else if (d.thirdParty) kindHint = " · " + Brands.shortLabel(d.brand) + "（标准 BLE 电量/设备信息）";
-                    else kindHint = " · 非已知品牌，可能连不上";
+                    String kindHint = DeviceProfiles.connectHint(d.kind, d.brand);
                     String sub = sys + d.address + kindHint;
                     String title = d.name;
                     String savedName = rt.profileName(d.address);
                     if (savedName != null && !savedName.isEmpty()) title = savedName;
                     View item;
-                    if (connectingThis) {
+                    if (DeviceProfiles.isPreparedFutureKind(d.kind)) {
+                        item = Ui.item(ctx, title, sub, "预留", false, false, () -> { });
+                    } else if (connectingThis) {
                         item = Ui.item(ctx, title, sub, "取消", false, true, () -> rt.disconnect());
                     } else if (connectedThis) {
                         item = Ui.item(ctx, title, sub, "断开", false, true, () -> rt.disconnect());
@@ -558,6 +559,7 @@ public final class ConnectPage extends Page {
                 ? "✓ 当前为 Android 17+：AACP 使用经典蓝牙安全 L2CAP（PSM 0x1001）"
                 : "ℹ 已验证环境为 Android 17 / HyperOS 4；较低版本是否允许经典 L2CAP / hidden API 取决于厂商 ROM，连接失败会显示具体原因。";
         if (rt.isDemo()) note = note + "\n当前为演示数据模式（仅 debug 构建可用）";
+        note = note + "\n设备中枢预留：手表/手环等 BLE 设备已识别并隔离，不会误走耳机协议；后续版本接入 Watch/自有硬件 Profile。";
         ic.addView(Ui.text(ctx, note, 12, ctx.getColor(R.color.sub), false));
         View refreshBtn = Ui.button(ctx, "刷新状态", false);
         Ui.clickable(refreshBtn, () -> {
@@ -573,9 +575,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "1.0.1" : v;
+            return v == null ? "1.0.2" : v;
         } catch (Throwable e) {
-            return "1.0.1";
+            return "1.0.2";
         }
     }
 
