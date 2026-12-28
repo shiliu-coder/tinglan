@@ -7,9 +7,11 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -74,9 +76,10 @@ public final class SettingsPage extends Page {
     private AppleSwitch swAutoCheckUpdate, swAutoDownloadUpdate, swWifiOnlyUpdate;
     private TextView updStatus, updDetail, updMsg, updCheckBtn, updActionBtn;
     private AppleSwitch swDevMode;
-    /** 0 general, 1 headphones (AirPods controls), 2 permissions. */
-    private int settingsCategory = 0;
-    private SegmentedControl settingsSeg;
+    /** null = settings hub; otherwise one of appearance/behavior/headphones/permissions/update/developer/about. */
+    private String settingsSubpage = null;
+    /** Collapsed-by-default state for lower-frequency headphone cards. */
+    private final Map<String, Boolean> foldState = new LinkedHashMap<>();
     private final AppUpdater updater;
     private final AppUpdater.Listener updateListener = this::refresh;
 
@@ -96,10 +99,12 @@ public final class SettingsPage extends Page {
     @Override
     protected String key(Session.State st, PodRuntime.Connection conn) {
         StringBuilder k = new StringBuilder();
-        k.append(conn.ordinal()).append('|').append(settingsCategory);
+        k.append(conn.ordinal()).append('|').append(settingsSubpage == null ? "hub" : settingsSubpage);
         k.append('|').append(rt.developerMode() ? 'D' : '-');
+        k.append('|').append(rt.appearance()).append(':').append(rt.accent()).append(':').append(rt.backgroundStyle());
+        if (!"headphones".equals(settingsSubpage)) return k.toString();
         if (conn != PodRuntime.Connection.CONNECTED || rt.xiaomiMode() || rt.thirdPartyMode()) {
-            return k.append('|').append(rt.xiaomiMode() ? 'x' : rt.thirdPartyMode() ? 't' : '-').toString();
+            return k.append("|no").toString();
         }
         k.append('|');
         for (Object[] t : CONN_TOGGLES) {
@@ -115,6 +120,47 @@ public final class SettingsPage extends Page {
         k.append('|').append(attSignature(st));
         k.append('|').append(unknownControlSignature(st));
         return k.toString();
+    }
+
+    public void openSubpage(String id) {
+        if (id == null || id.isEmpty()) return;
+        settingsSubpage = "hub".equals(id) ? null : id;
+        themeChanged();
+        animateContentIn();
+        scroll.post(() -> {
+            try {
+                scroll.scrollTo(0, 0);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private void goBackToHub() {
+        settingsSubpage = null;
+        themeChanged();
+        animateContentIn();
+        scroll.post(() -> {
+            try {
+                scroll.scrollTo(0, 0);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private void animateContentIn() {
+        container.setAlpha(0f);
+        container.setTranslationY(Ui.dp(ctx, 12));
+        container.animate().alpha(1f).translationY(0f).setDuration(260)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+    }
+
+    @Override
+    public boolean onBack() {
+        if (settingsSubpage != null) {
+            goBackToHub();
+            return true;
+        }
+        return false;
     }
 
     // ---- rebuild -----------------------------------------------------------
@@ -150,31 +196,186 @@ public final class SettingsPage extends Page {
         swAutoCheckUpdate = swAutoDownloadUpdate = swWifiOnlyUpdate = null;
         updStatus = updDetail = updMsg = updCheckBtn = updActionBtn = null;
         swDevMode = null;
-        settingsSeg = null;
 
-        addLargeTitle("设置");
         boolean airpodsConnected = conn == PodRuntime.Connection.CONNECTED && !rt.xiaomiMode() && !rt.thirdPartyMode();
-        if (settingsCategory == 1 && !airpodsConnected) settingsCategory = 0;
-        String[] catLabels = airpodsConnected ? new String[]{"通用", "耳机", "权限"} : new String[]{"通用", "权限"};
-        int catSel = settingsCategory == 1 ? 1 : settingsCategory == 2 ? (airpodsConnected ? 2 : 1) : 0;
-        settingsSeg = new SegmentedControl(ctx, catLabels, catSel, i -> {
-            int cat = i == 0 ? 0 : (airpodsConnected && i == 1) ? 1 : 2;
-            if (cat == settingsCategory) return;
-            settingsCategory = cat;
-            themeChanged();
-            scroll.post(() -> {
-                try {
-                    scroll.scrollTo(0, 0);
-                } catch (Throwable ignored) {
-                }
-            });
-        });
-        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        segLp.setMargins(Ui.dp(ctx, 16), Ui.dp(ctx, 2), Ui.dp(ctx, 16), Ui.dp(ctx, 8));
-        container.addView(settingsSeg, segLp);
 
-        if (settingsCategory == 0) {
-        // appearance
+        if (settingsSubpage == null) {
+            addLargeTitle("设置");
+            buildSettingsHub(airpodsConnected);
+            return;
+        }
+        switch (settingsSubpage) {
+            case "appearance":
+                addSubpageHeader("外观与主题", "深色模式、主题色与背景样式");
+                buildAppearancePage();
+                break;
+            case "behavior":
+                addSubpageHeader("使用偏好", "自动重连、弹窗、灵动岛、低电量与桌面小组件");
+                buildBehaviorPage();
+                break;
+            case "headphones":
+                addSubpageHeader("耳机与操作", "AirPods / Beats 专属按键、听力与高级音频设置");
+                if (airpodsConnected) buildConnectedSections(st);
+                else buildHeadphonesEmpty();
+                break;
+            case "permissions":
+                addSubpageHeader("权限与保活", "权限状态与厂商后台保活入口");
+                buildPermissionsPage();
+                break;
+            case "update":
+                addSubpageHeader("软件更新", "从 GitHub Releases 检查、下载并校验更新");
+                buildUpdatePage();
+                break;
+            case "developer":
+                addSubpageHeader("开发者与诊断", "极客遥测、数据包日志与脱敏诊断导出");
+                buildDeveloperPage(conn);
+                break;
+            case "about":
+                addSubpageHeader("关于与帮助", "版本信息、使用指南与隐私说明");
+                buildAboutPage();
+                break;
+            default:
+                settingsSubpage = null;
+                addLargeTitle("设置");
+                buildSettingsHub(airpodsConnected);
+                break;
+        }
+    }
+
+    // ---- settings hub ------------------------------------------------------
+    private void buildSettingsHub(boolean airpodsConnected) {
+        LinearLayout person = Ui.column(ctx);
+        person.addView(hubRow("外", "外观与主题", "深色模式、主题色与背景样式", "appearance"));
+        person.addView(Ui.divider(ctx));
+        person.addView(hubRow("偏", "使用偏好", "自动重连、开盖弹窗、灵动岛与低电量提醒", "behavior"));
+        addCard("个性化", person);
+
+        LinearLayout device = Ui.column(ctx);
+        device.addView(hubRow("耳", "耳机与操作", airpodsConnected
+                ? "按键、长按、助听、ATT 与均衡器" : "连接 AirPods 后可调整专属操作", "headphones"));
+        device.addView(Ui.divider(ctx));
+        device.addView(hubRow("权", "权限与保活", permissionHubSummary(), "permissions"));
+        addCard("耳机与设备", device);
+
+        LinearLayout app = Ui.column(ctx);
+        app.addView(hubRow("更", "软件更新", updateHubSummary(), "update"));
+        app.addView(Ui.divider(ctx));
+        app.addView(hubRow("诊", "开发者与诊断", "遥测条、诊断日志与问题排查", "developer"));
+        app.addView(Ui.divider(ctx));
+        app.addView(hubRow("关", "关于与帮助", "使用指南、隐私与数据、版本信息", "about"));
+        addCard("应用", app);
+
+        TextView ver = Ui.text(ctx, "听澜 TingLan · 版本 " + appVersion() + " · 本地优先，无账号无广告", 12, ctx.getColor(R.color.text3), false);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.setMargins(Ui.dp(ctx, 20), Ui.dp(ctx, 8), Ui.dp(ctx, 20), 0);
+        container.addView(ver, vlp);
+    }
+
+    private LinearLayout hubRow(String badgeText, String title, String sub, String id) {
+        LinearLayout r = Ui.row(ctx);
+        r.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        r.setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 10));
+        r.setMinimumHeight(Ui.dp(ctx, 56));
+        TextView badge = Ui.text(ctx, badgeText, 14, Ui.accentColor(ctx), true);
+        badge.setGravity(android.view.Gravity.CENTER);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Ui.accentSoftColor(ctx));
+        bg.setCornerRadius(Ui.dp(ctx, 12));
+        badge.setBackground(bg);
+        r.addView(badge, new LinearLayout.LayoutParams(Ui.dp(ctx, 38), Ui.dp(ctx, 38)));
+        LinearLayout texts = Ui.column(ctx);
+        texts.addView(Ui.text(ctx, title, 16, ctx.getColor(R.color.text), false));
+        TextView s = Ui.text(ctx, sub, 12.5f, ctx.getColor(R.color.sub), false);
+        s.setLineSpacing(0f, 1.15f);
+        texts.addView(s);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.setMarginStart(Ui.dp(ctx, 12));
+        r.addView(texts, tlp);
+        ImageView chev = Ui.icon(ctx, R.drawable.ic_chevron, 16, ctx.getColor(R.color.text3));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(Ui.dp(ctx, 16), Ui.dp(ctx, 16));
+        clp.setMarginStart(Ui.dp(ctx, 4));
+        r.addView(chev, clp);
+        Ui.clickable(r, () -> openSubpage(id));
+        return r;
+    }
+
+    private void addSubpageHeader(String title, String subtitle) {
+        LinearLayout back = Ui.row(ctx);
+        back.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        back.setPadding(Ui.dp(ctx, 18), Ui.dp(ctx, 8), Ui.dp(ctx, 18), Ui.dp(ctx, 2));
+        TextView arrow = Ui.text(ctx, "‹", 25, Ui.accentColor(ctx), false);
+        arrow.setPadding(0, 0, Ui.dp(ctx, 3), Ui.dp(ctx, 1));
+        back.addView(arrow);
+        back.addView(Ui.text(ctx, "设置", 14, Ui.accentColor(ctx), false));
+        Ui.clickable(back, this::goBackToHub);
+        container.addView(back);
+        TextView tv = Ui.text(ctx, title, 30, ctx.getColor(R.color.text), true);
+        tv.setTypeface(Ui.font(700));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.setMargins(Ui.dp(ctx, 16), 0, Ui.dp(ctx, 16), Ui.dp(ctx, 2));
+        container.addView(tv, tlp);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView sub = Ui.text(ctx, subtitle, 13, ctx.getColor(R.color.sub), false);
+            sub.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.setMargins(Ui.dp(ctx, 18), 0, Ui.dp(ctx, 18), Ui.dp(ctx, 8));
+            container.addView(sub, slp);
+        }
+    }
+
+    private String permissionHubSummary() {
+        List<String> missing = new ArrayList<>();
+        if (!hasNotificationAccess()) missing.add("通知使用权");
+        if (!notificationsEnabled()) missing.add("通知权限");
+        if (!batteryIgnored()) missing.add("电池优化");
+        if (missing.isEmpty()) return PodRuntime.phoneOsLabel() + " · 权限已就绪";
+        return "待开启：" + String.join("、", missing);
+    }
+
+    private String updateHubSummary() {
+        AppUpdater.State us = updater.state();
+        if (us.readyToInstall) return "更新已下载，点击安装";
+        if (us.downloading) return "正在下载更新 " + us.progress + "%";
+        if (us.hasUpdate) return "发现新版本 v" + us.latestVersion;
+        return "当前版本 v" + appVersion();
+    }
+
+    // ---- appearance --------------------------------------------------------
+    private void buildAppearancePage() {
+        // live preview card so theme changes are visible immediately
+        LinearLayout preview = new LinearLayout(ctx);
+        preview.setOrientation(LinearLayout.HORIZONTAL);
+        preview.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        preview.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14), Ui.dp(ctx, 14), Ui.dp(ctx, 14));
+        int card = ctx.getColor(R.color.card);
+        int accent = Ui.accentColor(ctx);
+        boolean night = (ctx.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        GradientDrawable pbg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{
+                blendColor(card, accent, night ? 0.30f : 0.18f),
+                blendColor(card, accent, 0.05f),
+                card
+        });
+        pbg.setCornerRadius(Ui.dp(ctx, 22));
+        pbg.setStroke(Math.max(1, Ui.dp(ctx, 0.8f)), blendColor(card, accent, 0.20f));
+        preview.setBackground(pbg);
+        LinearLayout ptext = Ui.column(ctx);
+        ptext.addView(Ui.text(ctx, "实时预览", 11, accent, true));
+        TextView pn = Ui.text(ctx, "听澜 · 主题已应用", 17, ctx.getColor(R.color.text), true);
+        LinearLayout.LayoutParams pnlp = Ui.matchWrap();
+        pnlp.topMargin = Ui.dp(ctx, 2);
+        ptext.addView(pn, pnlp);
+        TextView ps = Ui.text(ctx, "外观、主题色与背景会立即生效", 12, ctx.getColor(R.color.sub), false);
+        ptext.addView(ps);
+        LinearLayout.LayoutParams ptlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        preview.addView(ptext, ptlp);
+        BatteryRingView ring = new BatteryRingView(ctx);
+        ring.set(88, false);
+        preview.addView(ring, new LinearLayout.LayoutParams(Ui.dp(ctx, 78), Ui.dp(ctx, 78)));
+        LinearLayout pwrap = Ui.column(ctx);
+        pwrap.addView(preview, Ui.matchWrap());
+        addCard("外观预览", pwrap);
+
         LinearLayout ac = Ui.column(ctx);
         String[] lookLabels = {"跟随系统", "浅色", "深色"};
         int look = Math.max(0, Math.min(2, rt.appearance()));
@@ -189,20 +390,23 @@ public final class SettingsPage extends Page {
         ac.addView(accentChoice.view);
         ac.addView(Ui.divider(ctx));
         bgChoice = Ui.selectableChoices(ctx, "背景",
-                new String[]{"系统默认", "晨雾", "海洋", "暮色", "相册图片"},
-                Math.max(0, Math.min(4, rt.backgroundStyle())), i -> {
-                    if (i == 4) host.pickBackgroundImage();
+                new String[]{"系统默认", "晨雾", "海洋", "暮色", "极光", "相册图片"},
+                Math.max(0, Math.min(5, displayBgIndex(rt.backgroundStyle()))), i -> {
+                    if (i == 5) host.pickBackgroundImage();
+                    else if (i == 4) rt.setBackgroundStyle(5);
                     else rt.setBackgroundStyle(i);
                 });
         ac.addView(bgChoice.view);
-        TextView bgHint = Ui.text(ctx, "选择“相册图片”会打开系统文件选择器，仅保存图片访问授权，不申请存储权限。自定义背景时卡片会自动变为半透明玻璃。", 12, ctx.getColor(R.color.sub), false);
+        TextView bgHint = Ui.text(ctx, "“极光”为柔和渐变背景；“相册图片”会打开系统文件选择器，仅保存图片访问授权，不申请存储权限。使用自定义背景时卡片会自动变为半透明玻璃。", 12, ctx.getColor(R.color.sub), false);
         bgHint.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams bhlp = Ui.matchWrap();
         bhlp.topMargin = Ui.dp(ctx, 4);
         ac.addView(bgHint, bhlp);
-        addCard("外观", ac);
+        addCard(null, ac);
+    }
 
-        // app behaviour
+    // ---- behaviour ---------------------------------------------------------
+    private void buildBehaviorPage() {
         LinearLayout ab = Ui.column(ctx);
         View r1 = Ui.switchItem(ctx, "自动重连", "打开应用时自动连接上次的设备", rt.autoConnect(), on -> { if (!binding) rt.setAutoConnect(on); });
         swAutoConnect = lastSwitch(r1);
@@ -234,15 +438,25 @@ public final class SettingsPage extends Page {
         });
         addSeparated(ab, lowBatterySlider.view);
         addSeparated(ab, Ui.item(ctx, "桌面小组件", "电量 / 设备卡 / 状态条，添加到桌面", "添加", false, true, host::requestPinWidget));
-        addCard("本应用行为", ab);
-        }
+        addCard(null, ab);
+    }
 
-        if (settingsCategory == 1 && airpodsConnected) {
-            buildConnectedSections(st);
-        }
+    // ---- headphones empty --------------------------------------------------
+    private void buildHeadphonesEmpty() {
+        LinearLayout col = Ui.column(ctx);
+        TextView tv = Ui.text(ctx, "连接 AirPods / Beats 后，这里可以调整耳机柄按键、长按循环、连接与通话、助听器、ATT 高级音频、均衡器等专属设置。", 14, ctx.getColor(R.color.sub), false);
+        tv.setLineSpacing(0f, 1.25f);
+        col.addView(tv);
+        TextView btn = Ui.button(ctx, "去设备页连接", true);
+        Ui.clickable(btn, () -> host.switchTab(2));
+        LinearLayout.LayoutParams blp = Ui.wrap();
+        blp.topMargin = Ui.dp(ctx, 12);
+        col.addView(btn, blp);
+        addCard(null, col);
+    }
 
-        if (settingsCategory == 2) {
-        // Vendor permission center (HyperOS / ColorOS / HarmonyOS / OriginOS)
+    // ---- permissions -------------------------------------------------------
+    private void buildPermissionsPage() {
         LinearLayout pc = Ui.column(ctx);
         boolean hyperOs = PodRuntime.isHyperOs();
         boolean colorOs = PodRuntime.isColorOs();
@@ -280,11 +494,11 @@ public final class SettingsPage extends Page {
         LinearLayout.LayoutParams hlp = Ui.matchWrap();
         hlp.topMargin = Ui.dp(ctx, 8);
         pc.addView(hint, hlp);
-        addCard(PodRuntime.phoneOsLabel() + " 权限与保活", pc);
-        }
+        addCard(null, pc);
+    }
 
-        if (settingsCategory == 0) {
-        // GitHub release update card
+    // ---- software update ---------------------------------------------------
+    private void buildUpdatePage() {
         LinearLayout up = Ui.column(ctx);
         updStatus = Ui.text(ctx, "", 15, ctx.getColor(R.color.text), true);
         up.addView(updStatus);
@@ -339,36 +553,61 @@ public final class SettingsPage extends Page {
         });
         swWifiOnlyUpdate = lastSwitch(ur3);
         up.addView(ur3);
-        addCard("软件更新（GitHub Releases）", up);
+        addCard(null, up);
+    }
 
-        // developer mode
+    // ---- developer ---------------------------------------------------------
+    private void buildDeveloperPage(PodRuntime.Connection conn) {
         LinearLayout dev = Ui.column(ctx);
         View dr = Ui.switchItem(ctx, "开发者模式", "显示极客遥测条与诊断入口；一键导出运行状态、最近事件、崩溃记录和协议帧，便于排查问题（不上传数据）", rt.developerMode(), on -> {
             if (!binding) rt.setDeveloperMode(on);
         });
         swDevMode = lastSwitch(dr);
         dev.addView(dr);
-        dev.addView(Ui.divider(ctx));
+        addSeparated(dev, Ui.item(ctx, "刷新当前耳机数据", "立即向耳机请求一次状态（通常无需手动操作）", "刷新", false,
+                conn == PodRuntime.Connection.CONNECTED, () -> rt.refresh()));
         addSeparated(dev, Ui.item(ctx, "导出诊断日志", "自动隐藏序列号与蓝牙地址中间位，不含 IRK/ENC 密钥", "导出", false, true, host::exportDiagnostics));
         addSeparated(dev, Ui.item(ctx, "数据包日志", "AirPods 收发的十六进制帧", "查看", false, true, host::showLogDialog));
         if (rt.developerMode()) {
             addSeparated(dev, Ui.item(ctx, "最近诊断事件", "连接、协议、固件与更新关键事件（内存 240 条）", "查看", false, true, this::showDiagEventsDialog));
         }
         TextView devHint = Ui.text(ctx, rt.developerMode()
-                ? "开发者模式已开启：设备页顶部会显示实时遥测条（链路/模式/电量/固件/更新时间）。遇到问题请点击“导出”，把复制的文本或分享内容发给开发者。"
+                ? "开发者模式已开启：页面顶部会显示实时遥测条（链路/模式/电量/固件/更新时间）。遇到问题请点击“导出”，把复制的文本或分享内容发给开发者。"
                 : "遇到闪退、连不上或功能异常时，开启开发者模式并导出诊断日志发给开发者即可定位问题。", 12, ctx.getColor(R.color.sub), false);
         devHint.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams dhlp = Ui.matchWrap();
         dhlp.topMargin = Ui.dp(ctx, 6);
         dev.addView(devHint, dhlp);
-        addCard("开发者", dev);
+        addCard(null, dev);
+    }
 
+    // ---- about -------------------------------------------------------------
+    private void buildAboutPage() {
         LinearLayout about = Ui.column(ctx);
         about.addView(Ui.kv(ctx, "听澜 TingLan", appVersion()));
-        TextView desc = Ui.text(ctx, "Java 原生协议核心 + 原生界面；免 root 直连 AirPods、小米/Redmi 耳机，并以系统音频 + 标准 BLE 管理 OPPO / 华为 / vivo 等第三方耳机。耳机数据只保存在本机；仅在你主动检查固件或更新时联网访问 Apple 支持页、公开固件表与 GitHub Releases，不上传任何数据。", 12, ctx.getColor(R.color.sub), false);
+        about.addView(Ui.divider(ctx));
+        about.addView(Ui.item(ctx, "新手引导", "重新查看连接、权限与首次使用流程", "查看", false, true, this::replayOnboarding));
+        about.addView(Ui.divider(ctx));
+        about.addView(Ui.item(ctx, "使用指南", "连接、权限、媒体控制与固件升级说明", "查看", false, true, this::showGuideDialog));
+        about.addView(Ui.divider(ctx));
+        about.addView(Ui.item(ctx, "隐私与数据", "数据只保存在本机；了解哪些场景会联网", "查看", false, true, this::showPrivacyDialog));
+        about.addView(Ui.divider(ctx));
+        about.addView(Ui.item(ctx, "许可与合规", "源码可用协议、商标与非关联声明", "查看", false, true, this::showLicenseDialog));
+        TextView desc = Ui.text(ctx, "免 root 的蓝牙耳机管理工具：AirPods / Beats、小米 / Redmi 深度控制，以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 管理。本地优先，无账号、无广告。", 12, ctx.getColor(R.color.sub), false);
         desc.setLineSpacing(0f, 1.2f);
-        about.addView(desc);
-        addCard("关于", about);
+        LinearLayout.LayoutParams dlp = Ui.matchWrap();
+        dlp.topMargin = Ui.dp(ctx, 8);
+        about.addView(desc, dlp);
+        addCard(null, about);
+    }
+
+    private void replayOnboarding() {
+        try {
+            android.content.Intent i = new android.content.Intent(ctx, com.podbridge.app.OnboardingActivity.class);
+            i.putExtra("replay", true);
+            ctx.startActivity(i);
+        } catch (Throwable t) {
+            host.toast("无法打开新手引导");
         }
     }
 
@@ -484,7 +723,7 @@ public final class SettingsPage extends Page {
             toneVolSlider = Ui.slider(ctx, "入盒提示音音量", 0, 100, toneVol, v -> rt.apply(Controls.IN_CASE_TONE_VOLUME, v));
             mv.addView(toneVolSlider.view);
         }
-        addCard("麦克风与音量", mv);
+        addCollapsibleCard("麦克风与音量", mv, "mic", false, foldState);
 
         byte[] aid = st.control(Controls.HEARING_AID);
         if (aid != null) {
@@ -506,7 +745,7 @@ public final class SettingsPage extends Page {
             });
             aidEnabledSwitch = lastSwitch(row2);
             hc.addView(row2);
-            addCard("助听与听力", hc);
+            addCollapsibleCard("助听与听力", hc, "hearing", false, foldState);
         }
 
         buildAppleAttSection(st);
@@ -558,7 +797,7 @@ public final class SettingsPage extends Page {
             applyRow.setPadding(0, Ui.dp(ctx, 6), 0, Ui.dp(ctx, 2));
             applyRow.addView(Ui.item(ctx, null, null, "应用", true, true, () -> rt.setEq(eqOn[0], eqVals[0], eqVals[1], eqVals[2])));
             eqc.addView(applyRow);
-            addCard("均衡器", eqc);
+            addCollapsibleCard("均衡器", eqc, "eq", false, foldState);
         }
 
         if (st.hasPme) {
@@ -578,7 +817,7 @@ public final class SettingsPage extends Page {
             });
             toneMediaSwitch = lastSwitch(row2);
             tc.addView(row2);
-            addCard("音调增强", tc);
+            addCollapsibleCard("音调增强", tc, "tone", false, foldState);
         }
 
         List<Integer> unknown = unknownControlIds(st);
@@ -607,7 +846,7 @@ public final class SettingsPage extends Page {
                     addSeparated(uc, Ui.kv(ctx, title, "值 " + v));
                 }
             }
-            if (uc.getChildCount() > 0) addCard("高级控制（设备上报）", uc);
+            if (uc.getChildCount() > 0) addCollapsibleCard("高级控制（设备上报）", uc, "unknown", false, foldState);
         }
 
     }
@@ -641,7 +880,7 @@ public final class SettingsPage extends Page {
             LinearLayout.LayoutParams lp = Ui.matchWrap();
             lp.topMargin = Ui.dp(ctx, 8);
             col.addView(attStatus, lp);
-            addCard("AirPods 高级音频（ATT）", col);
+            addCollapsibleCard("AirPods 高级音频（ATT）", col, "att", false, foldState);
             return;
         }
         if (!rt.attAvailable()) {
@@ -656,7 +895,7 @@ public final class SettingsPage extends Page {
             LinearLayout.LayoutParams blp = Ui.wrap();
             blp.topMargin = Ui.dp(ctx, 8);
             col.addView(attRetryBtn, blp);
-            addCard("AirPods 高级音频（ATT）", col);
+            addCollapsibleCard("AirPods 高级音频（ATT）", col, "att", false, foldState);
             return;
         }
 
@@ -807,7 +1046,7 @@ public final class SettingsPage extends Page {
         elp.topMargin = Ui.dp(ctx, 8);
         col.addView(attErrorView, elp);
         lastAttValSig = attValueSignature(rt.attTransparency(), rt.attHearingAid());
-        addCard("AirPods 高级音频（ATT）", col);
+        addCollapsibleCard("AirPods 高级音频（ATT）", col, "att", false, foldState);
     }
 
     private static String attValueSignature(AppleAtt.TransparencySettings ts, AppleAtt.HearingAidSettings hs) {
@@ -1014,9 +1253,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "1.0.3" : v;
+            return v == null ? "2.0.0" : v;
         } catch (Throwable e) {
-            return "1.0.3";
+            return "2.0.0";
         }
     }
 
@@ -1053,7 +1292,7 @@ public final class SettingsPage extends Page {
         syncSwitch(swIsland, rt.island());
         if (appearanceSeg != null) appearanceSeg.select(Math.max(0, Math.min(2, rt.appearance())));
         if (accentChoice != null) accentChoice.setSelected(Math.max(0, Math.min(5, rt.accent())));
-        if (bgChoice != null) bgChoice.setSelected(Math.max(0, Math.min(4, rt.backgroundStyle())));
+        if (bgChoice != null) bgChoice.setSelected(Math.max(0, Math.min(5, displayBgIndex(rt.backgroundStyle()))));
         if (lowBatterySlider != null) lowBatterySlider.bind(rt.lowBatteryThreshold());
         bindUpdateCard();
 
@@ -1198,6 +1437,76 @@ public final class SettingsPage extends Page {
         syncSwitch(swAutoDownloadUpdate, updater.autoDownload());
         syncSwitch(swWifiOnlyUpdate, updater.wifiOnly());
         syncSwitch(swDevMode, rt.developerMode());
+    }
+
+    private static int displayBgIndex(int style) {
+        // stored 4 = custom photo, stored 5 = aurora; UI orders aurora before photo
+        if (style == 4) return 5;
+        if (style == 5) return 4;
+        return style;
+    }
+
+    private static int blendColor(int from, int to, float t) {
+        float f = Math.max(0f, Math.min(1f, t));
+        int r = (int) (android.graphics.Color.red(from) + (android.graphics.Color.red(to) - android.graphics.Color.red(from)) * f);
+        int g = (int) (android.graphics.Color.green(from) + (android.graphics.Color.green(to) - android.graphics.Color.green(from)) * f);
+        int b = (int) (android.graphics.Color.blue(from) + (android.graphics.Color.blue(to) - android.graphics.Color.blue(from)) * f);
+        return android.graphics.Color.rgb(r, g, b);
+    }
+
+    private void showGuideDialog() {
+        showInfoDialog("使用指南",
+                "连接耳机\n"
+                + "• 首次使用：打开“连接”页 → 扫描附近耳机（或选择已配对耳机）→ 在系统弹窗点“配对”。\n"
+                + "• 权限：Android 需要“附近的设备”和定位权限；HyperOS / ColorOS 等系统建议在“权限”页开启自启动与后台弹出。\n"
+                + "• AirPods / Beats、小米 / Redmi 支持完整控制；OPPO / 华为 / vivo 等使用系统音频 + 标准 BLE（电量、设备信息、媒体控制、重命名）。\n\n"
+                + "日常使用\n"
+                + "• 降噪、音效、触控与更多设置按品牌分栏放在“设备”页；未连接时可直接重新连接上次耳机。\n"
+                + "• 媒体控制需要开启通知使用权；耳机自带触控仍由系统处理。\n"
+                + "• 低电量提醒、开盖弹窗、灵动岛与桌面小组件可在“设置 → 使用偏好”中调整。\n\n"
+                + "固件与数据\n"
+                + "• 固件仅做版本对照与官方升级指引，不下载、不刷写；请使用对应品牌官方 App 完成升级。\n"
+                + "• 耳机数据只保存在本机；仅在检查固件或更新时联网，不上传数据。");
+    }
+
+    private void showLicenseDialog() {
+        showInfoDialog("许可与合规",
+                "听澜 TingLan 采用 TingLan Source-Available License 1.0：\n"
+                + "• 协议主体为 Apache License 2.0，并附加 Part B 条款：禁止 Anthropic / Claude 及其关联产品、模型、插件、MCP、爬虫与代理通道读取、下载、训练或使用本仓库及衍生内容。\n"
+                + "• 本协议属于源码可用（Source-Available），并非 OSI 认可的开源协议。\n\n"
+                + "商标与非关联声明：\n"
+                + "• AirPods、Beats、Apple 是 Apple Inc. 的商标；小米、Redmi、POCO、OPPO、OnePlus、realme、华为、荣耀、vivo、iQOO 等归各自权利人所有。\n"
+                + "• 本应用为个人开发的第三方兼容工具，与上述品牌及关联公司无任何隶属、授权或合作关系。\n\n"
+                + "完整条款见仓库 LICENSE、NOTICE、TRADEMARKS.md 与 LEGAL.md。");
+    }
+
+    private void showPrivacyDialog() {
+        showInfoDialog("隐私与数据",
+                "听澜不收集、不上传任何个人信息或耳机数据。\n\n"
+                + "• 本机保存：耳机名称、配对档案（含连接密钥，仅本机）、偏好设置、电量历史、心率记录（如有）与诊断日志。\n"
+                + "• 联网场景：检查固件目录（Apple 支持页 / 公开固件索引）与 GitHub Releases 更新；更新包下载后会校验 SHA-256、包名、版本与签名。\n"
+                + "• 导出诊断日志时会自动隐藏序列号与蓝牙地址中间位，不包含 IRK / ENC 密钥；是否发送由你决定。\n"
+                + "• 本应用为第三方兼容工具，与 Apple、小米、OPPO、华为、vivo 等品牌无关联。");
+    }
+
+    private void showInfoDialog(String title, String body) {
+        TextView tv = Ui.text(ctx, body, 13, ctx.getColor(R.color.text), false);
+        tv.setLineSpacing(0f, 1.25f);
+        tv.setTextIsSelectable(true);
+        ScrollView sv = new ScrollView(ctx);
+        int pad = Ui.dp(ctx, 18);
+        sv.setPadding(pad, pad / 2, pad, 0);
+        sv.addView(tv);
+        AlertDialog dialog = new AlertDialog.Builder(ctx)
+                .setTitle(title)
+                .setView(sv)
+                .setPositiveButton("关闭", null)
+                .create();
+        dialog.show();
+        try {
+            if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawableResource(R.drawable.shape_dialog);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void showDiagEventsDialog() {

@@ -1,3 +1,33 @@
+# 2.0.0 App 整体重构审查记录（2026-12-29）
+
+范围：原生 Android 全部 UI 层 + `PodRuntime` 新增能力；Flutter 仓库未改动（仍冻结在 1.0.0）。
+
+## 架构与业务流程变化
+
+- **导航**：`MainActivity` 4 Tab（首页/控制/设备/设置）；`Page.onBack()` 让设置子页拦截系统返回；`Host.openDeviceTab(index)` 与 `Host.openSettingsSubpage(id)` 提供跨页深链；首次启动由 `OnboardingActivity` 接管，完成后带 `tab` extra 回到 `MainActivity`。
+- **首页**：`HomePage` 基于 `PodRuntime` 快照做结构 key 重建 + 就地 bind；包含活跃设备主卡、快捷降噪/媒体、固件卡、电量趋势、已配对设备切换、更新横幅、体验优化卡；`AppUpdater.Listener` 在页面销毁时注销。
+- **设置中心**：`SettingsPage` 以 `settingsSubpage` 分派；所有原设置控件绑定逻辑保留在 `bind()` 统一处理，子页切换通过 `themeChanged()` 重建。
+- **设备中心**：`ConnectPage` 条件渲染状态卡；设备/扫描结果统一 `deviceRow`；权限、蓝牙、配对超时/回调逻辑未改动；成功后跳转控制页（tab 1）。
+- **数据**：`BatterySample` 增加可选 `address`，`batteryHistoryFor(addr, includeLegacy)` 按设备过滤；`recordBatteryValues` 去重逻辑包含地址；小米/第三方电量发布点写入历史；旧 JSON 无 `a` 字段兼容。
+- **命名**：`renameXiaomi` 以 `xiaomi.name.<ADDRESS>` 持久化并尝试写入系统别名；`handleXiaomiReady` 优先使用自定义名称，避免被设备上报名称覆盖。
+- **低电量**：`checkThirdPartyLowBattery` 复用 `lowBatteryThreshold()` 与 `PodNotify.alert`，连接/权限刷新时重置触发状态。
+- **首启引导**：`OnboardingActivity` 不导出；权限请求使用独立 requestCode；`onBackPressed` 在引导内回退步骤；完成后写入 `onboarding.done`。
+
+## 风险点与确认
+
+- `Ui.clickable` 增加 `OnTouchListener` 做按压缩放并返回 false，不拦截点击与滚动；已验证首页/设置滚动正常。
+- 首页主卡 `StageWavesView` 与 `BatteryRingView` 的 ValueAnimator 均在 `onDetachedFromWindow` 取消，避免页面销毁后泄漏；`BatteryRingView` 数值变化动画 520ms、充电状态变化时不延迟。
+- `Page.applyCardBackground` 给卡片设置 0.9dp elevation；玻璃/实心背景均复用同一路径，折叠卡也复用。
+- 背景样式兼容：原 `4 = 相册图片` 保持存储值不变，新 `5 = 极光`；UI 显示顺序把极光放前、相册图片映射到 index 5，避免旧用户自定义背景被改义。
+- `MainActivity` 首启判断：仅 release 无 extra 且 `onboarding.done=false` 才强制引导；debug 的 preview/demo/tab/updateFeed/debugFrame 跳过；`--ez onboarding true` 强制进入；replay 不重置完成标记。
+- 未验证边界：真机蓝牙链路、HyperOS 权限页跳转、系统安装器更新、通知使用权真实媒体会话（模拟器无真实蓝牙耳机与媒体会话）；以上仍沿用 1.0.x 已通过代码路径，但需真机回归确认。
+
+## 验证
+
+- Java 67 + Rust 86+1 通过；2.0.0 release APK 生成并通过签名校验。
+- 模拟器（nwsim35 API 35）第一轮：全新安装三步引导（截图核对三页文案/布局）、引导完成跳转首页与设备页、首页未连接/连接三品牌、设备中心两种权限态、设置中心 + 外观/耳机/权限/关于子页、主题色切换实时预览、深色模式、小米重命名保存；logcat 无 `FATAL EXCEPTION` / `E TingLan`。
+- 第二轮：2.0.0 release 覆盖安装后清除数据验证全新引导 → 前往设备页；首页 AirPods 媒体按钮（通知使用权授予后）+ 查找耳机跳转；无崩溃。
+
 # 1.0.0 代码审查与业务流程分析
 
 审查范围：`app/` 原生 Android 全部源码、`build.sh` / `test.sh`、清单与资源、1.0.0 新增文档；

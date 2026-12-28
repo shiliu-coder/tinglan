@@ -346,9 +346,16 @@ public final class PodRuntime {
     public static final class BatterySample {
         public final long t;
         public final int left, right, single, caseLevel; // -1 = not present
+        /** Bluetooth address of the device this sample belongs to; null for legacy samples. */
+        public final String address;
 
         BatterySample(long t, int left, int right, int single, int caseLevel) {
+            this(t, null, left, right, single, caseLevel);
+        }
+
+        BatterySample(long t, String address, int left, int right, int single, int caseLevel) {
             this.t = t;
+            this.address = address;
             this.left = left;
             this.right = right;
             this.single = single;
@@ -516,6 +523,7 @@ public final class PodRuntime {
     private long xUpdatedAt;
     private ScheduledFuture<?> xiaomiPoll;
     private volatile boolean xiaomiBatteryAlerted;
+    private volatile boolean tpBatteryAlerted;
 
     // ---- third-party earbuds (OPPO/HUAWEI/vivo, standard BLE GATT) ---------
     private volatile boolean thirdPartyMode;
@@ -2727,7 +2735,11 @@ public final class PodRuntime {
 
     private void xiaomiPublish() {
         try {
-            if (!demoMode && connection == Connection.CONNECTED) checkXiaomiLowBattery();
+            if (!demoMode && xiaomiMode && connection == Connection.CONNECTED) {
+                XiaomiState snap = xiaomiSnap;
+                if (snap != null) recordBatteryValues(address, snap.left, snap.right, -1, snap.caseLevel);
+                checkXiaomiLowBattery();
+            }
         } catch (Throwable t) {
             Log.w(TAG, "xiaomi low battery: " + t);
         }
@@ -2838,7 +2850,8 @@ public final class PodRuntime {
         postSession(this::teardownSession);
         synchronized (xiaomiLock) {
             xError = null;
-            if (xName == null || xName.isEmpty()) xName = prefStr(KEY_NAME, "小米耳机");
+            String customName = customXiaomiName(target);
+            xName = (customName != null && !customName.isEmpty()) ? customName : prefStr(KEY_NAME, "小米耳机");
             xRinging = false;
             xNoise = -1;
             xNoiseLevel = -1;
@@ -2905,13 +2918,18 @@ public final class PodRuntime {
         connection = Connection.CONNECTED;
         error = null;
         reconnectAttempt = 0;
+        String customName = customXiaomiName(address);
         synchronized (xiaomiLock) {
             xError = null;
             xRinging = false;
             applyXiaomiLocked(info, config);
+            if (customName != null && !customName.isEmpty()) xName = customName;
             xiaomiSnap = buildXiaomiLocked();
         }
-        if (info != null && info.name != null && !info.name.isEmpty()) {
+        if (customName != null && !customName.isEmpty()) {
+            prefs.edit().putString(KEY_NAME, customName).apply();
+            rememberProfile(address, customName, null, null);
+        } else if (info != null && info.name != null && !info.name.isEmpty()) {
             prefs.edit().putString(KEY_NAME, info.name).apply();
             rememberProfile(address, info.name, null, null);
         }
@@ -3242,6 +3260,7 @@ public final class PodRuntime {
         address = target;
         connection = Connection.CONNECTING;
         thirdPartyMode = true;
+        tpBatteryAlerted = false;
         thirdPartyBrand = Brands.key(brand);
         if (xiaomiMode) {
             xiaomiMode = false;
@@ -3392,8 +3411,27 @@ public final class PodRuntime {
             }
             thirdPartySnap = buildThirdPartyLocked();
         }
+        if (!demoMode) {
+            recordBatteryValues(address, -1, -1, percent, -1);
+            checkThirdPartyLowBattery(percent);
+        }
         if (thirdPartyPollRunnable == null) scheduleThirdPartyPoll();
         publishThirdParty();
+    }
+
+    private void checkThirdPartyLowBattery(int percent) {
+        int threshold = lowBatteryThreshold();
+        if (threshold <= 0) {
+            tpBatteryAlerted = false;
+            return;
+        }
+        if (percent <= threshold && !tpBatteryAlerted) {
+            tpBatteryAlerted = true;
+            ThirdPartyState ts = thirdPartySnap;
+            PodNotify.alert(app, ts == null ? "耳机" : ts.displayName(), "耳机电量 " + percent + "%，请注意充电");
+        } else if (percent > threshold + 5 && tpBatteryAlerted) {
+            tpBatteryAlerted = false;
+        }
     }
 
     private void handleThirdPartyExtendedInfo(long gen, String softwareRevision, String systemId, String pnpId) {
@@ -3494,6 +3532,47 @@ public final class PodRuntime {
             PodService.stop(app);
         }
         publishThirdParty();
+    }
+
+    private static String xiaomiNameKey(String addr) {
+        return "xiaomi.name." + (addr == null ? "" : addr.toUpperCase(Locale.ROOT));
+    }
+
+    private String customXiaomiName(String addr) {
+        if (addr == null || addr.isEmpty()) return null;
+        String n = prefStr(xiaomiNameKey(addr), null);
+        return n == null || n.trim().isEmpty() ? null : n.trim();
+    }
+
+    /** App-side display name for Xiaomi earbuds (also attempts to sync the system Bluetooth alias). */
+    public void renameXiaomi(String name) {
+        if (!xiaomiMode) return;
+        String trimmed = name == null ? "" : name.trim();
+        if (trimmed.isEmpty()) return;
+        final String addr = address != null && !address.isEmpty() ? address : prefStr(KEY_ADDRESS, null);
+        boolean aliasOk = false;
+        try {
+            BluetoothAdapter a = adapter();
+            if (a != null && addr != null && !addr.isEmpty() && !addr.startsWith("DEMO")) {
+                aliasOk = HiddenApi.setAlias(a.getRemoteDevice(addr), trimmed);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (addr != null && !addr.isEmpty()) {
+            prefs.edit().putString(xiaomiNameKey(addr), trimmed).putString(KEY_NAME, trimmed).apply();
+            rememberProfile(addr, trimmed, null, null);
+        }
+        synchronized (xiaomiLock) {
+            xName = trimmed;
+            xiaomiSnap = buildXiaomiLocked();
+        }
+        if (!aliasOk && !demoMode) {
+            try {
+                Toast.makeText(app, "已在本应用重命名（系统蓝牙别名可能需手动修改）", Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) {
+            }
+        }
+        xiaomiPublish();
     }
 
     public void renameThirdParty(String name) {
@@ -4361,6 +4440,7 @@ public final class PodRuntime {
         prefs.edit().putInt(KEY_LOW_BATTERY, Math.max(0, Math.min(50, v))).apply();
         batteryAlerted = false;
         xiaomiBatteryAlerted = false;
+        tpBatteryAlerted = false;
         notifyChanged();
     }
 
@@ -4605,6 +4685,15 @@ public final class PodRuntime {
         String saved = prefStr(KEY_ADDRESS, null);
         if (saved == null || saved.isEmpty()) return;
         if (connection != Connection.DISCONNECTED) return;
+        userDisconnected = false;
+        connect(saved);
+    }
+
+    /** Manual "reconnect last earbuds" action used by the device page welcome card. */
+    public void reconnectSaved() {
+        if (demoMode || connection == Connection.CONNECTING || connection == Connection.CONNECTED) return;
+        String saved = prefStr(KEY_ADDRESS, null);
+        if (saved == null || saved.isEmpty()) return;
         userDisconnected = false;
         connect(saved);
     }
@@ -5093,6 +5182,10 @@ public final class PodRuntime {
             renameThirdParty(name);
             return;
         }
+        if (xiaomiMode) {
+            renameXiaomi(name);
+            return;
+        }
         if (demoMode) {
             String trimmed = name == null ? "" : name.trim();
             Session.State st = state.copy();
@@ -5311,7 +5404,9 @@ public final class PodRuntime {
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
-                out.add(new BatterySample(o.optLong("t", 0), o.optInt("l", -1), o.optInt("r", -1), o.optInt("s", -1), o.optInt("c", -1)));
+                String addr = o.has("a") ? o.optString("a", null) : null;
+                out.add(new BatterySample(o.optLong("t", 0), addr, o.optInt("l", -1), o.optInt("r", -1),
+                        o.optInt("s", -1), o.optInt("c", -1)));
             }
         } catch (Throwable ignored) {
         }
@@ -5320,23 +5415,52 @@ public final class PodRuntime {
         return cachedHistory;
     }
 
+    /**
+     * Battery history for one earbud model. New samples carry their Bluetooth
+     * address so AirPods / Xiaomi / third-party histories never mix; legacy
+     * entries without an address are only shown for AirPods.
+     */
+    public synchronized List<BatterySample> batteryHistoryFor(String addr, boolean includeLegacy) {
+        List<BatterySample> all = batteryHistory();
+        if (demoMode || addr == null || addr.isEmpty()) return all;
+        List<BatterySample> out = new ArrayList<>();
+        for (BatterySample b : all) {
+            if (b.address == null || b.address.isEmpty()) {
+                if (includeLegacy) out.add(b);
+            } else if (b.address.equalsIgnoreCase(addr)) {
+                out.add(b);
+            }
+        }
+        return out;
+    }
+
     private synchronized void recordBattery(Session.State st) {
         int l = st.batteryLeft != null ? st.batteryLeft.level : -1;
         int r = st.batteryRight != null ? st.batteryRight.level : -1;
         int s = st.batterySingle != null ? st.batterySingle.level : -1;
         int c = st.batteryCase != null ? st.batteryCase.level : -1;
+        recordBatteryValues(address, l, r, s, c);
+    }
+
+    private synchronized void recordBatteryValues(String addr, int l, int r, int s, int c) {
+        if (demoMode) return;
         if (l < 0 && r < 0 && s < 0 && c < 0) return;
         List<BatterySample> list = new ArrayList<>(batteryHistory());
         long now = System.currentTimeMillis();
         BatterySample last = list.isEmpty() ? null : list.get(list.size() - 1);
-        if (last != null && last.left == l && last.right == r && last.single == s && last.caseLevel == c && now - last.t < 60000) return;
-        list.add(new BatterySample(now, l, r, s, c));
+        boolean sameAddr = last != null && (last.address == null
+                ? (addr == null || addr.isEmpty())
+                : last.address.equalsIgnoreCase(addr));
+        if (last != null && sameAddr && last.left == l && last.right == r && last.single == s
+                && last.caseLevel == c && now - last.t < 60000) return;
+        list.add(new BatterySample(now, addr == null || addr.isEmpty() ? null : addr, l, r, s, c));
         while (list.size() > 500 || (!list.isEmpty() && now - list.get(0).t > 7L * 24 * 3600 * 1000)) list.remove(0);
         JSONArray arr = new JSONArray();
         for (BatterySample b : list) {
             try {
                 JSONObject o = new JSONObject();
                 o.put("t", b.t);
+                if (b.address != null && !b.address.isEmpty()) o.put("a", b.address);
                 if (b.left >= 0) o.put("l", b.left);
                 if (b.right >= 0) o.put("r", b.right);
                 if (b.single >= 0) o.put("s", b.single);

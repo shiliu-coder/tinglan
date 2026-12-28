@@ -132,13 +132,30 @@ public final class Ui {
         return iv;
     }
 
-    /** Adds a click listener that gives haptic feedback and runs [action]. */
+    /** Adds a click listener that gives haptic feedback, a subtle press spring and runs [action]. */
     public static void clickable(View v, Runnable action) {
         v.setClickable(true);
         v.setFocusable(true);
         v.setOnClickListener(x -> {
             x.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
             action.run();
+        });
+        v.setOnTouchListener((view, event) -> {
+            switch (event.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    view.animate().cancel();
+                    view.animate().scaleX(0.965f).scaleY(0.965f).setDuration(90).start();
+                    break;
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    view.animate().cancel();
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(180)
+                            .setInterpolator(new android.view.animation.DecelerateInterpolator(1.8f)).start();
+                    break;
+                default:
+                    break;
+            }
+            return false;
         });
     }
 
