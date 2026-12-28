@@ -194,7 +194,7 @@ public abstract class Page {
         }
     }
 
-    protected void addCard(String title, View content) {
+    protected LinearLayout addCard(String title, View content) {
         boolean hasTitle = title != null && !title.isEmpty();
         if (hasTitle) container.addView(Ui.sectionHeader(ctx, title));
         LinearLayout card = Ui.column(ctx);
@@ -205,6 +205,7 @@ public abstract class Page {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(Ui.dp(ctx, 16), hasTitle ? 0 : Ui.dp(ctx, 10), Ui.dp(ctx, 16), Ui.dp(ctx, 4));
         container.addView(card, lp);
+        return card;
     }
 
     /**

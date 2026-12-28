@@ -48,6 +48,7 @@ public final class HomePage extends Page {
     private boolean batMulti;
     private SegmentedControl modeSeg;
     private TextView findAction;
+    private TextView mediaInfo;
     private LinearLayout modeBox;
 
     // battery trend
@@ -253,6 +254,7 @@ public final class HomePage extends Page {
         batMulti = false;
         modeSeg = null;
         findAction = null;
+        mediaInfo = null;
         modeBox = null;
         sparkView = null;
         historySub = null;
@@ -629,15 +631,23 @@ public final class HomePage extends Page {
         row.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams lp = Ui.matchWrap();
         lp.topMargin = Ui.dp(ctx, 12);
-        row.addView(Ui.text(ctx, "媒体控制", 11.5f, ctx.getColor(R.color.sub), true), Ui.weight());
+        LinearLayout mcol = Ui.column(ctx);
+        mcol.addView(Ui.text(ctx, "媒体控制", 11.5f, ctx.getColor(R.color.sub), true));
         if (hasNotificationAccess()) {
-            row.addView(mediaButton(R.drawable.ic_media_prev, () -> rt.mediaPrevious()));
-            View play = mediaButton(R.drawable.ic_media_playpause, () -> rt.mediaPlayPause());
+            mediaInfo = Ui.text(ctx, "控制手机当前媒体播放", 11, ctx.getColor(R.color.text3), false);
+            mediaInfo.setSingleLine(true);
+            mediaInfo.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            mcol.addView(mediaInfo);
+        }
+        row.addView(mcol, Ui.weight());
+        if (hasNotificationAccess()) {
+            row.addView(mediaButton(R.drawable.ic_media_prev, "上一首", () -> rt.mediaPrevious()));
+            View play = mediaButton(R.drawable.ic_media_playpause, "播放或暂停", () -> rt.mediaPlayPause());
             LinearLayout.LayoutParams plp = Ui.wrap();
             plp.setMarginStart(Ui.dp(ctx, 8));
             plp.setMarginEnd(Ui.dp(ctx, 8));
             row.addView(play, plp);
-            row.addView(mediaButton(R.drawable.ic_media_next, () -> rt.mediaNext()));
+            row.addView(mediaButton(R.drawable.ic_media_next, "下一首", () -> rt.mediaNext()));
         } else {
             TextView grant = Ui.button(ctx, "开启通知使用权", false);
             grant.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 5), Ui.dp(ctx, 12), Ui.dp(ctx, 5));
@@ -647,8 +657,9 @@ public final class HomePage extends Page {
         col.addView(row, lp);
     }
 
-    private View mediaButton(int iconRes, Runnable action) {
+    private View mediaButton(int iconRes, String desc, Runnable action) {
         FrameLayout box = new FrameLayout(ctx);
+        box.setContentDescription(desc);
         box.setBackground(Ui.rippleCapsule(ctx, Ui.accentSoftColor(ctx), ctx.getColor(R.color.ripple)));
         ImageView iv = Ui.icon(ctx, iconRes, 18, Ui.accentColor(ctx));
         FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(Ui.dp(ctx, 18), Ui.dp(ctx, 18), Gravity.CENTER);
@@ -1083,6 +1094,10 @@ public final class HomePage extends Page {
                 int idx = selectedModeIndex(st);
                 if (idx >= 0) modeSeg.select(idx);
             }
+        }
+        if (mediaInfo != null) {
+            String np = rt.mediaNowPlaying();
+            syncText(mediaInfo, np == null || np.isEmpty() ? "控制手机当前媒体播放" : np);
         }
         bindHistory();
         bindFirmware();

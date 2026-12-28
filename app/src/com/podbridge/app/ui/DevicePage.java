@@ -80,6 +80,7 @@ public final class DevicePage extends Page {
     private TextView historySub;
     private float[] historyValues;
     private boolean findActive;
+    private View findCardView;
     private TextView findLabel;
     private SignalBarsView signalBars;
     private AppleSwitch earAutoSwitch;
@@ -140,7 +141,8 @@ public final class DevicePage extends Page {
     /** Jump to a brand tab from another page (Home / Settings quick links). */
     public void setDeviceTab(int index) {
         if (index < 0) index = 0;
-        deviceTab = index;
+        final int targetTab = index;
+        deviceTab = targetTab;
         themeChanged();
         container.setAlpha(0f);
         container.setTranslationY(Ui.dp(ctx, 10));
@@ -148,7 +150,11 @@ public final class DevicePage extends Page {
                 .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
         scroll.post(() -> {
             try {
-                scroll.scrollTo(0, 0);
+                if (targetTab == 0 && rt.isFinding() && !rt.xiaomiMode() && !rt.thirdPartyMode() && findCardView != null) {
+                    scroll.smoothScrollTo(0, Math.max(0, findCardView.getTop() - Ui.dp(ctx, 56)));
+                } else {
+                    scroll.scrollTo(0, 0);
+                }
             } catch (Throwable ignored) {
             }
         });
@@ -310,6 +316,7 @@ public final class DevicePage extends Page {
         historySub = null;
         historyValues = null;
         findActive = false;
+        findCardView = null;
         findLabel = null;
         signalBars = null;
         earAutoSwitch = null;
@@ -522,7 +529,7 @@ public final class DevicePage extends Page {
                 });
                 fc.addView(idle.view);
             }
-            addCard("查找耳机", fc);
+            findCardView = addCard("查找耳机", fc);
         } else if (deviceTab == 1) {
             buildHeartRateCard(st);
         } else {

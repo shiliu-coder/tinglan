@@ -4,6 +4,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.media.AudioManager;
+import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
@@ -108,6 +109,27 @@ final class MediaKeys {
             return false;
         } catch (Throwable e) {
             return false;
+        }
+    }
+
+    /** Current media title/artist for the home media row; null when unavailable. */
+    static String nowPlaying(Context ctx) {
+        try {
+            MediaSessionManager msm = (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (msm == null) return null;
+            ComponentName listener = new ComponentName(ctx, PodNotificationListener.class);
+            List<MediaController> sessions = msm.getActiveSessions(listener);
+            MediaController controller = pickController(sessions);
+            if (controller == null) return null;
+            MediaMetadata md = controller.getMetadata();
+            if (md == null) return null;
+            CharSequence title = md.getText(MediaMetadata.METADATA_KEY_TITLE);
+            CharSequence artist = md.getText(MediaMetadata.METADATA_KEY_ARTIST);
+            if (title == null || title.length() == 0) return null;
+            if (artist == null || artist.length() == 0) return title.toString();
+            return title + " — " + artist;
+        } catch (Throwable t) {
+            return null;
         }
     }
 
