@@ -1437,6 +1437,15 @@ public final class CoreTests {
             eq(XiaomiProtocol.swimLengthValue(255), null, "swim custom not writable");
             eq(XiaomiProtocol.swimLengthName(2), "50 米", "swim name");
 
+            eq(XiaomiProtocol.noiseLevelValues(XiaomiProtocol.NOISE_ANC)[3], 4, "ANC wind resistance level code");
+            eq(XiaomiProtocol.noiseLevelValues(XiaomiProtocol.NOISE_TRANSPARENCY)[3], 3, "transparency voice+ level code");
+            eq(XiaomiProtocol.noiseLevelNames(XiaomiProtocol.NOISE_ANC)[3], "抗风噪", "ANC wind name");
+            eq(XiaomiProtocol.noiseLevelNames(XiaomiProtocol.NOISE_TRANSPARENCY)[3], "增强人声+", "transparency voice+ name");
+            eq(XiaomiProtocol.noiseLevelIndex(XiaomiProtocol.NOISE_ANC, 4), 3, "ANC wind index");
+            eq(XiaomiProtocol.noiseLevelIndex(XiaomiProtocol.NOISE_ANC, 3), -1, "ANC voice+ not supported");
+            ok(XiaomiProtocol.isNoiseLevelSupported(XiaomiProtocol.NOISE_TRANSPARENCY, 3), "transparency level 3 supported");
+            ok(!XiaomiProtocol.isNoiseLevelSupported(XiaomiProtocol.NOISE_OFF, 0), "off has no levels");
+            ok(!XiaomiProtocol.isNoiseLevelSupported(XiaomiProtocol.NOISE_ANC, 9), "unknown level rejected");
             XiaomiProtocol.CustomEq ceq = XiaomiProtocol.parseCustomEq(
                     hex("01 0A 0A 00 01 02 45 51 03 64 00 00 E8 03 02 A0 0F 83"));
             ok(ceq != null, "custom eq parsed");

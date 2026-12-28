@@ -568,6 +568,34 @@ public final class XiaomiProtocol {
         return new byte[]{(byte) slot, (byte) leftAction, (byte) rightAction};
     }
 
+    /** Documented noise-level codes per mode: ANC 0/1/2/4, transparency 0/1/2/3. */
+    public static final int[] NOISE_LEVELS_ANC = {0, 1, 2, 4};
+    public static final int[] NOISE_LEVELS_TRANSPARENCY = {0, 1, 2, 3};
+
+    public static int[] noiseLevelValues(int mode) {
+        return mode == NOISE_TRANSPARENCY ? NOISE_LEVELS_TRANSPARENCY : NOISE_LEVELS_ANC;
+    }
+
+    public static String[] noiseLevelNames(int mode) {
+        if (mode == NOISE_TRANSPARENCY) {
+            return new String[]{"标准", "增强人声", "增强环境音", "增强人声+"};
+        }
+        return new String[]{"均衡", "轻度", "深度", "抗风噪"};
+    }
+
+    public static int noiseLevelIndex(int mode, int level) {
+        int[] values = noiseLevelValues(mode);
+        for (int i = 0; i < values.length; i++) {
+            if (values[i] == level) return i;
+        }
+        return -1;
+    }
+
+    public static boolean isNoiseLevelSupported(int mode, int level) {
+        if (mode != NOISE_ANC && mode != NOISE_TRANSPARENCY) return false;
+        return noiseLevelIndex(mode, level) >= 0;
+    }
+
     /** Config id 11 value: [noiseMode, level]. Mode is switched via SET_TARGET_INFO, level via this write. */
     public static byte[] noiseLevelValue(int mode, int level) {
         return new byte[]{(byte) mode, (byte) Math.max(0, Math.min(255, level))};

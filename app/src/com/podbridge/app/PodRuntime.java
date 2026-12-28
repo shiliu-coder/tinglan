@@ -1559,14 +1559,19 @@ public final class PodRuntime {
     }
 
     public void xiaomiSetNoiseLevel(final int level) {
-        final int lv = Math.max(0, Math.min(2, level));
         if (demoMode) {
+            String err = null;
             synchronized (xiaomiLock) {
-                if (xNoise >= 0) xNoiseLevel = lv;
-                xError = null;
+                if (xNoise <= 0) err = "请先切换到降噪或通透模式，再调整等级";
+                else if (!XiaomiProtocol.isNoiseLevelSupported(xNoise, level)) err = "当前降噪模式不支持该等级";
+                else {
+                    xNoiseLevel = level;
+                    xError = null;
+                }
                 xUpdatedAt = System.currentTimeMillis();
                 xiaomiSnap = buildXiaomiLocked();
             }
+            if (err != null) setXiaomiError(err);
             xiaomiPublish();
             return;
         }
@@ -1586,10 +1591,15 @@ public final class PodRuntime {
                 xiaomiPublish();
                 return;
             }
+            if (!XiaomiProtocol.isNoiseLevelSupported(mode, level)) {
+                setXiaomiError("当前降噪模式不支持该等级");
+                xiaomiPublish();
+                return;
+            }
             String err = null;
             try {
                 XiaomiProtocol.Frame rsp = xiaomiClient.setConfig(XiaomiProtocol.CONFIG_NOISE_STATE,
-                        XiaomiProtocol.noiseLevelValue(mode, lv));
+                        XiaomiProtocol.noiseLevelValue(mode, level));
                 if (rsp.status() == XiaomiProtocol.STATUS_OK) {
                     int actualMode = mode;
                     int actualLevel = -1;
@@ -1605,7 +1615,7 @@ public final class PodRuntime {
                     } catch (Throwable ignored) {
                     }
                     if (!readBack) err = "设置降噪等级失败：设备未返回配置项 11 状态";
-                    else if (actualLevel != lv) err = "该机型不支持此降噪等级（读回 " + actualLevel + "）";
+                    else if (actualLevel != level) err = "该机型不支持此降噪等级（读回 " + actualLevel + "）";
                     synchronized (xiaomiLock) {
                         xNoise = actualMode;
                         xNoiseLevel = actualLevel;
@@ -3334,7 +3344,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "PodBridge/0.9.4 (Android)");
+            conn.setRequestProperty("User-Agent", "PodBridge/0.9.5 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);

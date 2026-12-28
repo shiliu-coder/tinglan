@@ -8,6 +8,13 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.9.5 小米降噪等级补全与模式切换刷新修正
+
+- **按模式补全等级选项**：降噪模式支持 均衡 / 轻度 / 深度 / 抗风噪（配置值 0/1/2/4），通透模式支持 标准 / 增强人声 / 增强环境音 / 增强人声+（配置值 0/1/2/3）；写入仍保持 `[mode, level]` 并读回校验，非法/不支持的等级在写入前拒绝。
+- **修正模式切换时等级控件不刷新**：设备页结构 key 原先只记录“有降噪模式/有降级等级”的布尔标记，直接 降噪 ↔ 通透 切换时不会重建等级控件，档位名称与取值会沿用旧模式；现在 key 包含实际 `noiseMode`，切换模式即重建对应的 4 档等级控件并正确选中当前读回值。
+- 测试：Java 61 项（新增两模式等级数组/名称/索引/合法性校验）+ Rust 86+1 全部通过；模拟器验证 降噪 4 档（含抗风噪）→ 直接切 通透 后标签变为 标准/增强人声/增强环境音/增强人声+ 并选中对应档位、无崩溃。真机回归仍待硬件连接。
+- 版本 0.9.5（versionCode 23）。
+
 ## 0.9.4 心率会话本地持久化与 CSV 导出
 
 - **上次会话持久化**：每新增 10 个实时心率样本把当前会话（最多保留最近 3600 条，约 1 小时）写入本地 `SharedPreferences`（`hr.last` / `hr.lastAt`）；关闭心率开关前强制保存；应用重启后恢复上次会话样本与保存时间。演示模式不写入磁盘，避免污染真实记录。
@@ -424,15 +431,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.9.4.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.9.5.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.9.4.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.4-debug.apk）
+                  # 产物：dist/PodBridge-v0.9.5.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.5-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -563,6 +570,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.9.5** — 小米降噪等级补齐 4 档（降噪 均衡/轻度/深度/抗风噪 0/1/2/4；通透 标准/增强人声/增强环境音/增强人声+ 0/1/2/3）+ 修复直接切换降噪↔通透时等级控件不刷新（key 纳入实际 noiseMode）；Java 61 项 + Rust 86+1；模拟器验证，真机回归待硬件。
 - **0.9.4** — 心率会话本地持久化（最近 3600 条/1 小时，重启恢复）+ 心率卡片上次记录摘要 + SAF CSV 导出（epoch_ms,time_iso,bpm，后台写入）；Java 61 项 + Rust 86+1；模拟器验证导出流程，真机回归待硬件。
 - **0.9.3** — 小米自定义均衡器（配置项 55）：解析设备报告（频点/增益/maxDb/名称），按段生成滑块，应用写入原始频点+编码增益并读回比较，支持重置；ALL_CONFIG_IDS 29 项；Java 61 项 + Rust 86+1；模拟器回归通过，真机回归待硬件。
 - **0.9.2** — 小米空间音频位域 (29，空间音频/头部追踪/音质偏好，保留虚拟环绕位)、个性化 HRTF 开关 (85/87)、泳池长度 (84)；ALL_CONFIG_IDS 扩至 28 项含基线回退；Java 61 项 + Rust 86+1；模拟器回归通过，真机回归待硬件。
