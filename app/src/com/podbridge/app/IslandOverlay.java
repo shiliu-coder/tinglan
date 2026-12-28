@@ -56,7 +56,8 @@ final class IslandOverlay {
             return;
         }
         boolean connected = rt.connection() == PodRuntime.Connection.CONNECTED;
-        boolean want = connected && rt.island() && !rt.appForeground() && Settings.canDrawOverlays(app);
+        // The island is AirPods-specific (AACP batteries/modes); hide it in Xiaomi RCSP mode.
+        boolean want = connected && rt.island() && !rt.appForeground() && Settings.canDrawOverlays(app) && !rt.xiaomiMode();
         if (!want) {
             hide();
             return;

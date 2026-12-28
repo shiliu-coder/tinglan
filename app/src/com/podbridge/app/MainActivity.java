@@ -122,6 +122,10 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             rt.setHeartRateEnabled(true);
             tab = 0;
         }
+        if (debuggable && intent != null && "xiaomi".equals(intent.getStringExtra("preview"))) {
+            rt.enableXiaomiDemoState();
+            tab = 0;
+        }
         if (debuggable && intent != null && intent.hasExtra("debugFrame")) injectDebugFrame(intent);
         if (debuggable && intent != null && "widgets".equals(intent.getStringExtra("preview"))) {
             setContentView(buildWidgetPreview());
@@ -162,6 +166,10 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             if (debuggable && "hr".equals(intent.getStringExtra("preview"))) {
                 if (rt.connection() != PodRuntime.Connection.CONNECTED) rt.enableDemoState();
                 rt.setHeartRateEnabled(true);
+                showTab(0, true);
+            }
+            if (debuggable && "xiaomi".equals(intent.getStringExtra("preview"))) {
+                rt.enableXiaomiDemoState();
                 showTab(0, true);
             }
             if (debuggable && intent.hasExtra("debugFrame")) injectDebugFrame(intent);

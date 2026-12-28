@@ -13,10 +13,12 @@ import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
 import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.Controls;
+import com.podbridge.app.core.Firmware;
 import com.podbridge.app.core.HeartRate;
 import com.podbridge.app.core.Messages;
 import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Session;
+import com.podbridge.app.core.XiaomiProtocol;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -84,6 +86,18 @@ public final class DevicePage extends Page {
     private final View[] hrZoneFill = new View[6];
     private final View[] hrZoneRest = new View[6];
 
+    // Xiaomi / Redmi / POCO page
+    private TextView xmStatus, xmName, xmSub, xmEar, xmError, xmFindBtn;
+    private final TextView[] xmBatVal = new TextView[3];
+    private final TextView[] xmBatHint = new TextView[3];
+    private final BatteryIconView[] xmBatIcons = new BatteryIconView[3];
+    private SegmentedControl xmNoiseSeg;
+    private Ui.Choices xmEqChoice;
+
+    // Firmware update card (AirPods or Xiaomi, one per page build)
+    private boolean fwIsXiaomi;
+    private TextView fwStatus, fwDetail, fwMsg, fwButton;
+
     public DevicePage(Host host) {
         super(host);
     }
@@ -91,6 +105,16 @@ public final class DevicePage extends Page {
     // ---- structure key -----------------------------------------------------
     @Override
     protected String key(Session.State st, PodRuntime.Connection conn) {
+        if (rt.xiaomiMode()) {
+            PodRuntime.XiaomiState xs = rt.xiaomi();
+            StringBuilder x = new StringBuilder("X|");
+            x.append(conn.ordinal());
+            x.append('|').append(xs.hasBattery() ? 'b' : '-');
+            x.append('|').append(xs.noiseMode >= 0 && conn == PodRuntime.Connection.CONNECTED ? 'n' : '-');
+            x.append('|').append(xs.eqPreset >= 0 && conn == PodRuntime.Connection.CONNECTED ? 'e' : '-');
+            x.append('|').append(xs.inEarRaw >= 0 ? 'i' : '-');
+            return x.toString();
+        }
         StringBuilder k = new StringBuilder();
         k.append(conn.ordinal());
         if (conn != PodRuntime.Connection.CONNECTED) {
@@ -183,8 +207,22 @@ public final class DevicePage extends Page {
         Arrays.fill(hrZoneCount, null);
         Arrays.fill(hrZoneFill, null);
         Arrays.fill(hrZoneRest, null);
+        xmStatus = xmName = xmSub = xmEar = xmError = xmFindBtn = null;
+        for (int i = 0; i < 3; i++) {
+            xmBatVal[i] = null;
+            xmBatHint[i] = null;
+            xmBatIcons[i] = null;
+        }
+        xmNoiseSeg = null;
+        xmEqChoice = null;
+        fwStatus = fwDetail = fwMsg = fwButton = null;
 
         addLargeTitle("设备");
+
+        if (rt.xiaomiMode()) {
+            rebuildXiaomi(conn);
+            return;
+        }
 
         if (conn != PodRuntime.Connection.CONNECTED) {
             LinearLayout col = Ui.column(ctx);
@@ -322,6 +360,8 @@ public final class DevicePage extends Page {
             }
             if (any) addCard("设备信息", ic);
         }
+
+        buildFirmwareCard(false);
 
         if (conn == PodRuntime.Connection.CONNECTED && (!st.connectedDevices.isEmpty() || st.audioSourceMac != null)) {
             LinearLayout mc = Ui.column(ctx);
@@ -626,6 +666,261 @@ public final class DevicePage extends Page {
         return String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60);
     }
 
+    // ---- Xiaomi / Redmi / POCO layout --------------------------------------
+    private void rebuildXiaomi(PodRuntime.Connection conn) {
+        PodRuntime.XiaomiState xs = rt.xiaomi();
+        if (conn != PodRuntime.Connection.CONNECTED) {
+            LinearLayout col = Ui.column(ctx);
+            xmStatus = Ui.text(ctx, conn == PodRuntime.Connection.CONNECTING ? "正在连接小米耳机…" : "未连接",
+                    20, ctx.getColor(R.color.text), true);
+            col.addView(xmStatus);
+            TextView sub = Ui.text(ctx, conn == PodRuntime.Connection.CONNECTING
+                            ? (rt.address() == null ? "" : rt.address())
+                            : "请在“连接”页选择已配对的 Redmi / Xiaomi / POCO 耳机；未配对可在连接页使用应用内扫描配对。控制通道使用小米 RCSP（RFCOMM）。",
+                    14, ctx.getColor(R.color.sub), false);
+            sub.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams slp = Ui.matchWrap();
+            slp.topMargin = Ui.dp(ctx, 4);
+            col.addView(sub, slp);
+            TextView btn = Ui.button(ctx, "去连接页", true);
+            Ui.clickable(btn, () -> host.switchTab(2));
+            LinearLayout.LayoutParams lp = Ui.wrap();
+            lp.topMargin = Ui.dp(ctx, 12);
+            col.addView(btn, lp);
+            addCard(null, col);
+        }
+
+        LinearLayout dev = Ui.column(ctx);
+        xmName = Ui.text(ctx, xs.displayName(), 22, ctx.getColor(R.color.text), true);
+        dev.addView(xmName);
+        xmSub = Ui.text(ctx, xiaomiSubline(xs), 13, ctx.getColor(R.color.sub), false);
+        xmSub.setLineSpacing(0f, 1.15f);
+        if (xmSub.getText().length() == 0) xmSub.setVisibility(View.GONE);
+        dev.addView(xmSub);
+        if (xs.hasBattery()) {
+            dev.addView(Ui.divider(ctx));
+            LinearLayout batRow = Ui.row(ctx);
+            batRow.setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 6));
+            batRow.addView(xiaomiBatteryCol(0, "左耳", xs.left, xs.leftCharging));
+            batRow.addView(xiaomiBatteryCol(1, "右耳", xs.right, xs.rightCharging));
+            batRow.addView(xiaomiBatteryCol(2, "充电盒", xs.caseLevel, xs.caseCharging));
+            dev.addView(batRow);
+        } else if (conn == PodRuntime.Connection.CONNECTED) {
+            dev.addView(Ui.divider(ctx));
+            dev.addView(Ui.text(ctx, "暂无电量数据", 14, ctx.getColor(R.color.sub), false));
+        }
+        if (xs.inEarRaw >= 0) {
+            dev.addView(Ui.divider(ctx));
+            LinearLayout er = Ui.row(ctx);
+            er.setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 4));
+            er.addView(Ui.text(ctx, "佩戴状态", 15, ctx.getColor(R.color.sub), false), Ui.weight());
+            xmEar = Ui.text(ctx, "", 15, ctx.getColor(R.color.text), false);
+            er.addView(xmEar);
+            dev.addView(er);
+        }
+        xmError = Ui.text(ctx, "", 13, ctx.getColor(R.color.danger), false);
+        xmError.setLineSpacing(0f, 1.2f);
+        xmError.setVisibility(View.GONE);
+        LinearLayout.LayoutParams elp = Ui.matchWrap();
+        elp.topMargin = Ui.dp(ctx, 8);
+        dev.addView(xmError, elp);
+        addCard("小米耳机（RCSP）", dev);
+
+        if (conn == PodRuntime.Connection.CONNECTED && xs.noiseMode >= 0) {
+            LinearLayout nc = Ui.column(ctx);
+            String[] labels = {"关闭", "降噪", "通透"};
+            xmNoiseSeg = new SegmentedControl(ctx, labels, xs.noiseMode <= 2 ? xs.noiseMode : -1,
+                    i -> rt.xiaomiSetNoise(i));
+            LinearLayout.LayoutParams nlp = Ui.matchWrap();
+            nlp.topMargin = Ui.dp(ctx, 6);
+            nc.addView(xmNoiseSeg, nlp);
+            TextView hint = Ui.text(ctx, "通过 SET_TARGET_INFO 切换模式，然后读取配置项 11 校准显示；请在佩戴状态操作。", 12, ctx.getColor(R.color.text3), false);
+            hint.setLineSpacing(0f, 1.2f);
+            nc.addView(hint);
+            addCard("降噪模式", nc);
+        }
+
+        if (conn == PodRuntime.Connection.CONNECTED && xs.eqPreset >= 0) {
+            LinearLayout ec = Ui.column(ctx);
+            int[] presets = XiaomiProtocol.COMMON_EQ_PRESETS;
+            String[] labels = new String[presets.length];
+            for (int i = 0; i < presets.length; i++) labels[i] = XiaomiProtocol.eqPresetName(presets[i]);
+            xmEqChoice = Ui.selectableChoices(ctx, "预设", labels, xiaomiPresetIndex(xs.eqPreset),
+                    i -> rt.xiaomiSetEq(presets[i]));
+            ec.addView(xmEqChoice.view);
+            TextView hint = Ui.text(ctx, "预设来自设备配置项 7 的读回值；不同型号支持的预设不同，不支持时会提示写入失败。", 12, ctx.getColor(R.color.text3), false);
+            LinearLayout.LayoutParams hlp = Ui.matchWrap();
+            hlp.topMargin = Ui.dp(ctx, 6);
+            ec.addView(hint, hlp);
+            addCard("均衡器", ec);
+        }
+
+        if (conn == PodRuntime.Connection.CONNECTED) {
+            LinearLayout fc = Ui.column(ctx);
+            TextView note = Ui.text(ctx, "通过配置项 9 让左/右/充电盒响铃，请先取出耳机；再次点击停止。", 13, ctx.getColor(R.color.sub), false);
+            note.setLineSpacing(0f, 1.2f);
+            fc.addView(note);
+            xmFindBtn = Ui.button(ctx, "查找耳机（响铃）", true);
+            Ui.clickable(xmFindBtn, () -> rt.xiaomiFind(!rt.xiaomi().ringing));
+            LinearLayout.LayoutParams blp = Ui.wrap();
+            blp.topMargin = Ui.dp(ctx, 10);
+            fc.addView(xmFindBtn, blp);
+            addCard("查找耳机", fc);
+        }
+
+        buildFirmwareCard(true);
+    }
+
+    private LinearLayout xiaomiBatteryCol(int index, String label, int level, boolean charging) {
+        LinearLayout col = Ui.column(ctx);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        col.addView(Ui.text(ctx, label, 12, ctx.getColor(R.color.sub), false));
+        LinearLayout valueRow = Ui.row(ctx);
+        valueRow.setGravity(Gravity.CENTER);
+        xmBatVal[index] = Ui.text(ctx, "--", 28, ctx.getColor(R.color.text), true);
+        xmBatVal[index].setTypeface(Ui.font(600));
+        valueRow.addView(xmBatVal[index]);
+        xmBatIcons[index] = new BatteryIconView(ctx);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(ctx, 27), Ui.dp(ctx, 14));
+        ilp.setMarginStart(Ui.dp(ctx, 5));
+        valueRow.addView(xmBatIcons[index], ilp);
+        col.addView(valueRow);
+        xmBatHint[index] = Ui.text(ctx, "", 11, ctx.getColor(R.color.green), true);
+        col.addView(xmBatHint[index]);
+        return col;
+    }
+
+    private static String xiaomiSubline(PodRuntime.XiaomiState xs) {
+        StringBuilder sb = new StringBuilder();
+        if (xs.version != null && !xs.version.isEmpty()) sb.append("固件 ").append(xs.version);
+        if (xs.vendor >= 0 && xs.product >= 0) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(String.format(Locale.ROOT, "VID:PID %04X:%04X", xs.vendor, xs.product));
+        }
+        if (xs.serial != null && !xs.serial.isEmpty()) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append("序列号 ").append(xs.serial);
+        }
+        if (sb.length() == 0) sb.append("RCSP 控制通道");
+        return sb.toString();
+    }
+
+    private static int xiaomiPresetIndex(int preset) {
+        for (int i = 0; i < XiaomiProtocol.COMMON_EQ_PRESETS.length; i++) {
+            if (XiaomiProtocol.COMMON_EQ_PRESETS[i] == preset) return i;
+        }
+        return -1;
+    }
+
+    private void bindXiaomi(PodRuntime.Connection conn) {
+        PodRuntime.XiaomiState xs = rt.xiaomi();
+        if (xmStatus != null) {
+            syncText(xmStatus, conn == PodRuntime.Connection.CONNECTING ? "正在连接小米耳机…" : "未连接");
+        }
+        syncText(xmName, xs.displayName());
+        if (xmSub != null) {
+            String sub = xiaomiSubline(xs);
+            syncText(xmSub, sub);
+            xmSub.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        for (int i = 0; i < 3; i++) {
+            if (xmBatVal[i] == null) continue;
+            int level = i == 0 ? xs.left : i == 1 ? xs.right : xs.caseLevel;
+            boolean chg = i == 0 ? xs.leftCharging : i == 1 ? xs.rightCharging : xs.caseCharging;
+            syncText(xmBatVal[i], level >= 0 ? level + "%" : "--");
+            syncText(xmBatHint[i], level >= 0 && chg ? "充电中" : "");
+            if (xmBatIcons[i] != null) xmBatIcons[i].set(level, chg);
+        }
+        if (xmEar != null) syncText(xmEar, xs.inEarRaw >= 0 ? XiaomiProtocol.parseInEar(xs.inEarRaw).label() : "");
+        if (xmError != null) {
+            String err = xs.error == null ? "" : xs.error;
+            syncText(xmError, err);
+            xmError.setVisibility(err.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (xmNoiseSeg != null && xs.noiseMode >= 0 && xs.noiseMode <= 2) xmNoiseSeg.select(xs.noiseMode);
+        if (xmEqChoice != null) xmEqChoice.setSelected(xiaomiPresetIndex(xs.eqPreset));
+        if (xmFindBtn != null) {
+            Ui.styleButton(ctx, xmFindBtn, xs.ringing ? "停止响铃" : "查找耳机（响铃）", !xs.ringing);
+        }
+        bindFirmwareCard();
+    }
+
+    // ---- firmware update card ----------------------------------------------
+    private void buildFirmwareCard(boolean xiaomi) {
+        fwIsXiaomi = xiaomi;
+        LinearLayout col = Ui.column(ctx);
+        fwStatus = Ui.text(ctx, "", 15, ctx.getColor(R.color.text), true);
+        col.addView(fwStatus);
+        fwDetail = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
+        fwDetail.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams dlp = Ui.matchWrap();
+        dlp.topMargin = Ui.dp(ctx, 4);
+        col.addView(fwDetail, dlp);
+        LinearLayout row = Ui.row(ctx);
+        row.setPadding(0, Ui.dp(ctx, 8), 0, 0);
+        fwButton = Ui.button(ctx, "检查固件更新", false);
+        Ui.clickable(fwButton, () -> rt.checkFirmwareUpdates());
+        row.addView(fwButton);
+        fwMsg = Ui.text(ctx, "", 12, ctx.getColor(R.color.text3), false);
+        fwMsg.setLineSpacing(0f, 1.15f);
+        LinearLayout.LayoutParams mlp = Ui.weight();
+        mlp.setMarginStart(Ui.dp(ctx, 10));
+        row.addView(fwMsg, mlp);
+        col.addView(row);
+        addCard("固件更新", col);
+    }
+
+    private void bindFirmwareCard() {
+        if (fwStatus == null) return;
+        Firmware.Result r = fwIsXiaomi ? rt.xiaomiFirmwareResult() : rt.appleFirmwareResult();
+        String title;
+        int color;
+        switch (r.status) {
+            case CURRENT:
+                title = "已是最新版本";
+                color = R.color.green;
+                break;
+            case UPDATE_AVAILABLE:
+                title = "发现可用更新";
+                color = R.color.warn;
+                break;
+            case DIFFERENT:
+                title = "版本与目录记录不同";
+                color = R.color.sub;
+                break;
+            case UNKNOWN:
+            default:
+                title = "暂无固件目录数据";
+                color = R.color.sub;
+                break;
+        }
+        syncText(fwStatus, title);
+        fwStatus.setTextColor(ctx.getColor(color));
+        StringBuilder sb = new StringBuilder();
+        sb.append("当前固件：").append(r.current == null || r.current.isEmpty() ? "未上报" : r.current);
+        if (r.latest != null) sb.append("\n目录版本：").append(r.latest);
+        if (r.note != null && !r.note.isEmpty()) sb.append("（").append(r.note).append("）");
+        if (r.source != null) sb.append("\n来源：").append(r.source);
+        if (rt.firmwareCheckedAt() > 0) sb.append("\n上次检查：").append(formatCheckedAt(rt.firmwareCheckedAt()));
+        syncText(fwDetail, sb.toString());
+        boolean busy = rt.firmwareBusy();
+        Ui.styleButton(ctx, fwButton, busy ? "检查中…" : "检查固件更新", false);
+        fwButton.setEnabled(!busy);
+        fwButton.setAlpha(busy ? 0.55f : 1f);
+        String msg = rt.firmwareMessage();
+        if (msg == null) msg = "";
+        syncText(fwMsg, msg);
+    }
+
+    private static String formatCheckedAt(long t) {
+        try {
+            return new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(new java.util.Date(t));
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
     private LinearLayout batteryCol(int index, String label) {
         LinearLayout col = Ui.column(ctx);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -661,6 +956,10 @@ public final class DevicePage extends Page {
     // ---- bind (in place) ---------------------------------------------------
     @Override
     protected void bind(Session.State st, PodRuntime.Connection conn) {
+        if (rt.xiaomiMode()) {
+            bindXiaomi(conn);
+            return;
+        }
         if (conn != PodRuntime.Connection.CONNECTED) {
             String msg = conn == PodRuntime.Connection.CONNECTING ? "正在连接…"
                     : (rt.error() != null && !rt.error().isEmpty() ? rt.error() : "未连接");
@@ -668,6 +967,7 @@ public final class DevicePage extends Page {
             boolean primary = conn != PodRuntime.Connection.CONNECTING;
             Ui.styleButton(ctx, statusBtn, conn == PodRuntime.Connection.CONNECTING ? "取消连接" : "去连接页", primary);
             bindHeartRate(st);
+            bindFirmwareCard();
             return;
         }
         syncText(nameView, st.name());
@@ -738,6 +1038,7 @@ public final class DevicePage extends Page {
         }
         if (earAutoSwitch != null) syncSwitch(earAutoSwitch, rt.earAuto());
         bindHeartRate(st);
+        bindFirmwareCard();
     }
 
     private void bindBattery(int index, int level, boolean charging) {
