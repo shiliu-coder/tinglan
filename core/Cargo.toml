@@ -1,0 +1,19 @@
+[package]
+name = "podcore"
+version = "0.1.0"
+edition = "2021"
+description = "AirPods control-protocol core: framing, settings, BLE proximity ads, session state"
+publish = false
+
+[lib]
+name = "podcore"
+crate-type = ["rlib", "cdylib"]
+
+# Intentionally dependency-free: the Android shared library cross-compiles
+# with nothing but the NDK linker, and `cargo test` runs fully offline.
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
