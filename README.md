@@ -475,9 +475,9 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 | 前台服务保活 + 通知“切换模式/断开”操作 + 开机自启重连 | `PodService` / `PodNotify` / `BootReceiver` |
 | 断线自动重连（最多 5 次，退避 2–15 秒） | `PodRuntime` |
 | 控制中心磁贴：切换降噪模式（AirPods 与小米模式均支持） | `PodTileService` |
-| 小米/Redmi/POCO 耳机：RCSP RFCOMM + BLE GATT AF00 回退认证、三电量、降噪三档/等级、EQ 预设、查找响铃、佩戴状态、自动接听/双连接/低延迟/自适应音量/自动降噪/虚拟环绕、触控自定义、场景渲染、空间音频模式、通勤沉浸、自动接听延时、提示音音量、长按降噪循环、自适应音效/提示音/个性化降噪/可听度自适应/智能降噪、耳塞贴合度测试 | 设备页“小米耳机（RCSP）”、`XiaomiClient`、`FitTone` |
+| 小米/Redmi/POCO 耳机：RCSP RFCOMM + BLE GATT AF00 回退认证、三电量、降噪三档/等级、EQ 预设、查找响铃、佩戴状态、自动接听/双连接/低延迟/自适应音量/自动降噪/虚拟环绕、触控自定义、场景渲染、空间音频模式、通勤沉浸、自动接听延时、提示音音量、长按降噪循环、自适应音效/提示音/个性化降噪/可听度自适应/智能降噪、耳塞贴合度测试、空间音频位域 (29)、个性化 HRTF 开关 (85/87)、泳池长度 (84)、自定义均衡器 (55，解析设备报告+段滑块+读回) | 设备页“小米耳机（RCSP）”、`XiaomiClient`、`FitTone` |
 | 固件更新识别：Apple 官方支持页 + 小米 MiBudsM8 固件表（可在线刷新，失败用内置基线） | 设备页“固件更新”、`core/Firmware` |
-| AirPods ATT 高级音频（PSM 31）：响度保护、通透模式自定义、助听器微调（需系统 Apple DID 支持） | 设置页“AirPods 高级音频（ATT）”、`AttClient` |
+| AirPods ATT 高级音频（PSM 31）：响度保护、通透模式自定义、助听器微调、0x2A 听力图/听阈 8 段左右耳手动调整（需系统 Apple DID 支持；引导式听力测试未实现） | 设置页“AirPods 高级音频（ATT）”、`AttClient` |
 
 ## HyperOS 4 / Android 17 适配现状（含限制）
 
