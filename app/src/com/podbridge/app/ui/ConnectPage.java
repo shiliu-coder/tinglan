@@ -53,6 +53,7 @@ public final class ConnectPage extends Page {
     }
 
     private boolean showAllDevices;
+    private final Map<String, Boolean> foldState = new LinkedHashMap<>();
     private Ui.Row permRow;
     private TextView errorView;
     // in-app discovery / pairing state
@@ -569,15 +570,15 @@ public final class ConnectPage extends Page {
         LinearLayout.LayoutParams rlp = Ui.wrap();
         rlp.topMargin = Ui.dp(ctx, 6);
         ic.addView(refreshBtn, rlp);
-        addCard("系统与协议", ic);
+        addCollapsibleCard("系统与协议", ic, "sys", false, foldState);
     }
 
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "1.0.2" : v;
+            return v == null ? "1.0.3" : v;
         } catch (Throwable e) {
-            return "1.0.2";
+            return "1.0.3";
         }
     }
 
