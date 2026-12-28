@@ -914,6 +914,78 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         }
     }
 
+    @Override
+    public void chooseBleHeartRateDevice() {
+        try {
+            if (Build.VERSION.SDK_INT >= 31 && (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED
+                    || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)) {
+                toast("请先授予蓝牙扫描与位置权限");
+                requestCorePermissions();
+                return;
+            }
+            if (!rt.isBluetoothEnabled()) {
+                toast("蓝牙未开启，请先打开系统蓝牙");
+                return;
+            }
+            final AlertDialog scanning = new AlertDialog.Builder(this)
+                    .setTitle("扫描 BLE 心率设备")
+                    .setMessage("正在扫描标准心率服务（0x180D）与 Beats / Powerbeats 设备…")
+                    .setCancelable(false)
+                    .create();
+            scanning.show();
+            BleHeartRateClient.scanCandidates(this, 6000, new BleHeartRateClient.ScanListener() {
+                @Override
+                public void onFinished(final List<BleHeartRateClient.Candidate> list) {
+                    try {
+                        if (scanning.isShowing()) scanning.dismiss();
+                    } catch (Throwable ignored) {
+                    }
+                    showBleHeartRatePicker(list);
+                }
+
+                @Override
+                public void onError(final String message) {
+                    try {
+                        if (scanning.isShowing()) scanning.dismiss();
+                    } catch (Throwable ignored) {
+                    }
+                    toast(message == null || message.isEmpty() ? "BLE 扫描失败" : message);
+                }
+            });
+        } catch (Throwable t) {
+            PodApp.report(this, "chooseBleHeartRateDevice", t);
+            toast("无法扫描 BLE 心率设备");
+        }
+    }
+
+    private void showBleHeartRatePicker(final List<BleHeartRateClient.Candidate> list) {
+        final List<BleHeartRateClient.Candidate> found = list == null ? new ArrayList<>() : list;
+        final List<String> labels = new ArrayList<>();
+        labels.add("自动（Powerbeats HR 等 Beats 设备）");
+        for (BleHeartRateClient.Candidate c : found) {
+            labels.add(c.displayName() + " · " + c.address() + "  RSSI " + c.rssi());
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("选择 BLE 心率设备（发现 " + found.size() + " 个）")
+                .setItems(labels.toArray(new String[0]), (d, which) -> {
+                    try {
+                        if (which == 0) {
+                            rt.clearGenericBleHeartRateDevice();
+                            toast("已恢复自动发现（Powerbeats HR）");
+                        } else if (which - 1 < found.size()) {
+                            BleHeartRateClient.Candidate c = found.get(which - 1);
+                            rt.setGenericBleHeartRateDevice(c.address(), c.displayName());
+                            toast("已选择 BLE 心率设备：" + c.displayName());
+                        }
+                        refreshCurrent();
+                    } catch (Throwable t) {
+                        PodApp.report(this, "bleHrPick", t);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private void doSyncHealthConnect() {
         if (rt.heartRateSamplesForExport().isEmpty()) {
             toast("没有可同步的心率样本");

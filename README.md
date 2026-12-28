@@ -8,6 +8,16 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.9.10 通用 BLE 心率设备选择（标准 0x180D）
+
+- **设备选择器**：`BleHeartRateClient.scanCandidates` 做 6 秒低延迟扫描，收集广播标准 Heart Rate Service `0x180D` 或名称含 Beats/Powerbeats 的外设（按 Beats 优先、RSSI 降序排序）；心率卡片新增「BLE 心率设备」行（默认自动发现 Powerbeats HR，「选择」打开扫描结果列表，可切换为任意标准 BLE 心率设备或恢复自动），选择保存在 prefs `hr.ble.addr` / `hr.ble.name`；缺蓝牙扫描/位置权限时跳转权限请求。
+- **连接逻辑**：`BleHeartRateClient.start(listener, preferredAddress, allowGeneric, notFoundMessage)` 支持指定设备地址优先匹配（仅连接所选外设）或通用模式（Beats/Powerbeats 名称或广播 `0x180D` 均可）；仍只订阅 `0x180D/0x2A37`，缺少心率服务的接口记录后继续扫描；超时提示可带所选设备名。
+- **脱离耳机会话运行**：选中通用 BLE 心率设备后，`PodRuntime` 不再要求已连接 AirPods/Beats 才允许开启心率：应用启动时若开关已开且已选设备会自动开始 BLE 扫描；AACP 传输断开不会停止通用 BLE 心率；无会话时仍可显示实时 BPM/曲线/统计并导出/同步；清除选择或改选会重启当前监测。
+- **UI**：心率卡片显示「当前 BLE 心率设备：<名称> (<地址>)」或「自动（Powerbeats HR / 标准 0x180D）」，提供「选择/更换」与「清除」；提示文案与状态标签按 BLE/光学心率切换（「正在查找 BLE 心率广播…」）。
+- **模拟器验证（API 35）**：心率卡片显示 BLE 设备行与「选择」；授予扫描/位置/电话权限后扫描提示与结果对话框正常（无外设时显示“发现 0 个”与自动选项）；注入 `hr.ble.addr/name` 且关闭模拟耳机连接后重启：自动进入「正在查找 BLE 心率广播…」，15 秒超时重试一次后显示「未发现所选 BLE 心率设备（Test HR Strap）：请确认设备已开机并处于心率广播状态」，无崩溃。
+- 测试：Java 62 项 + Rust 86+1 全部通过；真机回归仍待硬件连接。
+- 版本 0.9.10（versionCode 28）。
+
 ## 0.9.9 旧系统加载隔离与心率历史展示细节
 
 - **Health Connect 旧系统类加载隔离**：`PodRuntime.healthConnectAvailable()` 先判断 `Build.VERSION.SDK_INT >= 34` 再调用 `HealthConnectWriter`，确保 Android 13 及以下不会加载含 API 34 类型引用的类；按钮在旧系统直接隐藏，继续保留本地持久化 + CSV 导出。
@@ -461,15 +471,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.9.9.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.9.10.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.9.9.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.9-debug.apk）
+                  # 产物：dist/PodBridge-v0.9.10.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.10-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -506,7 +516,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 | 机型/固件/序列号 + 完整 Information 字段 | 设备页“设备信息” |
 | 开盖弹窗 + 精确电量（AES 解密 + IRK 校验地址后才显示；已存 IRK + 开启弹窗即监听，不要求 AACP 已连接；后台启动被拒时通知兜底） | `Proximity` + BLE 扫描 + `PopupActivity` |
 | 控制项：单击/双击/长按功能、麦克风、入耳检测、对话感知、个性化音量、单耳降噪、睡眠检测、入盒提示音、助听增强、动态结束充电、语音唤醒、助听器录入/开启、听力保护+等级、自动接听、软件静音、自动连接、允许自动回连、Siri 多音调、高增益滑动、数码旋钮方向 | 设备页“功能开关”、设置页 |
-| 心率监测：AirPods Pro 3 AACP/RTBuddy 实时 BPM、Powerbeats Pro 2 标准 BLE 心率 0x180D/0x2A37、60 秒曲线、最低/平均/最高、6 档区间、最大心率基准（本地内存不上传；最近 1 小时会话本地持久化 + 上次记录摘要 + SAF CSV 导出 + Android 14+ 直接写入 Health Connect） | 设备页“心率监测” |
+| 心率监测：AirPods Pro 3 AACP/RTBuddy 实时 BPM、Powerbeats Pro 2 标准 BLE 心率 0x180D/0x2A37、60 秒曲线、最低/平均/最高、6 档区间、最大心率基准（本地内存不上传；最近 1 小时会话本地持久化 + 上次记录摘要 + SAF CSV 导出 + 通用 BLE 心率设备选择、Android 14+ 直接写入 Health Connect） | 设备页“心率监测” |
 | 三频 EQ（低/中/高 0–100，仅设备上报 0x63 EQ 状态时显示）、音调增强（通话/媒体） | 设置页（草稿 + 应用） |
 | 数据包日志 | 设置页圆角对话框 |
 | HyperOS 4 权限引导（自启动 1624 / 后台弹出界面 1625 / 蓝牙自主重新配对 2297 仅入口）+ 悬浮窗/通知使用权（媒体控制）/通知权限/电池白名单/电话与通话权限实时状态 | 设置页 |
@@ -582,7 +592,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 - AirPods ATT 高级音频（响度保护、通透自定义、助听器微调、0x2A 听力图 8 段听阈）依赖 L2CAP PSM 31 与系统把手机识别为 Apple 设备（Apple DID /
   Android 17 系统支持）；普通未适配系统会拒绝通道，应用会显示原因并保留重试，不会伪造成功；已提供应用内 5 频听力自测/筛查生成 8 段听阈（非苹果官方引导式听力测试、非医疗校准诊断），苹果官方测试协议与医疗级校准未实现；需要
   系统级 DID 欺骗/Xposed 的路径未实现；未接入 CompanionDeviceManager 与 MediaSession。
-- 心率监测支持两条通道：AirPods Pro 3 的 AACP/RTBuddy 通道与 Powerbeats Pro 2 的标准 BLE Heart Rate Service（`0x180D/0x2A37`，“Powerbeats HR”广播，需在耳机上开启心率共享）；两条通道的真实 BPM 上报、校准时长与多固件兼容仍需真机验证；已支持最近 1 小时会话本地持久化与 CSV（SAF）导出，并在 Android 14+ 直接写入平台 Health Connect（系统未提供 Health Connect 或 Android 13 及以下仅保留本地/CSV 导出）；暂未实现通用 BLE 心率外设选择，数据仅供运动参考，不能用于医疗诊断。
+- 心率监测支持两条通道：AirPods Pro 3 的 AACP/RTBuddy 通道与 Powerbeats Pro 2 的标准 BLE Heart Rate Service（`0x180D/0x2A37`，“Powerbeats HR”广播，需在耳机上开启心率共享）；两条通道的真实 BPM 上报、校准时长与多固件兼容仍需真机验证；已支持最近 1 小时会话本地持久化与 CSV（SAF）导出，并在 Android 14+ 直接写入平台 Health Connect（系统未提供 Health Connect 或 Android 13 及以下仅保留本地/CSV 导出）；已支持选择任意广播标准 0x180D 的 BLE 心率外设（含脱离耳机会话运行）；数据仅供运动参考，不能用于医疗诊断。
 
 ## 实现来源与原创性（避免版权 / 开源协议风险）
 
@@ -600,6 +610,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.9.10** — 通用 BLE 心率设备选择：6 秒候选扫描（0x180D 或 Beats 名称）、选择/更换/清除并持久化、指定地址连接、通用心率监测脱离 AACP 会话运行与启动自启恢复；Java 62 项 + Rust 86+1；模拟器验证扫描对话框与无会话超时/重试/错误提示，真机回归待硬件。
 - **0.9.9** — Health Connect 调用前增加 SDK>=34 外层隔离，避免旧系统加载 API 34 类；心率上次记录在缺少保存时间时不显示 1970 日期；Java 62 项 + Rust 86+1；模拟器复验，真机回归待硬件。
 - **0.9.8** — 修复听力自测对话框在两次测试音间隔内可重复点击导致同一档提交两次的竞态（提交即锁定按钮/重播），移除死代码；Java 62 项 + Rust 86+1；模拟器双击验证只推进一档，真机回归待硬件。
 - **0.9.7** — Android 14+ 直接写入平台 Health Connect（`HealthConnectManager`，无 AndroidX）：manifest 权限+隐私别名、运行时授权、最多 500 条/记录的 `HeartRateRecord` 分批 insertRecords、错误提示与 Toast/日志；API 35 模拟器实测授权→写入成功（records=1）；Java 62 项 + Rust 86+1；真机回归待硬件。

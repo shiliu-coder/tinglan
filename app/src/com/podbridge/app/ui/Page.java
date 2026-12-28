@@ -47,6 +47,8 @@ public abstract class Page {
         void exportHeartRateCsv();
 
         void syncHeartRateToHealthConnect();
+
+        void chooseBleHeartRateDevice();
     }
 
     protected final Host host;
