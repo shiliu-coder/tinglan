@@ -85,7 +85,9 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     private String bgBitmapUri;
     private static final int REQ_PICK_BG = 42;
     private static final int REQ_EXPORT_HR = 43;
+    private static final int REQ_HC_PERMS = 44;
     private String pendingHrCsv;
+    private boolean pendingHcSync;
     private FrameLayout rootView;
     private FrameLayout pageHost;
     private Page[] pages;
@@ -277,6 +279,18 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_PERMISSIONS) {
+            refreshCurrent();
+        } else if (requestCode == REQ_HC_PERMS) {
+            boolean granted = grantResults != null && grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            boolean wantSync = pendingHcSync;
+            pendingHcSync = false;
+            if (granted) {
+                if (wantSync) doSyncHealthConnect();
+                else toast("已授予 Health Connect 心率写入权限");
+            } else {
+                toast("未授予 Health Connect 心率写入权限");
+            }
             refreshCurrent();
         }
     }
@@ -875,6 +889,38 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             PodApp.report(this, "exportHeartRateCsv", t);
             toast("无法打开文件选择器");
         }
+    }
+
+    @Override
+    public void syncHeartRateToHealthConnect() {
+        try {
+            if (Build.VERSION.SDK_INT < 34) {
+                toast("需要 Android 14+ 系统内置 Health Connect");
+                return;
+            }
+            if (!HealthConnectWriter.available(this)) {
+                toast("当前系统未提供 Health Connect");
+                return;
+            }
+            if (!HealthConnectWriter.hasPermission(this)) {
+                pendingHcSync = true;
+                requestPermissions(new String[]{HealthConnectWriter.WRITE_HEART_RATE}, REQ_HC_PERMS);
+                return;
+            }
+            doSyncHealthConnect();
+        } catch (Throwable t) {
+            PodApp.report(this, "syncHeartRateToHealthConnect", t);
+            toast("同步到 Health Connect 失败");
+        }
+    }
+
+    private void doSyncHealthConnect() {
+        if (rt.heartRateSamplesForExport().isEmpty()) {
+            toast("没有可同步的心率样本");
+            return;
+        }
+        toast("正在同步到 Health Connect…");
+        rt.syncHeartRateToHealthConnect((ok, message) -> runOnUiThread(() -> toast(message)));
     }
 
     @Override

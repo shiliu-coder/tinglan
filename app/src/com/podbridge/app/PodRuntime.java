@@ -760,6 +760,20 @@ public final class PodRuntime {
         return sb.toString();
     }
 
+    public boolean healthConnectAvailable() {
+        return HealthConnectWriter.available(app);
+    }
+
+    /** Writes the active (or last saved) heart rate session to platform Health Connect. */
+    public void syncHeartRateToHealthConnect(final java.util.function.BiConsumer<Boolean, String> cb) {
+        List<HeartRate.Sample> samples = heartRateSamplesForExport();
+        HealthConnectWriter.write(app, samples, new HealthConnectWriter.Callback() {
+            @Override public void done(boolean ok, String message) {
+                if (cb != null) cb.accept(ok, message);
+            }
+        });
+    }
+
     /** Powerbeats Pro 2 broadcasts standard BLE heart rate under "Powerbeats HR". */
     public static boolean heartRateBleDevice(Session.State st) {
         if (st == null) return false;
@@ -3344,7 +3358,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "PodBridge/0.9.6 (Android)");
+            conn.setRequestProperty("User-Agent", "PodBridge/0.9.7 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);

@@ -77,7 +77,7 @@ public final class DevicePage extends Page {
     private AppleSwitch earAutoSwitch;
     private AppleSwitch hrSwitch;
     private TextView hrUnsupported, hrStatusView, hrRetryBtn, hrBpmView, hrZoneView, hrGraphSub, hrDurationView;
-    private TextView hrHistoryView, hrExportBtn;
+    private TextView hrHistoryView, hrExportBtn, hrHealthBtn;
     private LinearLayout hrLiveBox;
     private SparkView hrSpark;
     private float[] hrSparkValues;
@@ -240,6 +240,7 @@ public final class DevicePage extends Page {
         hrRetryBtn = null;
         hrHistoryView = null;
         hrExportBtn = null;
+        hrHealthBtn = null;
         hrBpmView = null;
         hrZoneView = null;
         hrGraphSub = null;
@@ -626,6 +627,12 @@ public final class DevicePage extends Page {
         LinearLayout.LayoutParams eblp = Ui.wrap();
         eblp.topMargin = Ui.dp(ctx, 10);
         col.addView(hrExportBtn, eblp);
+        hrHealthBtn = Ui.button(ctx, "同步到 Health Connect", false);
+        Ui.clickable(hrHealthBtn, () -> { if (!binding) host.syncHeartRateToHealthConnect(); });
+        hrHealthBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams hblp = Ui.wrap();
+        hblp.topMargin = Ui.dp(ctx, 8);
+        col.addView(hrHealthBtn, hblp);
         addCard("心率监测", col);
     }
 
@@ -648,6 +655,7 @@ public final class DevicePage extends Page {
         long lastAt = rt.heartRateLastSavedAt();
         boolean hasExport = activeN > 0 || (!rt.isDemo() && lastN > 0);
         if (hrExportBtn != null) hrExportBtn.setVisibility(hasExport ? View.VISIBLE : View.GONE);
+        if (hrHealthBtn != null) hrHealthBtn.setVisibility(hasExport && rt.healthConnectAvailable() ? View.VISIBLE : View.GONE);
         if (hrHistoryView != null) {
             String hist = "";
             if (!rt.isDemo() && lastN > 0 && (!enabled || activeN == 0)) {

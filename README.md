@@ -8,6 +8,15 @@
 界面是纯原生 View，不依赖 WebView、WebAssembly、Gradle 或 AndroidX。
 `build.sh` 一条命令出 APK：JDK 17 编译 + Android SDK 的 aapt / D8(r8.jar) / zipalign / apksigner。
 
+## 0.9.7 Android 14+ 直接写入 Health Connect（平台 API，无 AndroidX）
+
+- **实现方式**：声明 `android.permission.health.WRITE_HEART_RATE` 与 `ViewPermissionUsageActivity`（`ACTION_VIEW_PERMISSION_USAGE` + `CATEGORY_HEALTH_PERMISSIONS` 隐私说明别名）；通过 `Context.getSystemService(HealthConnectManager.class)` 直接调用 Android 14+ 系统内置 Health Connect，不引入 AndroidX 客户端库。
+- **同步行为**：心率卡片在存在样本（当前会话或上次持久化会话）且系统提供 Health Connect 服务时显示「同步到 Health Connect」。首次点击通过标准 `requestPermissions` 弹出 Health Connect 授权页（仅 Heart rate 写入）；授权后自动继续同步。样本按每批最多 500 条拆成 `HeartRateRecord`（`Metadata` + `Device` + 每样本 BPM/时间），调用 `insertRecords`；成功/失败通过 Toast 与 logcat 反馈，常见错误码（权限、频率限制、参数无效）转换为中文提示。
+- **降级边界**：Android 13 及以下、或系统未提供 Health Connect 服务时不显示该按钮（保留本地持久化 + CSV 导出）；所有平台 API 调用位于独立 `HealthConnectWriter` 并做 `SDK_INT >= 34` 守卫与异常兜底，旧系统不会加载该类。
+- **模拟器实测（API 35）**：`healthconnect` 服务与 Health Connect 控制器存在；点击同步 → 系统授权页选择 Allow all → Heart rate 开关 → Allow，返回应用后 `insertRecords` 成功（logcat：`health connect insert ok records=1`），无崩溃；权限状态在 `dumpsys package` 中为 `granted=true`。
+- 测试：Java 62 项 + Rust 86+1 全部通过；真机回归仍待硬件连接。
+- 版本 0.9.7（versionCode 25）。
+
 ## 0.9.6 应用内听力自测（5 频筛查 → 8 段听力图）
 
 - **听力自测流程（`core/HearingTest` + `HearingTonePlayer` + `HearingTestDialog`）**：在 ATT 助听器听力图区域新增「运行听力自测（应用内筛查）」按钮。依次测左/右耳 500/1000/2000/4000/8000 Hz：手机通过 `AudioTrack` 双声道只播放被测耳的单声道纯音（电平等比映射，10 ms 淡入淡出防爆音），用户点「听到了 / 没听到」；采用简化升降法（起始 40 dB HL，听到降 10、没听到升 5，回升确认或到 0/100 或 16 次上限结束），每频点记录听阈，全部完成后按最近邻/相邻平均插值生成 8 段（250/500/1000/2000/3000/4000/6000/8000 Hz）左右耳听阈。
@@ -439,15 +448,15 @@ podbridge/
 ├── test/java/.../CoreTests.java  Java 协议核心测试（38 项，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
-└── dist/PodBridge-v0.9.6.apk     构建产物（GitHub Releases 附件）
+└── dist/PodBridge-v0.9.7.apk     构建产物（GitHub Releases 附件）
 ```
 
 ## 构建与测试
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/PodBridge-v0.9.6.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.6-debug.apk）
+                  # 产物：dist/PodBridge-v0.9.7.apk
+DEBUG=1 ./build.sh  # 可调试变体（dist/PodBridge-v0.9.7-debug.apk）
 ./test.sh         # Java 核心 38 项 + Rust 参考核心 86+1 项
 ```
 
@@ -484,7 +493,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 | 机型/固件/序列号 + 完整 Information 字段 | 设备页“设备信息” |
 | 开盖弹窗 + 精确电量（AES 解密 + IRK 校验地址后才显示；已存 IRK + 开启弹窗即监听，不要求 AACP 已连接；后台启动被拒时通知兜底） | `Proximity` + BLE 扫描 + `PopupActivity` |
 | 控制项：单击/双击/长按功能、麦克风、入耳检测、对话感知、个性化音量、单耳降噪、睡眠检测、入盒提示音、助听增强、动态结束充电、语音唤醒、助听器录入/开启、听力保护+等级、自动接听、软件静音、自动连接、允许自动回连、Siri 多音调、高增益滑动、数码旋钮方向 | 设备页“功能开关”、设置页 |
-| 心率监测：AirPods Pro 3 AACP/RTBuddy 实时 BPM、Powerbeats Pro 2 标准 BLE 心率 0x180D/0x2A37、60 秒曲线、最低/平均/最高、6 档区间、最大心率基准（本地内存不上传；最近 1 小时会话本地持久化 + 上次记录摘要 + SAF CSV 导出） | 设备页“心率监测” |
+| 心率监测：AirPods Pro 3 AACP/RTBuddy 实时 BPM、Powerbeats Pro 2 标准 BLE 心率 0x180D/0x2A37、60 秒曲线、最低/平均/最高、6 档区间、最大心率基准（本地内存不上传；最近 1 小时会话本地持久化 + 上次记录摘要 + SAF CSV 导出 + Android 14+ 直接写入 Health Connect） | 设备页“心率监测” |
 | 三频 EQ（低/中/高 0–100，仅设备上报 0x63 EQ 状态时显示）、音调增强（通话/媒体） | 设置页（草稿 + 应用） |
 | 数据包日志 | 设置页圆角对话框 |
 | HyperOS 4 权限引导（自启动 1624 / 后台弹出界面 1625 / 蓝牙自主重新配对 2297 仅入口）+ 悬浮窗/通知使用权（媒体控制）/通知权限/电池白名单/电话与通话权限实时状态 | 设置页 |
@@ -560,7 +569,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 - AirPods ATT 高级音频（响度保护、通透自定义、助听器微调、0x2A 听力图 8 段听阈）依赖 L2CAP PSM 31 与系统把手机识别为 Apple 设备（Apple DID /
   Android 17 系统支持）；普通未适配系统会拒绝通道，应用会显示原因并保留重试，不会伪造成功；已提供应用内 5 频听力自测/筛查生成 8 段听阈（非苹果官方引导式听力测试、非医疗校准诊断），苹果官方测试协议与医疗级校准未实现；需要
   系统级 DID 欺骗/Xposed 的路径未实现；未接入 CompanionDeviceManager 与 MediaSession。
-- 心率监测支持两条通道：AirPods Pro 3 的 AACP/RTBuddy 通道与 Powerbeats Pro 2 的标准 BLE Heart Rate Service（`0x180D/0x2A37`，“Powerbeats HR”广播，需在耳机上开启心率共享）；两条通道的真实 BPM 上报、校准时长与多固件兼容仍需真机验证；已支持最近 1 小时会话本地持久化与 CSV（SAF）导出；暂未实现通用 BLE 心率外设选择与 Health Connect SDK 直接写入，数据仅供运动参考，不能用于医疗诊断。
+- 心率监测支持两条通道：AirPods Pro 3 的 AACP/RTBuddy 通道与 Powerbeats Pro 2 的标准 BLE Heart Rate Service（`0x180D/0x2A37`，“Powerbeats HR”广播，需在耳机上开启心率共享）；两条通道的真实 BPM 上报、校准时长与多固件兼容仍需真机验证；已支持最近 1 小时会话本地持久化与 CSV（SAF）导出，并在 Android 14+ 直接写入平台 Health Connect（系统未提供 Health Connect 或 Android 13 及以下仅保留本地/CSV 导出）；暂未实现通用 BLE 心率外设选择，数据仅供运动参考，不能用于医疗诊断。
 
 ## 实现来源与原创性（避免版权 / 开源协议风险）
 
@@ -578,6 +587,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 
 ## 版本
 
+- **0.9.7** — Android 14+ 直接写入平台 Health Connect（`HealthConnectManager`，无 AndroidX）：manifest 权限+隐私别名、运行时授权、最多 500 条/记录的 `HeartRateRecord` 分批 insertRecords、错误提示与 Toast/日志；API 35 模拟器实测授权→写入成功（records=1）；Java 62 项 + Rust 86+1；真机回归待硬件。
 - **0.9.6** — 应用内听力自测（5 频 × 左右耳简化升降法 + AudioTrack 单耳纯音 + 8 段插值听力图），结果一键填入 ATT 0x2A 听力图草稿并随助听器微调写回；明确非苹果官方/非医疗诊断；Java 62 项 + Rust 86+1；模拟器验证，真机回归待硬件。
 - **0.9.5** — 小米降噪等级补齐 4 档（降噪 均衡/轻度/深度/抗风噪 0/1/2/4；通透 标准/增强人声/增强环境音/增强人声+ 0/1/2/3）+ 修复直接切换降噪↔通透时等级控件不刷新（key 纳入实际 noiseMode）；Java 61 项 + Rust 86+1；模拟器验证，真机回归待硬件。
 - **0.9.4** — 心率会话本地持久化（最近 3600 条/1 小时，重启恢复）+ 心率卡片上次记录摘要 + SAF CSV 导出（epoch_ms,time_iso,bpm，后台写入）；Java 61 项 + Rust 86+1；模拟器验证导出流程，真机回归待硬件。
