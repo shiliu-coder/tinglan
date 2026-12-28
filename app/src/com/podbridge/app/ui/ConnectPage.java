@@ -1,6 +1,7 @@
 package com.podbridge.app.ui;
 
 import android.Manifest;
+import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
@@ -9,11 +10,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.podbridge.app.PodRuntime;
@@ -196,7 +200,7 @@ public final class ConnectPage extends Page {
                     pairingAddress = null;
                     pairingName = null;
                     rt.connectAfterBond(bondedAddr, d);
-                    host.switchTab(0);
+                    host.switchTab(1);
                 } else if (state == BluetoothDevice.BOND_NONE) {
                     main.removeCallbacks(pairingTimeout);
                     pairing = false;
@@ -285,7 +289,7 @@ public final class ConnectPage extends Page {
                 scanning = false;
                 pairRevision++;
                 rt.connect(fd.address);
-                host.switchTab(0);
+                host.switchTab(1);
                 return;
             }
             if (bond == BluetoothDevice.BOND_BONDING) return;
@@ -356,7 +360,8 @@ public final class ConnectPage extends Page {
         }
         k.append('|').append(scanning ? 'S' : '-').append(pairing ? 'P' : '-').append(pairRevision)
                 .append('|').append(pairingAddress == null ? "" : pairingAddress)
-                .append('|').append(pairingError == null ? "" : pairingError);
+                .append('|').append(pairingError == null ? "" : pairingError)
+                .append('|').append(rt.error() == null ? "" : rt.error());
         for (FoundDevice fd : found.values()) {
             k.append('|').append(fd.address).append(':').append(fd.name).append(':').append(fd.rssi);
         }
@@ -371,104 +376,139 @@ public final class ConnectPage extends Page {
         boolean ok = permOk();
         boolean bt = rt.isBluetoothEnabled();
 
-        addLargeTitle("连接");
+        addLargeTitle("设备");
 
-        // 1) compact connection status / permission card
-        LinearLayout pc = Ui.column(ctx);
-        permRow = Ui.itemRow(ctx, "蓝牙权限", ok ? "已授权" : "需要蓝牙连接、扫描（与定位）权限",
-                ok ? "重新授权" : "授权", !ok, host::requestCorePermissions);
-        pc.addView(permRow.view);
-        if (!bt) {
-            addSeparated(pc, Ui.item(ctx, "蓝牙", "未开启，连接与扫描前请先打开系统蓝牙", "去开启", true, true, () -> host.openPage("bluetooth", 0)));
-        }
-        if (conn == PodRuntime.Connection.CONNECTING) {
-            addSeparated(pc, Ui.item(ctx, "正在连接…", rt.address(), "取消", false, true, () -> rt.disconnect()));
-        }
-        errorView = Ui.text(ctx, "", 13, ctx.getColor(R.color.danger), false);
-        errorView.setLineSpacing(0f, 1.2f);
+        // Status card only appears when the user needs to act or is connecting.
         String initialErr = (conn == PodRuntime.Connection.DISCONNECTED && rt.error() != null) ? rt.error() : "";
-        errorView.setText(initialErr);
-        errorView.setVisibility(initialErr.isEmpty() ? View.GONE : View.VISIBLE);
-        LinearLayout.LayoutParams elp = Ui.matchWrap();
-        elp.setMargins(0, Ui.dp(ctx, 2), 0, Ui.dp(ctx, 2));
-        pc.addView(errorView, elp);
-        if (ok && bt && conn == PodRuntime.Connection.DISCONNECTED && initialErr.isEmpty()) {
-            TextView ready = Ui.text(ctx, "蓝牙已就绪。选择下方已配对耳机连接，或扫描配对新的耳机。", 13, ctx.getColor(R.color.sub), false);
-            ready.setLineSpacing(0f, 1.2f);
-            LinearLayout.LayoutParams rlp0 = Ui.matchWrap();
-            rlp0.topMargin = Ui.dp(ctx, 6);
-            pc.addView(ready, rlp0);
+        boolean connecting = conn == PodRuntime.Connection.CONNECTING;
+        boolean needsCard = !ok || !bt || connecting || !initialErr.isEmpty();
+        if (needsCard) {
+            LinearLayout pc = Ui.column(ctx);
+            if (!ok) {
+                permRow = Ui.itemRow(ctx, "蓝牙权限", "需要蓝牙连接、扫描（与定位）权限", "授权", true, host::requestCorePermissions);
+                pc.addView(permRow.view);
+            }
+            if (!bt) {
+                View row = Ui.item(ctx, "系统蓝牙", "蓝牙未开启，连接与扫描前请先打开", "去开启", true, true,
+                        () -> host.openPage("bluetooth", 0));
+                if (pc.getChildCount() > 0) addSeparated(pc, row);
+                else pc.addView(row);
+            }
+            if (connecting) {
+                View row = Ui.item(ctx, "正在连接…", rt.address(), "取消", false, true, () -> rt.disconnect());
+                if (pc.getChildCount() > 0) addSeparated(pc, row);
+                else pc.addView(row);
+            }
+            errorView = Ui.text(ctx, "", 13, ctx.getColor(R.color.danger), false);
+            errorView.setLineSpacing(0f, 1.2f);
+            errorView.setText(initialErr);
+            errorView.setVisibility(initialErr.isEmpty() ? View.GONE : View.VISIBLE);
+            LinearLayout.LayoutParams elp = Ui.matchWrap();
+            elp.setMargins(0, Ui.dp(ctx, 2), 0, Ui.dp(ctx, 2));
+            if (pc.getChildCount() > 0) pc.addView(errorView, elp);
+            addCard("连接状态", pc);
+        } else {
+            LinearLayout line = Ui.row(ctx);
+            line.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            line.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 2), Ui.dp(ctx, 20), Ui.dp(ctx, 8));
+            View dot = new View(ctx);
+            GradientDrawable gd = new GradientDrawable();
+            gd.setColor(ctx.getColor(R.color.green));
+            gd.setShape(GradientDrawable.OVAL);
+            dot.setBackground(gd);
+            line.addView(dot, new LinearLayout.LayoutParams(Ui.dp(ctx, 8), Ui.dp(ctx, 8)));
+            TextView tv = Ui.text(ctx, "蓝牙已就绪，选择下方耳机连接或扫描新设备", 12.5f, ctx.getColor(R.color.sub), false);
+            LinearLayout.LayoutParams tlp = Ui.wrap();
+            tlp.setMarginStart(Ui.dp(ctx, 7));
+            line.addView(tv, tlp);
+            container.addView(line);
         }
-        addCard("连接状态", pc);
 
-        // 2) bonded headphones
-        List<PodRuntime.DeviceEntry> all = bt ? rt.bondedDevices() : new ArrayList<>();
+        // 2) paired devices
+        List<PodRuntime.DeviceEntry> all = new ArrayList<>();
+        if (bt && ok) {
+            try {
+                all = rt.bondedDevices();
+            } catch (Throwable ignored) {
+            }
+        }
         List<PodRuntime.DeviceEntry> primary = new ArrayList<>();
         for (PodRuntime.DeviceEntry d : all) {
             if ((d.airpods || d.xiaomi || d.thirdParty) && DeviceProfiles.isEarbudKind(d.kind)) primary.add(d);
         }
-        // If nothing matches a known brand (for example the buds were renamed), show every bonded device.
         boolean fallbackAll = !primary.isEmpty() ? showAllDevices : !all.isEmpty();
         List<PodRuntime.DeviceEntry> shown = fallbackAll ? all : primary;
         if (bt) {
             LinearLayout pd = Ui.column(ctx);
             if (shown.isEmpty()) {
-                pd.addView(Ui.text(ctx, "未发现已配对的耳机（AirPods / Beats / 小米 / OPPO / 一加 / realme / 华为 / 荣耀 / vivo / iQOO）。请使用下方“添加新耳机”在应用内扫描配对，或先在系统蓝牙里配对。", 13, ctx.getColor(R.color.sub), false));
+                pd.addView(Ui.text(ctx, "还没有已配对的耳机。可以在下方直接扫描新设备，或先在系统蓝牙里配对。", 13, ctx.getColor(R.color.sub), false));
+                // pager-friendly empty cue
             } else {
                 if (primary.isEmpty()) {
-                    pd.addView(Ui.text(ctx, "没有名称匹配的耳机（可能被改过名），下面列出全部已配对设备供尝试。", 13, ctx.getColor(R.color.sub), false));
+                    pd.addView(Ui.text(ctx, "没有名称匹配的耳机（可能被改过名），下面列出全部已配对设备供尝试。", 12.5f, ctx.getColor(R.color.sub), false));
                 }
+                boolean first = true;
                 for (PodRuntime.DeviceEntry d : shown) {
                     boolean connectingThis = conn == PodRuntime.Connection.CONNECTING && d.address.equals(rt.address());
                     boolean connectedThis = conn == PodRuntime.Connection.CONNECTED && d.address.equals(rt.address());
-                    String sys = d.systemConnected == null ? ""
-                            : d.systemConnected ? "系统蓝牙已连接 · " : "系统蓝牙未连接，请先连接 · ";
-                    String kindHint = DeviceProfiles.connectHint(d.kind, d.brand);
-                    String sub = sys + d.address + kindHint;
                     String title = d.name;
                     String savedName = rt.profileName(d.address);
                     if (savedName != null && !savedName.isEmpty()) title = savedName;
-                    View item;
-                    if (DeviceProfiles.isPreparedFutureKind(d.kind)) {
-                        item = Ui.item(ctx, title, sub, "预留", false, false, () -> { });
+                    boolean reserved = DeviceProfiles.isPreparedFutureKind(d.kind);
+                    String kindHint = DeviceProfiles.connectHint(d.kind, d.brand);
+                    if (kindHint != null && kindHint.startsWith(" · ")) kindHint = kindHint.substring(3);
+                    String sys = d.systemConnected == null ? null : d.systemConnected ? "系统已连接" : "系统未连接";
+                    String sub = reserved ? "已识别，设备中枢将在后续版本支持" : join(" · ", kindHint, sys);
+                    String label;
+                    boolean enabled = true;
+                    boolean primaryBtn = false;
+                    Runnable action;
+                    if (reserved) {
+                        label = "预留";
+                        enabled = false;
+                        action = null;
                     } else if (connectingThis) {
-                        item = Ui.item(ctx, title, sub, "取消", false, true, () -> rt.disconnect());
+                        label = "取消";
+                        action = () -> rt.disconnect();
                     } else if (connectedThis) {
-                        item = Ui.item(ctx, title, sub, "断开", false, true, () -> rt.disconnect());
+                        label = "断开";
+                        action = () -> rt.disconnect();
                     } else {
-                        item = Ui.item(ctx, title, sub, "连接", true, conn != PodRuntime.Connection.CONNECTING && bt,
-                                () -> rt.connect(d.address));
+                        label = "连接";
+                        primaryBtn = true;
+                        action = () -> rt.connect(d.address);
+                        enabled = conn != PodRuntime.Connection.CONNECTING && bt;
                     }
-                    addSeparated(pd, item);
+                    View row = deviceRow(badgeFor(d), title, sub, label, primaryBtn, enabled, connectedThis, action);
+                    if (!first) pd.addView(Ui.divider(ctx));
+                    pd.addView(row);
+                    first = false;
                 }
             }
             if (!primary.isEmpty()) {
                 final int allCount = all.size();
                 final int primaryCount = primary.size();
                 String toggleLabel = showAllDevices ? "只看耳机" : "显示其他设备";
-                String toggleSub = showAllDevices ? "显示全部已配对设备（" + allCount + " 个）" : "只显示耳机（" + primaryCount + " 个）";
+                String toggleSub = showAllDevices ? "当前显示全部已配对设备（" + allCount + " 个）" : "只显示耳机（" + primaryCount + " 个）";
                 addSeparated(pd, Ui.item(ctx, null, toggleSub, toggleLabel, false, true, () -> {
                     showAllDevices = !showAllDevices;
                     refresh();
                 }));
             }
-            TextView connHint = Ui.text(ctx, "提示：已配对耳机请先在系统“蓝牙”里连接（开盖或佩戴）。AirPods 走经典 L2CAP；小米/Redmi 走 RCSP；OPPO/一加/realme、华为/荣耀、vivo/iQOO 走系统音频 + 标准 BLE（0x180F 电量 / 0x180A 设备信息）。", 12, ctx.getColor(R.color.sub), false);
-            connHint.setLineSpacing(0f, 1.2f);
-            LinearLayout.LayoutParams chlp = Ui.matchWrap();
-            chlp.topMargin = Ui.dp(ctx, 8);
-            pd.addView(connHint, chlp);
             addCard("已配对耳机", pd);
         }
 
-        // 3) in-app pairing: primary scan action first, detailed per-brand guide at the bottom
+        // 3) scan & pair
         LinearLayout pc2 = Ui.column(ctx);
-        LinearLayout scanRow = Ui.row(ctx);
-        pc2.addView(scanRow, Ui.matchWrap());
         if (pairing) {
             String waitName = pairingName == null ? "" : "“" + pairingName + "”";
-            scanRow.addView(Ui.text(ctx, "等待配对" + waitName + "…请在系统弹窗点“配对”", 13, ctx.getColor(R.color.accent), false), Ui.weight());
+            TextView wait = Ui.text(ctx, "等待配对" + waitName + "…请在系统弹窗点“配对”", 13.5f, Ui.accentColor(ctx), true);
+            wait.setLineSpacing(0f, 1.2f);
+            pc2.addView(wait);
         } else if (scanning) {
-            scanRow.addView(Ui.text(ctx, "正在扫描附近设备…", 13, ctx.getColor(R.color.accent), false), Ui.weight());
+            LinearLayout scanRow = Ui.row(ctx);
+            scanRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            scanRow.addView(Ui.text(ctx, "正在扫描附近设备…", 13.5f, Ui.accentColor(ctx), true), Ui.weight());
             TextView stop = Ui.button(ctx, "停止", false);
             Ui.clickable(stop, () -> {
                 main.removeCallbacks(scanTimeout);
@@ -478,17 +518,23 @@ public final class ConnectPage extends Page {
                 refresh();
             });
             scanRow.addView(stop);
+            pc2.addView(scanRow, Ui.matchWrap());
         } else {
             boolean ready = permOk() && bt;
             TextView scanBtn = Ui.button(ctx, ready ? "扫描附近耳机" : (bt ? "授权并扫描" : "打开蓝牙"), true);
             Ui.clickable(scanBtn, this::startScan);
-            scanRow.addView(scanBtn);
+            LinearLayout.LayoutParams slp = Ui.matchWrap();
+            pc2.addView(scanBtn, slp);
+            TextView sub = Ui.text(ctx, "让耳机进入配对模式并靠近手机，点击扫描后选择设备。", 12.5f, ctx.getColor(R.color.sub), false);
+            LinearLayout.LayoutParams hlp = Ui.matchWrap();
+            hlp.topMargin = Ui.dp(ctx, 8);
+            pc2.addView(sub, hlp);
         }
         if (pairingError != null && !pairingError.isEmpty()) {
             TextView perr = Ui.text(ctx, pairingError, 13, ctx.getColor(R.color.danger), false);
             perr.setLineSpacing(0f, 1.2f);
             LinearLayout.LayoutParams plp = Ui.matchWrap();
-            plp.topMargin = Ui.dp(ctx, 6);
+            plp.topMargin = Ui.dp(ctx, 8);
             pc2.addView(perr, plp);
         }
         List<FoundDevice> foundList = new ArrayList<>(found.values());
@@ -500,17 +546,13 @@ public final class ConnectPage extends Page {
         });
         if (foundList.isEmpty()) {
             if (scanning) {
-                TextView hint = Ui.text(ctx, "正在搜索，请保持耳机处于配对模式并靠近手机。", 12, ctx.getColor(R.color.sub), false);
-                LinearLayout.LayoutParams hlp = Ui.matchWrap();
-                hlp.topMargin = Ui.dp(ctx, 6);
-                pc2.addView(hint, hlp);
-            } else if (pairingError == null || pairingError.isEmpty()) {
-                TextView hint = Ui.text(ctx, "让耳机进入配对模式后点击“扫描附近耳机”，配对时在系统弹窗点一次“配对”即可。", 12, ctx.getColor(R.color.sub), false);
+                TextView hint = Ui.text(ctx, "正在搜索，请保持耳机处于配对模式并靠近手机。", 12, ctx.getColor(R.color.text3), false);
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
                 hlp.topMargin = Ui.dp(ctx, 6);
                 pc2.addView(hint, hlp);
             }
         } else {
+            boolean firstFound = true;
             for (FoundDevice fd : foundList) {
                 int bondState;
                 try {
@@ -519,37 +561,30 @@ public final class ConnectPage extends Page {
                     bondState = BluetoothDevice.BOND_NONE;
                 }
                 boolean isPairing = (pairing && fd.address.equalsIgnoreCase(pairingAddress)) || bondState == BluetoothDevice.BOND_BONDING;
-                String sub = fd.address + (fd.xiaomi ? " · 小米/Redmi" : fd.thirdParty ? " · " + Brands.shortLabel(fd.brand) : "")
-                        + (fd.rssi != Short.MIN_VALUE ? " · " + fd.rssi + " dBm" : "")
-                        + (bondState == BluetoothDevice.BOND_BONDED ? " · 已配对" : "");
-                String label = isPairing ? "配对中…" : bondState == BluetoothDevice.BOND_BONDED ? "连接" : "配对";
-                Ui.Row row = Ui.itemRow(ctx, fd.name, sub, label, true, null);
-                if (isPairing) {
-                    row.button.setEnabled(false);
-                    row.button.setAlpha(0.5f);
-                } else {
-                    Ui.clickable(row.button, () -> pairOrConnect(fd));
-                }
-                addSeparated(pc2, row.view);
+                DeviceProfiles.Kind kind = DeviceProfiles.kindOf(fd.name);
+                boolean reserved = DeviceProfiles.isPreparedFutureKind(kind);
+                String brandLabel = fd.airpods ? "AirPods / Beats" : fd.xiaomi ? "小米 / Redmi"
+                        : fd.thirdParty ? Brands.shortLabel(fd.brand) : "";
+                String sub = join(" · ", brandLabel, signalText(fd.rssi),
+                        bondState == BluetoothDevice.BOND_BONDED ? "已配对" : null);
+                String label = isPairing ? "配对中…" : reserved ? "预留" : bondState == BluetoothDevice.BOND_BONDED ? "连接" : "配对";
+                boolean enabled = !isPairing && !reserved;
+                Runnable action = enabled ? () -> pairOrConnect(fd) : null;
+                View row = deviceRow(badgeForName(fd.name, fd.brand, kind), fd.name, sub, label, true, enabled, false, action);
+                if (!firstFound) pc2.addView(Ui.divider(ctx));
+                LinearLayout.LayoutParams rlp = Ui.matchWrap();
+                rlp.topMargin = Ui.dp(ctx, 4);
+                pc2.addView(row, rlp);
+                firstFound = false;
             }
+            TextView pairHint = Ui.text(ctx, "配对时系统会弹出一次确认框，点“配对”即可；成功后自动连接并进入控制页。", 12, ctx.getColor(R.color.sub), false);
+            pairHint.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams phlp = Ui.matchWrap();
+            phlp.topMargin = Ui.dp(ctx, 8);
+            pc2.addView(pairHint, phlp);
         }
-        TextView pairHint = Ui.text(ctx, "配对时系统会弹出一次确认框（Android 安全要求，无法跳过），点“配对”即可；成功后自动连接并跳到设备页。", 12, ctx.getColor(R.color.sub), false);
-        pairHint.setLineSpacing(0f, 1.2f);
-        LinearLayout.LayoutParams phlp = Ui.matchWrap();
-        phlp.topMargin = Ui.dp(ctx, 6);
-        pc2.addView(pairHint, phlp);
-        TextView guide = Ui.text(ctx, "配对模式参考：\n"
-                + "• AirPods 1/2/3、Pro 1/2：开盖，长按盒背配对按钮直到白灯闪烁\n"
-                + "• AirPods 4 / 4 ANC / Pro 3 / AirPods 5：开盖，双击盒正面指示灯下方直到白灯闪烁（Pro 3 无盒背按钮）\n"
-                + "• AirPods Max：取下耳罩，长按噪声控制按钮约 5 秒直到白灯闪烁\n"
-                + "• Redmi / Xiaomi / POCO：放入充电盒开盖，按型号长按盒身配对键或双击触控区直到指示灯闪烁\n"
-                + "• OPPO / 一加 / realme、华为 / 荣耀、vivo / iQOO 耳机：放入充电盒开盖，长按盒身配对键直到指示灯闪烁（以说明书为准）\n"
-                + "• Beats：长按耳机/充电盒上的电源或配对按钮直到指示灯闪烁", 12, ctx.getColor(R.color.text3), false);
-        guide.setLineSpacing(0f, 1.25f);
-        LinearLayout.LayoutParams glp = Ui.matchWrap();
-        glp.topMargin = Ui.dp(ctx, 8);
-        pc2.addView(guide, glp);
-        addCard("添加新耳机（应用内配对）", pc2);
+        addSeparated(pc2, Ui.item(ctx, "配对模式帮助", "AirPods / 小米 / OPPO / 华为 / vivo 如何进入配对模式", "查看", false, true, this::showPairingGuideDialog));
+        addCard("添加新耳机", pc2);
 
         // 4) system & protocol details at the bottom
         LinearLayout ic = Ui.column(ctx);
@@ -573,12 +608,102 @@ public final class ConnectPage extends Page {
         addCollapsibleCard("系统与协议", ic, "sys", false, foldState);
     }
 
+    private String signalText(int rssi) {
+        if (rssi == Short.MIN_VALUE) return "信号未知";
+        if (rssi >= -60) return "信号很强";
+        if (rssi >= -72) return "信号良好";
+        if (rssi >= -85) return "信号一般";
+        return "信号较弱";
+    }
+
+    private String badgeFor(PodRuntime.DeviceEntry d) {
+        DeviceProfiles.Kind kind = d.kind == null ? DeviceProfiles.kindOf(d.name) : d.kind;
+        return badgeForName(d.name, d.brand, kind);
+    }
+
+    private String badgeForName(String name, Brands.Brand brand, DeviceProfiles.Kind kind) {
+        if (kind == DeviceProfiles.Kind.WATCH) return "表";
+        Brands.Brand b = brand != null ? brand : Brands.detect(name);
+        switch (b) {
+            case APPLE: return "A";
+            case XIAOMI: return "米";
+            case OPPO: return "O";
+            case HUAWEI: return "华";
+            case VIVO: return "V";
+            default: return "♪";
+        }
+    }
+
+    private View deviceRow(String badgeText, String title, String sub, String btnLabel,
+                           boolean primary, boolean enabled, boolean connected, Runnable action) {
+        LinearLayout r = Ui.row(ctx);
+        r.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        r.setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 10));
+        r.setMinimumHeight(Ui.dp(ctx, 48));
+        TextView badge = Ui.text(ctx, badgeText, 15, connected ? Ui.onAccentColor(ctx) : Ui.accentColor(ctx), true);
+        badge.setGravity(android.view.Gravity.CENTER);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(connected ? Ui.accentColor(ctx) : Ui.accentSoftColor(ctx));
+        bg.setCornerRadius(Ui.dp(ctx, 13));
+        badge.setBackground(bg);
+        r.addView(badge, new LinearLayout.LayoutParams(Ui.dp(ctx, 40), Ui.dp(ctx, 40)));
+        LinearLayout text = Ui.column(ctx);
+        text.addView(Ui.text(ctx, title, 15.5f, ctx.getColor(R.color.text), connected));
+        TextView s = Ui.text(ctx, sub, 12, ctx.getColor(R.color.sub), false);
+        s.setLineSpacing(0f, 1.15f);
+        s.setMaxLines(2);
+        s.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        text.addView(s);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.setMarginStart(Ui.dp(ctx, 11));
+        r.addView(text, tlp);
+        TextView btn = Ui.button(ctx, btnLabel, primary);
+        btn.setPadding(Ui.dp(ctx, 13), Ui.dp(ctx, 6), Ui.dp(ctx, 13), Ui.dp(ctx, 6));
+        btn.setMinHeight(Ui.dp(ctx, 36));
+        btn.setTextSize(13.5f);
+        if (!enabled) {
+            btn.setEnabled(false);
+            btn.setAlpha(0.42f);
+        } else if (action != null) {
+            Ui.clickable(btn, action);
+        }
+        LinearLayout.LayoutParams lp = Ui.wrap();
+        lp.setMarginStart(Ui.dp(ctx, 8));
+        r.addView(btn, lp);
+        return r;
+    }
+
+    private void showPairingGuideDialog() {
+        String body = "AirPods 1/2/3、Pro 1/2：开盖，长按盒背配对按钮直到白灯闪烁。\n"
+                + "AirPods 4 / 4 ANC / Pro 3 / AirPods 5：开盖，双击盒正面指示灯下方直到白灯闪烁（Pro 3 无盒背按钮）。\n"
+                + "AirPods Max：取下耳罩，长按噪声控制按钮约 5 秒直到白灯闪烁。\n\n"
+                + "Redmi / Xiaomi / POCO：放入充电盒开盖，按型号长按盒身配对键或双击触控区直到指示灯闪烁。\n"
+                + "OPPO / 一加 / realme、华为 / 荣耀、vivo / iQOO：放入充电盒开盖，长按盒身配对键直到指示灯闪烁（以说明书为准）。\n"
+                + "Beats：长按耳机 / 充电盒上的电源或配对按钮直到指示灯闪烁。";
+        TextView tv = Ui.text(ctx, body, 13, ctx.getColor(R.color.text), false);
+        tv.setLineSpacing(0f, 1.25f);
+        ScrollView sv = new ScrollView(ctx);
+        int pad = Ui.dp(ctx, 18);
+        sv.setPadding(pad, pad / 2, pad, 0);
+        sv.addView(tv);
+        AlertDialog dialog = new AlertDialog.Builder(ctx)
+                .setTitle("配对模式参考")
+                .setView(sv)
+                .setPositiveButton("知道了", null)
+                .create();
+        dialog.show();
+        try {
+            if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawableResource(R.drawable.shape_dialog);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "1.0.3" : v;
+            return v == null ? "2.0.0" : v;
         } catch (Throwable e) {
-            return "1.0.3";
+            return "2.0.0";
         }
     }
 
@@ -588,7 +713,9 @@ public final class ConnectPage extends Page {
         boolean ok = permOk();
         if (permRow != null) {
             syncText(permRow.sub, ok ? "已授权" : "需要蓝牙连接、扫描（与定位）权限");
-            Ui.styleButton(ctx, permRow.button, ok ? "重新授权" : "授权", !ok);
+            Ui.styleButton(ctx, permRow.button, ok ? "已开启" : "授权", !ok);
+            permRow.button.setEnabled(!ok);
+            permRow.button.setAlpha(ok ? 0.4f : 1f);
         }
         if (errorView != null) {
             String err = (conn == PodRuntime.Connection.DISCONNECTED && rt.error() != null) ? rt.error() : "";

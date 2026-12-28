@@ -85,9 +85,9 @@ public final class DeviceProfiles {
     public static String connectHint(Kind k, Brands.Brand brand) {
         switch (k) {
             case AIRPODS: return "";
-            case XIAOMI_BUDS: return " · 小米/Redmi（RCSP 控制）";
+            case XIAOMI_BUDS: return " · 小米 / Redmi";
             case THIRD_PARTY_BUDS:
-                return " · " + (brand == null ? "第三方耳机" : Brands.shortLabel(brand)) + "（标准 BLE 电量/设备信息）";
+                return " · " + (brand == null ? "第三方耳机" : Brands.shortLabel(brand)) + " · 标准 BLE";
             case WATCH:
                 return " · 手表/手环（设备中枢预留，耳机模块暂不接管）";
             case OWN_DEVICE:

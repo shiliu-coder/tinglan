@@ -54,6 +54,12 @@ public abstract class Page {
         void chooseBleHeartRateDevice();
 
         void exportDiagnostics();
+
+        /** Jump to a brand section inside the device tab (0 = control, 1 = second tab, …). */
+        void openDeviceTab(int index);
+
+        /** Open the settings tab directly on a subpage id (appearance/behavior/headphones/…). */
+        void openSettingsSubpage(String id);
     }
 
     protected final Host host;
@@ -90,6 +96,11 @@ public abstract class Page {
 
     /** Called when the hosting activity is destroyed. */
     public void onDestroy() {
+    }
+
+    /** Handle the system back press inside this page; return true when consumed. */
+    public boolean onBack() {
+        return false;
     }
 
     /** Called by the activity whenever runtime state (or settings) changed. */
@@ -141,8 +152,9 @@ public abstract class Page {
 
     // ---- shared helpers ----------------------------------------------------
     protected void addLargeTitle(String title) {
-        String kicker = "设备".equals(title) ? "01 / DEVICE"
-                : "连接".equals(title) ? "02 / CONNECT"
+        String kicker = "首页".equals(title) ? "00 / HOME"
+                : "控制".equals(title) ? "01 / CONTROL"
+                : "设备".equals(title) ? "02 / DEVICES"
                 : "设置".equals(title) ? "03 / SETTINGS" : "";
         if (!kicker.isEmpty()) {
             TextView eye = Ui.text(ctx, kicker, 10, Ui.accentColor(ctx), false);
@@ -157,20 +169,36 @@ public abstract class Page {
         container.addView(Ui.largeTitle(ctx, title), lp);
     }
 
-    protected void addCard(String title, View content) {
-        boolean hasTitle = title != null && !title.isEmpty();
-        if (hasTitle) container.addView(Ui.sectionHeader(ctx, title));
-        LinearLayout card = Ui.column(ctx);
+    /** Applies the shared card surface (solid, or glass when a custom background is active). */
+    protected void applyCardBackground(View card) {
+        applyCardBackground(card, 20);
+    }
+
+    protected void applyCardBackground(View card, int radiusDp) {
+        try {
+            card.setElevation(Ui.dp(ctx, 0.9f));
+        } catch (Throwable ignored) {
+        }
         if (rt.backgroundStyle() != 0) {
             GradientDrawable glass = new GradientDrawable();
             int cardColor = ctx.getColor(R.color.card);
             glass.setColor((cardColor & 0x00FFFFFF) | 0xD9000000);
-            glass.setCornerRadius(Ui.dp(ctx, 20));
+            glass.setCornerRadius(Ui.dp(ctx, radiusDp));
             glass.setStroke(Math.max(1, Ui.dp(ctx, 0.5f)), ctx.getColor(R.color.glassStroke));
             card.setBackground(glass);
         } else {
-            card.setBackgroundResource(R.drawable.shape_card);
+            GradientDrawable solid = new GradientDrawable();
+            solid.setColor(ctx.getColor(R.color.card));
+            solid.setCornerRadius(Ui.dp(ctx, radiusDp));
+            card.setBackground(solid);
         }
+    }
+
+    protected void addCard(String title, View content) {
+        boolean hasTitle = title != null && !title.isEmpty();
+        if (hasTitle) container.addView(Ui.sectionHeader(ctx, title));
+        LinearLayout card = Ui.column(ctx);
+        applyCardBackground(card);
         int padH = Ui.dp(ctx, 16);
         card.setPadding(padH, Ui.dp(ctx, 6), padH, Ui.dp(ctx, 10));
         card.addView(content, Ui.matchWrap());
@@ -197,16 +225,7 @@ public abstract class Page {
         TextView toggle = Ui.text(ctx, expanded ? "收起 ▴" : "展开 ▾", 12, Ui.accentColor(ctx), true);
         header.addView(toggle);
         LinearLayout card = Ui.column(ctx);
-        if (rt.backgroundStyle() != 0) {
-            GradientDrawable glass = new GradientDrawable();
-            int cardColor = ctx.getColor(R.color.card);
-            glass.setColor((cardColor & 0x00FFFFFF) | 0xD9000000);
-            glass.setCornerRadius(Ui.dp(ctx, 20));
-            glass.setStroke(Math.max(1, Ui.dp(ctx, 0.5f)), ctx.getColor(R.color.glassStroke));
-            card.setBackground(glass);
-        } else {
-            card.setBackgroundResource(R.drawable.shape_card);
-        }
+        applyCardBackground(card);
         int padH = Ui.dp(ctx, 16);
         card.setPadding(padH, Ui.dp(ctx, 6), padH, Ui.dp(ctx, 10));
         content.setVisibility(View.VISIBLE);
