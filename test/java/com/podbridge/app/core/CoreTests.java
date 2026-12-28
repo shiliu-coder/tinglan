@@ -1373,6 +1373,77 @@ public final class CoreTests {
             eq(XiaomiProtocol.touchSlotName(3), "长按", "touch slot name");
             eq(XiaomiProtocol.touchSlotName(4), "单击", "touch slot name single");
         });
+        check("Xiaomi extended config codecs (scene/spatial/immersion/answer/volume/fit)", () -> {
+            eq(XiaomiProtocol.parseSceneRendering(new byte[]{0}), 0, "scene off");
+            eq(XiaomiProtocol.parseSceneRendering(new byte[]{1, 3}), 3, "scene video");
+            eq(XiaomiProtocol.parseSceneRendering(new byte[]{1, 9}), -1, "scene invalid mode");
+            eq(XiaomiProtocol.parseSceneRendering(new byte[0]), -1, "scene empty");
+            eqHex(XiaomiProtocol.sceneRenderingValue(0), "00", "scene off value");
+            eqHex(XiaomiProtocol.sceneRenderingValue(5), "0105", "scene audiobook value");
+            eq(XiaomiProtocol.sceneRenderingValue(6), null, "scene out of range");
+            eq(XiaomiProtocol.sceneName(4), "游戏", "scene name");
+
+            eq(XiaomiProtocol.parseCommutingImmersion(new byte[]{2}), 2, "immersion subway");
+            eq(XiaomiProtocol.parseCommutingImmersion(new byte[]{3, 9}), 3, "immersion ignores cause byte");
+            eq(XiaomiProtocol.parseCommutingImmersion(new byte[]{4}), -1, "immersion invalid");
+            eqHex(XiaomiProtocol.commutingImmersionValue(1), "01", "immersion value");
+            eq(XiaomiProtocol.commutingImmersionValue(-1), null, "immersion negative");
+            eq(XiaomiProtocol.commutingImmersionName(3), "高铁", "immersion name");
+
+            eq(XiaomiProtocol.parseSpatialAudioMode(new byte[]{1}), 1, "spatial dolby");
+            eq(XiaomiProtocol.parseSpatialAudioMode(new byte[]{2}), -1, "spatial invalid");
+            eqHex(XiaomiProtocol.spatialAudioModeValue(0), "00", "spatial value");
+            eq(XiaomiProtocol.spatialAudioModeValue(2), null, "spatial out of range");
+
+            eq(XiaomiProtocol.parseAutoAnswerDelay(new byte[]{0, 9}), 0, "answer off ignores seconds");
+            eq(XiaomiProtocol.parseAutoAnswerDelay(new byte[]{1, 10}), 10, "answer 10s");
+            eq(XiaomiProtocol.parseAutoAnswerDelay(new byte[]{1, (byte) 255}), 255, "answer always");
+            eq(XiaomiProtocol.parseAutoAnswerDelay(new byte[]{1, 7}), -1, "answer invalid seconds");
+            eqHex(XiaomiProtocol.autoAnswerDelayValue(0), "0000", "answer off value");
+            eqHex(XiaomiProtocol.autoAnswerDelayValue(15), "010F", "answer 15s value");
+            eq(XiaomiProtocol.autoAnswerDelayValue(20), null, "answer invalid code");
+            eq(XiaomiProtocol.autoAnswerDelayName(10), "10 秒", "answer name");
+
+            XiaomiProtocol.PromptVolume pv = XiaomiProtocol.parsePromptVolume(new byte[]{60, 70, 100, 0});
+            ok(pv != null && pv.hasRange, "prompt volume range");
+            eq(pv.current, 60, "prompt current");
+            eq(pv.maximum, 100, "prompt max");
+            eq(pv.minimum, 0, "prompt min");
+            XiaomiProtocol.PromptVolume pv1 = XiaomiProtocol.parsePromptVolume(new byte[]{50});
+            ok(pv1 != null && !pv1.hasRange && pv1.current == 50, "prompt single byte");
+            eq(XiaomiProtocol.parsePromptVolume(new byte[]{60, 70, 10, 20}), null, "prompt max<min invalid");
+            eq(XiaomiProtocol.parsePromptVolume(new byte[0]), null, "prompt empty");
+            eqHex(XiaomiProtocol.promptVolumeValue(100), "64", "prompt volume value");
+            eq(XiaomiProtocol.promptVolumeValue(300), null, "prompt volume out of range");
+
+            int[] cyc = XiaomiProtocol.parseNoiseCycle(new byte[]{7, 5});
+            eq(cyc[0], 7, "cycle left mask");
+            eq(cyc[1], 5, "cycle right mask");
+            eq(XiaomiProtocol.parseNoiseCycle(new byte[]{0, 7}), null, "cycle zero mask rejected");
+            eq(XiaomiProtocol.parseNoiseCycle(new byte[]{8, 7}), null, "cycle out-of-range mask rejected");
+            eq(XiaomiProtocol.parseNoiseCycle(new byte[]{7}), null, "cycle truncated");
+            eqHex(XiaomiProtocol.noiseCycleValue(0, 3), "03FF", "cycle left write leaves right");
+            eqHex(XiaomiProtocol.noiseCycleValue(1, 6), "FF06", "cycle right write leaves left");
+            eq(XiaomiProtocol.noiseCycleValue(0, 0), null, "cycle empty mask rejected");
+            eq(XiaomiProtocol.noiseCycleValue(2, 1), null, "cycle invalid side");
+
+            int[] fit = XiaomiProtocol.parseFitResult(new byte[]{1, 2});
+            eq(fit[0], 1, "fit left ok");
+            eq(fit[1], 2, "fit right bad");
+            int[] partial = XiaomiProtocol.parseFitResult(new byte[]{0, 2});
+            eq(partial[0], -1, "fit left unknown");
+            eq(partial[1], 2, "fit right bad partial");
+            eq(XiaomiProtocol.parseFitResult(new byte[]{0, 0}), null, "fit no valid side");
+            eq(XiaomiProtocol.parseFitResult(new byte[]{1}), null, "fit truncated");
+            eq(XiaomiProtocol.fitResultName(1), "贴合良好", "fit name ok");
+            eq(XiaomiProtocol.fitResultName(2), "贴合不佳", "fit name bad");
+
+            java.util.Set<Integer> ids = new java.util.HashSet<>();
+            for (int id : XiaomiProtocol.ALL_CONFIG_IDS) ok(ids.add(id), "duplicate config id " + id);
+            ok(ids.contains(XiaomiProtocol.CONFIG_SCENE_RENDERING), "scene id included");
+            ok(ids.contains(XiaomiProtocol.CONFIG_FIT_SUPPORT), "fit support id included");
+            ok(ids.contains(XiaomiProtocol.CONFIG_PROMPT_VOLUME), "prompt volume id included");
+        });
     }
     static byte[] tlv8(int type, byte[] value) {
         byte[] out = new byte[2 + value.length];

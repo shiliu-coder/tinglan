@@ -55,6 +55,35 @@ public final class XiaomiProtocol {
     public static final int CONFIG_LOW_LATENCY = 47;
     public static final int CONFIG_CUSTOM_EQ = 55;
     public static final int CONFIG_ADAPTIVE_VOLUME = 72;
+    public static final int CONFIG_AUTO_ANSWER_DELAY = 13;
+    public static final int CONFIG_ADAPTIVE_SOUND = 41;
+    public static final int CONFIG_SCENE_RENDERING = 54;
+    public static final int CONFIG_PROMPT_SOUNDS = 58;
+    public static final int CONFIG_PERSONALIZED_NOISE = 59;
+    public static final int CONFIG_FIT_TEST = 60;
+    public static final int CONFIG_FIT_RESULT = 61;
+    public static final int CONFIG_FIT_SUPPORT = 62;
+    public static final int CONFIG_AUDIBILITY_ADAPTATION = 89;
+    public static final int CONFIG_SMART_NOISE = 102;
+    public static final int CONFIG_COMMUTING_IMMERSION = 103;
+    public static final int CONFIG_SPATIAL_AUDIO_MODE = 104;
+    public static final int CONFIG_PROMPT_VOLUME = 161;
+
+    /** Config ids fetched on connect/poll: the 0.7 baseline plus the 0.9 extension batch. */
+    public static final int[] CORE_CONFIG_IDS = {
+            CONFIG_TOUCH_CONTROLS, CONFIG_AUTO_ANSWER, CONFIG_DUAL_CONNECTION, CONFIG_EQ_PRESET,
+            CONFIG_NOISE_STATE, CONFIG_IN_EAR, CONFIG_VIRTUAL_SURROUND, CONFIG_AUTO_ANC,
+            CONFIG_SERIAL, CONFIG_LOW_LATENCY, CONFIG_ADAPTIVE_VOLUME,
+    };
+    public static final int[] ALL_CONFIG_IDS = {
+            CONFIG_TOUCH_CONTROLS, CONFIG_AUTO_ANSWER, CONFIG_DUAL_CONNECTION, CONFIG_EQ_PRESET,
+            CONFIG_NOISE_CYCLE, CONFIG_NOISE_STATE, CONFIG_IN_EAR, CONFIG_AUTO_ANSWER_DELAY,
+            CONFIG_VIRTUAL_SURROUND, CONFIG_AUTO_ANC, CONFIG_SERIAL, CONFIG_ADAPTIVE_SOUND,
+            CONFIG_LOW_LATENCY, CONFIG_SCENE_RENDERING, CONFIG_PROMPT_SOUNDS,
+            CONFIG_PERSONALIZED_NOISE, CONFIG_FIT_RESULT, CONFIG_FIT_SUPPORT,
+            CONFIG_ADAPTIVE_VOLUME, CONFIG_AUDIBILITY_ADAPTATION, CONFIG_SMART_NOISE,
+            CONFIG_COMMUTING_IMMERSION, CONFIG_SPATIAL_AUDIO_MODE, CONFIG_PROMPT_VOLUME,
+    };
 
     public static final int TOUCH_SLOT_DOUBLE = 1;
     public static final int TOUCH_SLOT_TRIPLE = 2;
@@ -537,6 +566,173 @@ public final class XiaomiProtocol {
     /** Config id 11 value: [noiseMode, level]. Mode is switched via SET_TARGET_INFO, level via this write. */
     public static byte[] noiseLevelValue(int mode, int level) {
         return new byte[]{(byte) mode, (byte) Math.max(0, Math.min(255, level))};
+    }
+
+    // ---- extended config codecs (0.9.0) ------------------------------------
+
+    /** Config 54: {0} off, or {1, mode} with mode 1 standard, 2 music, 3 video, 4 game, 5 audio book. */
+    public static int parseSceneRendering(byte[] value) {
+        if (value == null || value.length < 1) return -1;
+        int first = value[0] & 0xFF;
+        if (first == 0) return 0;
+        if (first == 1 && value.length >= 2) {
+            int mode = value[1] & 0xFF;
+            if (mode >= 1 && mode <= 5) return mode;
+        }
+        return -1;
+    }
+
+    public static byte[] sceneRenderingValue(int mode) {
+        if (mode == 0) return new byte[]{0};
+        if (mode >= 1 && mode <= 5) return new byte[]{1, (byte) mode};
+        return null;
+    }
+
+    public static String sceneName(int mode) {
+        switch (mode) {
+            case 0: return "关闭";
+            case 1: return "标准";
+            case 2: return "音乐";
+            case 3: return "视频";
+            case 4: return "游戏";
+            case 5: return "有声书";
+            default: return "未知";
+        }
+    }
+
+    /** Config 103: status byte 0 off, 1 flight, 2 subway, 3 high-speed rail; optional cause byte follows. */
+    public static int parseCommutingImmersion(byte[] value) {
+        if (value == null || value.length < 1) return -1;
+        int v = value[0] & 0xFF;
+        return v <= 3 ? v : -1;
+    }
+
+    public static byte[] commutingImmersionValue(int mode) {
+        if (mode < 0 || mode > 3) return null;
+        return new byte[]{(byte) mode};
+    }
+
+    public static String commutingImmersionName(int mode) {
+        switch (mode) {
+            case 0: return "关闭";
+            case 1: return "飞机";
+            case 2: return "地铁";
+            case 3: return "高铁";
+            default: return "未知";
+        }
+    }
+
+    /** Config 104: 0 Xiaomi spatial audio, 1 Dolby. */
+    public static int parseSpatialAudioMode(byte[] value) {
+        if (value == null || value.length < 1) return -1;
+        int v = value[0] & 0xFF;
+        return v <= 1 ? v : -1;
+    }
+
+    public static byte[] spatialAudioModeValue(int mode) {
+        if (mode < 0 || mode > 1) return null;
+        return new byte[]{(byte) mode};
+    }
+
+    public static String spatialAudioModeName(int mode) {
+        switch (mode) {
+            case 0: return "小米空间音频";
+            case 1: return "Dolby";
+            default: return "未知";
+        }
+    }
+
+    /** Config 13: {on, seconds}; off, 5, 10, 15 seconds or 255 = keep on. */
+    public static int parseAutoAnswerDelay(byte[] value) {
+        if (value == null || value.length < 2) return -1;
+        int on = value[0] & 0xFF;
+        if (on == 0) return 0;
+        int sec = value[1] & 0xFF;
+        if (sec == 5 || sec == 10 || sec == 15 || sec == 255) return sec;
+        return -1;
+    }
+
+    public static byte[] autoAnswerDelayValue(int code) {
+        if (code == 0) return new byte[]{0, 0};
+        if (code == 5 || code == 10 || code == 15 || code == 255) return new byte[]{1, (byte) code};
+        return null;
+    }
+
+    public static String autoAnswerDelayName(int code) {
+        switch (code) {
+            case 0: return "关闭";
+            case 5: return "5 秒";
+            case 10: return "10 秒";
+            case 15: return "15 秒";
+            case 255: return "始终自动接听";
+            default: return "未知";
+        }
+    }
+
+    /** Config 161: {current} or {current, recommended, maximum, minimum}. */
+    public static final class PromptVolume {
+        public final int current, recommended, maximum, minimum;
+        public final boolean hasRange;
+
+        PromptVolume(int current, int recommended, int maximum, int minimum, boolean hasRange) {
+            this.current = current;
+            this.recommended = recommended;
+            this.maximum = maximum;
+            this.minimum = minimum;
+            this.hasRange = hasRange;
+        }
+    }
+
+    public static PromptVolume parsePromptVolume(byte[] value) {
+        if (value == null || value.length < 1) return null;
+        int cur = value[0] & 0xFF;
+        if (value.length >= 4) {
+            int rec = value[1] & 0xFF;
+            int max = value[2] & 0xFF;
+            int min = value[3] & 0xFF;
+            if (max < min) return null;
+            return new PromptVolume(cur, rec, max, min, true);
+        }
+        return new PromptVolume(cur, -1, -1, -1, false);
+    }
+
+    public static byte[] promptVolumeValue(int v) {
+        if (v < 0 || v > 255) return null;
+        return new byte[]{(byte) v};
+    }
+
+    /** Config 61: {left, right}; 1 fits, 2 does not fit. Returns null unless at least one value is valid. */
+    public static int[] parseFitResult(byte[] value) {
+        if (value == null || value.length < 2) return null;
+        int l = value[0] & 0xFF;
+        int r = value[1] & 0xFF;
+        if (l != 1 && l != 2) l = -1;
+        if (r != 1 && r != 2) r = -1;
+        if (l < 0 && r < 0) return null;
+        return new int[]{l, r};
+    }
+
+    public static String fitResultName(int v) {
+        switch (v) {
+            case 1: return "贴合良好";
+            case 2: return "贴合不佳";
+            default: return "未测试";
+        }
+    }
+
+    /** Config 10: {leftMask, rightMask}; bits 1 off, 2 ANC, 4 transparency (at least one bit per side). */
+    public static int[] parseNoiseCycle(byte[] value) {
+        if (value == null || value.length < 2) return null;
+        int l = value[0] & 0xFF;
+        int r = value[1] & 0xFF;
+        if (l < 1 || l > 7 || r < 1 || r > 7) return null;
+        return new int[]{l, r};
+    }
+
+    /** One-side write: 0xFF leaves the other side untouched. */
+    public static byte[] noiseCycleValue(int side, int mask) {
+        if ((side != 0 && side != 1) || mask < 1 || mask > 7) return null;
+        return side == 0 ? new byte[]{(byte) mask, (byte) 0xFF} : new byte[]{(byte) 0xFF, (byte) mask};
     }
 
     public static boolean isXiaomiName(String name) {
