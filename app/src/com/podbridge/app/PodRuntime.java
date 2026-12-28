@@ -761,7 +761,9 @@ public final class PodRuntime {
     }
 
     public boolean healthConnectAvailable() {
-        return HealthConnectWriter.available(app);
+        // Guard before touching HealthConnectWriter so the class (and its API-34
+        // Health Connect references) is never loaded on older Android releases.
+        return Build.VERSION.SDK_INT >= 34 && HealthConnectWriter.available(app);
     }
 
     /** Writes the active (or last saved) heart rate session to platform Health Connect. */
@@ -3358,7 +3360,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "PodBridge/0.9.8 (Android)");
+            conn.setRequestProperty("User-Agent", "PodBridge/0.9.9 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
