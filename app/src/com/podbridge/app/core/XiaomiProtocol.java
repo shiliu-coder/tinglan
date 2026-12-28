@@ -71,6 +71,8 @@ public final class XiaomiProtocol {
     public static final int CONFIG_SMART_NOISE = 102;
     public static final int CONFIG_COMMUTING_IMMERSION = 103;
     public static final int CONFIG_SPATIAL_AUDIO_MODE = 104;
+    public static final int CONFIG_CASE_SOUND_SETTINGS = 115;
+    public static final int CONFIG_CASE_SOUND_WRITE = 116;
     public static final int CONFIG_ASSISTANT_WAKE = 122;
     public static final int CONFIG_ASSISTANT_DIALOGUE = 123;
     public static final int CONFIG_PROMPT_VOLUME = 161;
@@ -89,8 +91,8 @@ public final class XiaomiProtocol {
             CONFIG_PERSONALIZED_NOISE, CONFIG_FIT_RESULT, CONFIG_FIT_SUPPORT, CONFIG_ADAPTIVE_VOLUME,
             CONFIG_SWIM_LENGTH, CONFIG_PERSONAL_SPATIAL_READY, CONFIG_PERSONAL_SPATIAL_ON,
             CONFIG_AUDIBILITY_ADAPTATION, CONFIG_SMART_NOISE, CONFIG_COMMUTING_IMMERSION,
-            CONFIG_SPATIAL_AUDIO_MODE, CONFIG_ASSISTANT_WAKE, CONFIG_ASSISTANT_DIALOGUE,
-            CONFIG_PROMPT_VOLUME,
+            CONFIG_SPATIAL_AUDIO_MODE, CONFIG_CASE_SOUND_SETTINGS, CONFIG_ASSISTANT_WAKE,
+            CONFIG_ASSISTANT_DIALOGUE, CONFIG_PROMPT_VOLUME,
     };
 
     public static final int TOUCH_SLOT_DOUBLE = 1;
@@ -938,6 +940,50 @@ public final class XiaomiProtocol {
     public static String customEqFreqLabel(int hz) {
         if (hz >= 1000 && hz % 1000 == 0) return (hz / 1000) + " kHz";
         return hz + " Hz";
+    }
+
+    /** Config 115 report entries: quadruples [kind, sound, volume, steps]; kind 0 open, 1 close, 2 charging. */
+    public static final class CaseSoundSetting {
+        public final int kind, sound, volume, steps;
+
+        CaseSoundSetting(int kind, int sound, int volume, int steps) {
+            this.kind = kind;
+            this.sound = sound;
+            this.volume = volume;
+            this.steps = steps;
+        }
+    }
+
+    public static CaseSoundSetting[] parseCaseSoundSettings(byte[] value) {
+        if (value == null || value.length < 4) return null;
+        int count = Math.min(3, value.length / 4);
+        CaseSoundSetting[] out = new CaseSoundSetting[count];
+        boolean[] seen = new boolean[3];
+        for (int i = 0; i < count; i++) {
+            int kind = value[i * 4] & 0xFF;
+            int sound = value[i * 4 + 1] & 0xFF;
+            int volume = value[i * 4 + 2] & 0xFF;
+            int steps = value[i * 4 + 3] & 0xFF;
+            if (kind > 2 || steps < 1 || volume >= steps || seen[kind]) return null;
+            seen[kind] = true;
+            out[i] = new CaseSoundSetting(kind, sound, volume, steps);
+        }
+        return out;
+    }
+
+    /** Config 116 write: [1, kind, volume] sets prompt volume; volume is 0..steps-1 from config 115. */
+    public static byte[] caseSoundVolumeValue(int kind, int volume) {
+        if (kind < 0 || kind > 2 || volume < 0 || volume > 255) return null;
+        return new byte[]{1, (byte) kind, (byte) volume};
+    }
+
+    public static String caseSoundKindName(int kind) {
+        switch (kind) {
+            case 0: return "开盖";
+            case 1: return "合盖";
+            case 2: return "充电";
+            default: return "类型 " + kind;
+        }
     }
 
     /** Config 123: index into the assistant's continuous-dialogue durations 10/20/30 seconds. */
