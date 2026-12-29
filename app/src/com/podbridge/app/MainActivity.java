@@ -25,6 +25,8 @@ import android.graphics.drawable.LayerDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
@@ -39,6 +41,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.podbridge.app.core.Automation;
 import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.CapabilityMatrix;
 import com.podbridge.app.core.Models;
@@ -226,6 +229,18 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         for (int i = 0; i < pages.length; i++) pages[i].view().setVisibility(i == tab ? View.VISIBLE : View.GONE);
         showTab(tab, false);
         applyPendingRoute();
+        // Launcher shortcut launches carry an `automation` extra (same allow-list as broadcasts).
+        if (intent != null) runAutomationExtra(intent);
+    }
+
+    /** Run an allow-listed automation extra if present; never throws. */
+    private void runAutomationExtra(Intent intent) {
+        try {
+            String action = intent.getStringExtra("automation");
+            if (action != null) AutomationReceiver.run(this, action);
+        } catch (Throwable t) {
+            PodApp.report(this, "automationExtra", t);
+        }
     }
 
     @Override
@@ -266,6 +281,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 applySystemBars();
                 return;
             }
+            runAutomationExtra(intent);
             // Semantic route wins over the legacy tab extra; openRoute handles a not-yet-built UI.
             if (intent.hasExtra("route")) {
                 openRoute(intent.getStringExtra("route"));
@@ -289,8 +305,34 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             AppUpdater.get(this).onAppStart();
             refreshChrome();
             refreshCurrent();
+            publishShortcuts();
         } catch (Throwable t) {
             PodApp.report(this, "onResume", t);
+        }
+    }
+
+    /** Long-press launcher shortcuts for the automation allow-list (best-effort). */
+    private void publishShortcuts() {
+        try {
+            ShortcutManager sm = getSystemService(ShortcutManager.class);
+            if (sm == null) return;
+            java.util.List<ShortcutInfo> list = new java.util.ArrayList<>();
+            String[] actions = new String[]{Automation.CONNECT_LAST,
+                    Automation.CYCLE_LISTENING_MODE, Automation.DISCONNECT};
+            for (String action : actions) {
+                Intent target = new Intent(this, MainActivity.class)
+                        .putExtra("automation", action)
+                        .putExtra("route", "home")
+                        .putExtra("noAutoConnect", true);
+                list.add(new ShortcutInfo.Builder(this, action)
+                        .setShortLabel(Automation.describe(action))
+                        .setIcon(android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_tile))
+                        .setIntent(target)
+                        .build());
+            }
+            sm.setDynamicShortcuts(list);
+        } catch (Throwable ignored) {
+            // shortcut publishing is best-effort
         }
     }
 

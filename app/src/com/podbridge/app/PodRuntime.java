@@ -4492,7 +4492,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.4.3 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.4.4 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -4646,7 +4646,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.4.3 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.4.4 (Android)");
             conn.setRequestProperty("Accept", "application/octet-stream,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IOException("下载失败：HTTP " + code);
