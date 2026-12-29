@@ -40,6 +40,7 @@ import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Policy;
 import com.podbridge.app.core.Proximity;
 import com.podbridge.app.core.Session;
+import com.podbridge.app.core.XiaomiConnectGuide;
 import com.podbridge.app.core.XiaomiProtocol;
 import com.podbridge.app.core.XiaomiOta;
 
@@ -3389,9 +3390,17 @@ public final class PodRuntime {
         if ((wasConnected || wasConnecting) && !userDisconnected) recordConnectAttempt(false);
         connection = Connection.DISCONNECTED;
         error = reason;
+        if (!wasConnected && !userDisconnected) {
+            // First-attempt failure: append a short actionable hint derived from the link trace.
+            String guide = XiaomiConnectGuide.suggest(xiaomiTrace, reason);
+            if (!guide.isEmpty()) {
+                error = error + " " + guide;
+                diag("connect guide: " + guide);
+            }
+        }
         xiaomiBatteryAlerted = false;
         synchronized (xiaomiLock) {
-            xError = reason;
+            xError = error;
             xRinging = false;
             xBattery = BatteryStamp.UNKNOWN;
             xiaomiSnap = buildXiaomiLocked();
@@ -4449,7 +4458,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.4.0 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.4.1 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -4603,7 +4612,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.4.0 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.4.1 (Android)");
             conn.setRequestProperty("Accept", "application/octet-stream,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IOException("下载失败：HTTP " + code);

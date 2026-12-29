@@ -81,6 +81,7 @@ public final class CoreTests {
         testFirmwareTimeline();
         testHearingLog();
         testXiaomiOta();
+        testXiaomiConnectGuide();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -2562,6 +2563,27 @@ public final class CoreTests {
             ok(XiaomiOta.canUpdateReason(99).contains("99"), "unknown reason code");
             ok(XiaomiOta.statusReason(3).contains("密钥"), "key mismatch reason");
             ok(XiaomiOta.statusReason(99).contains("99"), "unknown status code");
+        });
+    }
+
+    static void testXiaomiConnectGuide() {
+        check("Xiaomi connect guide: unbonded, all-transports, held-by-other-phone, timeout, none", () -> {
+            eq(XiaomiConnectGuide.suggest(null, null), "", "empty inputs no hint");
+            ok(XiaomiConnectGuide.suggest("device=适配器地址 · bond=未配对 · rfcomm-fd2d=失败：x", "err")
+                    .contains("配对"), "unbonded hint");
+            ok(XiaomiConnectGuide.suggest("bond=配对中", "err").contains("配对完成"), "bonding hint");
+            String allFail = "device=适配器地址 · bond=已配对 · rfcomm-fd2d=失败：a · rfcomm-xiaoai=失败：b"
+                    + " · rfcomm-spp=失败：c · rfcomm-insecure=失败：d · rfcomm-ch1=失败：e · gatt-af00=失败：f";
+            ok(XiaomiConnectGuide.suggest(allFail, "无法建立小米/Redmi 控制通道（…）")
+                    .contains("充电盒"), "all-transports hint");
+            ok(XiaomiConnectGuide.suggest(allFail, "其他错误").contains("充电盒"),
+                    "all-transports detected from trace alone");
+            ok(!XiaomiConnectGuide.suggest("rfcomm-fd2d=成功 · auth=成功", "无法建立小米/Redmi 控制通道（…）")
+                    .contains("充电盒"), "success in trace suppresses all-fail hint");
+            ok(XiaomiConnectGuide.suggest("rfcomm-spp=成功 · rcsp=失败：x", "RCSP 会话建立失败（…）")
+                    .contains("另一台手机"), "held-by-other-phone hint");
+            ok(XiaomiConnectGuide.suggest("", "连接超时：无响应").contains("开机"), "timeout hint");
+            eq(XiaomiConnectGuide.suggest("bond=已配对 · transport=RFCOMM", "地址无效"), "", "no rule matches");
         });
     }
 

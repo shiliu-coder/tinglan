@@ -129,6 +129,14 @@ final class XiaomiClient {
             throw new IOException("无效的蓝牙地址：" + address);
         }
         trace("device", hintDevice != null ? "扫描提示对象" : "适配器地址");
+        try {
+            int bond = device.getBondState();
+            trace("bond", bond == BluetoothDevice.BOND_BONDED ? "已配对"
+                    : bond == BluetoothDevice.BOND_BONDING ? "配对中"
+                    : bond == BluetoothDevice.BOND_NONE ? "未配对" : String.valueOf(bond));
+        } catch (Throwable t) {
+            trace("bond", "未知");
+        }
 
         // 1) Classic RFCOMM (preferred; works for dual-mode models).
         boolean usingGatt = false;

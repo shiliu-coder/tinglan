@@ -5,7 +5,7 @@
 >
 > 「听澜」取“聆听声澜、见微知著”之意：在 Android 上把 AirPods 的原生体验、小米 RCSP 的深度配置，
 > 以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 能力，收进一个统一、克制、可审计的原生应用。
-> 仓库：`shiliu-coder/tinglan` · 版本 **2.4.0**（versionCode 240）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
+> 仓库：`shiliu-coder/tinglan` · 版本 **2.4.1**（versionCode 241）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
 
 免 root、免 Xposed。AirPods 通过经典 L2CAP（PSM `0x1001`）使用 AACP 协议，把 iPhone 上
 AirPods 的原生体验搬到安卓；Xiaomi / Redmi / POCO 通过 RCSP（RFCOMM / BLE GATT 回退）深度管理；
@@ -23,6 +23,14 @@ Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信�
 商标与非关联声明见 `TRADEMARKS.md`，隐私见 `PRIVACY.md`，安全见 `SECURITY.md`，
 AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
 爬虫、代理或云端通道读取本仓库或衍生内容。**
+
+## 2.4.1 小米连接失败引导（仅 Android）
+
+> 版本 **2.4.1**（versionCode 241）。针对「小米耳机连接不上」的持续打磨：连接失败时不再只有一句技术文案，而是根据链路追踪自动附上一句可操作的中文建议。
+
+- **配对状态入链路**：`XiaomiClient` 连接时记录 `bond=`（已配对 / 配对中 / 未配对），随 `小米链路:` 行进入诊断报告。
+- **失败引导**：新增 `core/XiaomiConnectGuide`（纯逻辑、可单测），按链路追踪与错误文案匹配规则给出建议——未配对 → 先去系统蓝牙配对；全部通道失败 → 放回充电盒合盖重开、靠近手机、必要时忽略设备重新配对；通道连上但 RCSP 无响应 → 检查耳机是否被另一台手机占用；超时 → 确认耳机已取出开机。首次连接失败时该建议追加在错误信息末尾并写入诊断事件（`connect guide:`）。
+- **验证范围**：93 项 Java 核心测试（新增引导规则测试）+ Rust 参考核心 86+1 项通过；APK 构建、签名与 2.4.0 一致；引导规则为纯函数已单测覆盖，真实小米连接仍待实体硬件回归。
 
 ## 2.4.0 小米连接加固与实验性固件更新（仅 Android）
 
