@@ -1,5 +1,7 @@
 package com.podbridge.app.core;
 
+import static com.podbridge.app.core.CapabilityMatrix.*;
+
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -69,6 +71,9 @@ public final class CoreTests {
         testXiaomiAdvanced();
         testHearingTest();
         testBrandsAndUpdateFeed();
+        testCapabilityMatrix();
+        testBatteryStamp();
+        testPolicy();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -560,6 +565,24 @@ public final class CoreTests {
             eq(s.state.headlineBattery(), 85, "headline");
             eq(s.state.earSummary(), "unknown", "ear unknown");
             eq(s.state.name(), "AirPods", "default name");
+        });
+        check("state copy carries battery stamp and disconnect resets it", () -> {
+            Session.State fresh = new Session.State();
+            eq(fresh.batteryAt, 0L, "default batteryAt");
+            eq(fresh.batterySource, BatteryStamp.Source.UNKNOWN, "default batterySource");
+            Session s = new Session();
+            s.state.batteryAt = 1_700_000_000_000L;
+            s.state.batterySource = BatteryStamp.Source.AACP;
+            Session.State copy = s.state.copy();
+            eq(copy.batteryAt, 1_700_000_000_000L, "copy batteryAt");
+            eq(copy.batterySource, BatteryStamp.Source.AACP, "copy batterySource");
+            copy.batteryAt = 42L;
+            copy.batterySource = BatteryStamp.Source.BLE_STD;
+            eq(s.state.batteryAt, 1_700_000_000_000L, "copy keeps original at");
+            eq(s.state.batterySource, BatteryStamp.Source.AACP, "copy keeps original source");
+            s.disconnected();
+            eq(s.state.batteryAt, 0L, "disconnect resets batteryAt");
+            eq(s.state.batterySource, BatteryStamp.Source.UNKNOWN, "disconnect resets batterySource");
         });
         check("ear detection transitions and media policy", () -> {
             Session s = new Session();
@@ -1793,6 +1816,536 @@ public final class CoreTests {
             eq(UpdateFeed.pickApk(null), null, "null apk");
             UpdateFeed.Release pre = UpdateFeed.parseRelease("{\"tag_name\":\"v0.9.0-rc1\",\"assets\":[]}");
             ok(pre != null && !pre.version().contains("rc"), "prerelease stripped");
+        });
+    }
+
+    // ---- Capability matrix / family inference (WI-02) ----------------------
+    static void testCapabilityMatrix() {
+        check("family inference covers AirPods, Beats, Xiaomi, third party, watch and unknown", () -> {
+            eq(Family.infer("AirPods Pro 3", null, "A3063", false, false, false),
+                    Family.AIRPODS_PRO3, "pro 3 by model number");
+            eq(Family.infer("Custom Name", "airpodspro3", "", false, false, false),
+                    Family.AIRPODS_PRO3, "pro 3 by modelKind");
+            eq(Family.infer("AirPods", null, " a3064 ", false, false, false),
+                    Family.AIRPODS_PRO3, "pro 3 A3064 trim/lowercase");
+            eq(Family.infer("AirPods", null, "A3065", false, false, false),
+                    Family.AIRPODS_PRO3, "pro 3 A3065");
+            eq(Family.infer("Powerbeats Pro 2", null, "A3157", false, false, false),
+                    Family.BEATS_POWERBEATS_PRO2, "Powerbeats Pro 2");
+            eq(Family.infer("powerbeats pro 2", null, null, false, false, false),
+                    Family.BEATS_POWERBEATS_PRO2, "Powerbeats Pro 2 lowercase");
+            eq(Family.infer("Powerbeats", null, "A3157", false, false, false),
+                    Family.BEATS_POWERBEATS_PRO2, "powerbeats A3157");
+            eq(Family.infer("Beats Studio Pro", null, null, false, false, false),
+                    Family.BEATS_OTHER, "Beats Studio Pro");
+            eq(Family.infer("Powerbeats Pro", null, null, false, false, false),
+                    Family.BEATS_OTHER, "Powerbeats Pro 1 is other Beats");
+            eq(Family.infer("AirPods 4", null, "A3053", false, false, false),
+                    Family.AIRPODS_OTHER, "AirPods 4");
+            eq(Family.infer("Redmi Buds 6", null, "A3048", true, false, false),
+                    Family.XIAOMI, "xiaomi mode wins");
+            eq(Family.infer("OPPO Enco X3", "airpodspro3", "A3063", false, true, false),
+                    Family.THIRD_PARTY, "third-party mode wins");
+            eq(Family.infer("Redmi Watch 5", null, null, false, false, true),
+                    Family.WATCH, "watchLike wins");
+            eq(Family.infer("Unknown AACP", null, null, false, false, false),
+                    Family.UNKNOWN, "unknown device");
+            eq(Family.infer(null, null, null, false, false, false),
+                    Family.UNKNOWN, "null name");
+        });
+
+        check("capability matrix is complete 8x17 and honors conditional invariant", () -> {
+            eq(Family.values().length, 8, "family count");
+            eq(Capability.values().length, 17, "capability count");
+            eq(Requirement.values().length, 8, "requirement count");
+            eq(Status.values().length, 6, "status count");
+            for (Family f : Family.values()) {
+                for (Capability c : Capability.values()) {
+                    Cell cell = cell(f, c);
+                    ok(cell != null, "cell present " + f + "/" + c);
+                    ok(cell.status != null, "status non-null " + f + "/" + c);
+                    ok(cell.requirement != null, "requirement non-null " + f + "/" + c);
+                    ok(cell.note != null && !cell.note.trim().isEmpty(), "note non-empty " + f + "/" + c);
+                    if (cell.requirement != Requirement.NONE
+                            && (cell.status == Status.VERIFIED || cell.status == Status.SIMULATOR
+                            || cell.status == Status.PENDING)) {
+                        ok(!display(f, c, false), "conditional hidden without runtime " + f + "/" + c);
+                        ok(display(f, c, true), "conditional shown with runtime " + f + "/" + c);
+                    }
+                }
+            }
+        });
+
+        check("only AirPods Pro 3 connection channel is device-verified", () -> {
+            int verifiedCount = 0;
+            for (Family f : Family.values()) {
+                for (Capability c : Capability.values()) {
+                    if (cell(f, c).status == Status.VERIFIED) {
+                        verifiedCount++;
+                        eq(f, Family.AIRPODS_PRO3, "verified family");
+                        eq(c, Capability.CONNECTION, "verified capability");
+                    }
+                }
+            }
+            eq(verifiedCount, 1, "exactly one VERIFIED cell");
+            Cell conn = cell(Family.AIRPODS_PRO3, Capability.CONNECTION);
+            eq(conn.requirement, Requirement.NONE, "connection channel requirement");
+            ok(conn.note.contains("README.md:883"), "connection note cites README.md:883");
+            ok(display(Family.AIRPODS_PRO3, Capability.CONNECTION, false), "connection channel always shown");
+        });
+
+        check("AirPods Pro 3 row keeps simulator, read-only and conditional cells", () -> {
+            eq(cell(Family.AIRPODS_PRO3, Capability.BATTERY).status, Status.PENDING, "battery");
+            eq(cell(Family.AIRPODS_PRO3, Capability.NOISE).status, Status.PENDING, "noise");
+            eq(cell(Family.AIRPODS_PRO3, Capability.MEDIA).status, Status.SIMULATOR, "media");
+            eq(cell(Family.AIRPODS_PRO3, Capability.FIND).status, Status.PENDING, "find");
+            eq(cell(Family.AIRPODS_PRO3, Capability.POPUP).status, Status.PENDING, "popup");
+            Cell hr = cell(Family.AIRPODS_PRO3, Capability.HEART_RATE);
+            eq(hr.status, Status.PENDING, "heart rate");
+            eq(hr.requirement, Requirement.NEEDS_RT_BUDDY_HR, "heart rate requirement");
+            ok(!display(Family.AIRPODS_PRO3, Capability.HEART_RATE, false), "hr hidden without service");
+            ok(display(Family.AIRPODS_PRO3, Capability.HEART_RATE, true), "hr shown with service");
+            eq(cell(Family.AIRPODS_PRO3, Capability.HEARING_TEST).status, Status.SIMULATOR, "hearing test");
+            Cell att = cell(Family.AIRPODS_PRO3, Capability.ATT);
+            eq(att.status, Status.PENDING, "ATT");
+            eq(att.requirement, Requirement.NEEDS_ATT_DID, "ATT requirement");
+            ok(!display(Family.AIRPODS_PRO3, Capability.ATT, false), "ATT hidden without DID");
+            ok(display(Family.AIRPODS_PRO3, Capability.ATT, true), "ATT shown with DID");
+            eq(cell(Family.AIRPODS_PRO3, Capability.HEARING_PROTECTION).status, Status.PENDING, "hearing protection");
+            eq(cell(Family.AIRPODS_PRO3, Capability.CONVERSATION).status, Status.PENDING, "conversation");
+            eq(cell(Family.AIRPODS_PRO3, Capability.EQ).status, Status.PENDING, "eq");
+            eq(cell(Family.AIRPODS_PRO3, Capability.RENAME_INFO).status, Status.PENDING, "rename");
+            eq(cell(Family.AIRPODS_PRO3, Capability.FIRMWARE).status, Status.READ_ONLY, "firmware");
+            for (Capability c : new Capability[]{Capability.TOUCH, Capability.FIT, Capability.RING}) {
+                eq(cell(Family.AIRPODS_PRO3, c).status, Status.UNSUPPORTED, "unsupported " + c);
+            }
+        });
+
+        check("AirPods other keeps advanced capabilities unknown and ANC conditional", () -> {
+            for (Capability c : new Capability[]{Capability.HEART_RATE, Capability.HEARING_TEST,
+                    Capability.ATT, Capability.HEARING_PROTECTION, Capability.CONVERSATION}) {
+                Cell matrixCell = cell(Family.AIRPODS_OTHER, c);
+                eq(matrixCell.status, Status.UNKNOWN, "advanced unknown " + c);
+                eq(matrixCell.requirement, Requirement.SPECIFIC_MODEL, "specific model " + c);
+                ok(!display(Family.AIRPODS_OTHER, c, false), "unknown hidden without runtime " + c);
+                ok(!display(Family.AIRPODS_OTHER, c, true), "unknown hidden with runtime " + c);
+                ok(!readout(Family.AIRPODS_OTHER, c), "unknown no readout " + c);
+            }
+            Cell noise = cell(Family.AIRPODS_OTHER, Capability.NOISE);
+            eq(noise.status, Status.PENDING, "noise pending");
+            eq(noise.requirement, Requirement.NEEDS_ANC, "noise needs ANC");
+            ok(!display(Family.AIRPODS_OTHER, Capability.NOISE, false), "noise hidden without ANC");
+            ok(display(Family.AIRPODS_OTHER, Capability.NOISE, true), "noise shown with ANC");
+            eq(cell(Family.AIRPODS_OTHER, Capability.CONNECTION).status, Status.PENDING, "connection");
+            eq(cell(Family.AIRPODS_OTHER, Capability.BATTERY).status, Status.PENDING, "battery");
+            eq(cell(Family.AIRPODS_OTHER, Capability.POPUP).status, Status.PENDING, "popup");
+            eq(cell(Family.AIRPODS_OTHER, Capability.FIND).status, Status.PENDING, "find");
+            eq(cell(Family.AIRPODS_OTHER, Capability.MEDIA).status, Status.SIMULATOR, "media");
+            eq(cell(Family.AIRPODS_OTHER, Capability.EQ).status, Status.PENDING, "eq");
+            eq(cell(Family.AIRPODS_OTHER, Capability.RENAME_INFO).status, Status.PENDING, "rename");
+            eq(cell(Family.AIRPODS_OTHER, Capability.FIRMWARE).status, Status.READ_ONLY, "firmware");
+            for (Capability c : new Capability[]{Capability.TOUCH, Capability.FIT, Capability.RING}) {
+                eq(cell(Family.AIRPODS_OTHER, c).status, Status.UNSUPPORTED, "unsupported " + c);
+            }
+        });
+
+        check("Beats families stay unknown except Powerbeats Pro 2 heart rate pending", () -> {
+            for (Family f : new Family[]{Family.BEATS_POWERBEATS_PRO2, Family.BEATS_OTHER}) {
+                for (Capability c : new Capability[]{Capability.CONNECTION, Capability.BATTERY,
+                        Capability.NOISE, Capability.FIND, Capability.POPUP}) {
+                    eq(cell(f, c).status, Status.UNKNOWN, f + " " + c);
+                }
+                eq(cell(f, Capability.MEDIA).status, Status.SIMULATOR, f + " media");
+                for (Capability c : new Capability[]{Capability.EQ, Capability.TOUCH,
+                        Capability.FIT, Capability.RING}) {
+                    eq(cell(f, c).status, Status.UNSUPPORTED, f + " " + c);
+                }
+                eq(cell(f, Capability.FIRMWARE).status, Status.UNKNOWN, f + " firmware");
+                ok(!shownAsReadOnly(f, Capability.FIRMWARE), f + " firmware not read-only");
+                ok(!readout(f, Capability.FIRMWARE), f + " firmware no readout");
+            }
+            Cell pb2Hr = cell(Family.BEATS_POWERBEATS_PRO2, Capability.HEART_RATE);
+            eq(pb2Hr.status, Status.PENDING, "PB2 heart rate pending");
+            eq(pb2Hr.requirement, Requirement.PB2_BLE_HR_0x180D, "PB2 heart rate requirement");
+            ok(!display(Family.BEATS_POWERBEATS_PRO2, Capability.HEART_RATE, false), "PB2 hr hidden without BLE HR");
+            ok(display(Family.BEATS_POWERBEATS_PRO2, Capability.HEART_RATE, true), "PB2 hr shown with BLE HR");
+            Cell otherHr = cell(Family.BEATS_OTHER, Capability.HEART_RATE);
+            eq(otherHr.status, Status.UNKNOWN, "other Beats heart rate unknown");
+            eq(otherHr.requirement, Requirement.PB2_BLE_HR_0x180D, "other Beats hr note requirement");
+            ok(!display(Family.BEATS_OTHER, Capability.HEART_RATE, true), "other Beats hr never shown");
+        });
+
+        check("Xiaomi, third-party, watch and unknown rows match blueprint", () -> {
+            for (Capability c : new Capability[]{Capability.CONNECTION, Capability.BATTERY,
+                    Capability.NOISE, Capability.FIND, Capability.EQ, Capability.TOUCH,
+                    Capability.RING, Capability.RENAME_INFO}) {
+                eq(cell(Family.XIAOMI, c).status, Status.PENDING, "xiaomi pending " + c);
+            }
+            eq(cell(Family.XIAOMI, Capability.MEDIA).status, Status.SIMULATOR, "xiaomi media");
+            eq(cell(Family.XIAOMI, Capability.POPUP).status, Status.UNSUPPORTED, "xiaomi popup");
+            eq(cell(Family.XIAOMI, Capability.FIRMWARE).status, Status.READ_ONLY, "xiaomi firmware");
+            eq(cell(Family.XIAOMI, Capability.RING).status, Status.PENDING, "xiaomi ring=find");
+            for (Capability c : new Capability[]{Capability.HEART_RATE, Capability.HEARING_TEST,
+                    Capability.ATT, Capability.HEARING_PROTECTION, Capability.CONVERSATION}) {
+                eq(cell(Family.XIAOMI, c).status, Status.UNSUPPORTED, "xiaomi unsupported " + c);
+            }
+
+            for (Capability c : new Capability[]{Capability.CONNECTION, Capability.BATTERY,
+                    Capability.RENAME_INFO, Capability.MEDIA}) {
+                eq(cell(Family.THIRD_PARTY, c).status, Status.PENDING, "third-party pending " + c);
+            }
+            eq(cell(Family.THIRD_PARTY, Capability.FIRMWARE).status, Status.READ_ONLY, "third-party firmware");
+            for (Capability c : Capability.values()) {
+                if (c == Capability.CONNECTION || c == Capability.BATTERY || c == Capability.RENAME_INFO
+                        || c == Capability.MEDIA || c == Capability.FIRMWARE) continue;
+                eq(cell(Family.THIRD_PARTY, c).status, Status.UNSUPPORTED, "third-party unsupported " + c);
+            }
+
+            for (Capability c : Capability.values()) {
+                eq(cell(Family.WATCH, c).status, Status.UNSUPPORTED, "watch unsupported " + c);
+                eq(cell(Family.WATCH, c).requirement, Requirement.DEVICE_PROFILE_WATCH, "watch requirement " + c);
+                Cell unknownCell = cell(Family.UNKNOWN, c);
+                eq(unknownCell.status, Status.UNKNOWN, "unknown family " + c);
+                eq(unknownCell.requirement, Requirement.NONE, "unknown family requirement " + c);
+                ok(!readout(Family.UNKNOWN, c), "unknown family no readout " + c);
+                ok(!display(Family.UNKNOWN, c, true), "unknown family no control " + c);
+            }
+        });
+
+        check("firmware is read-only info and fit is only Xiaomi pending", () -> {
+            for (Family f : new Family[]{Family.AIRPODS_PRO3, Family.AIRPODS_OTHER,
+                    Family.XIAOMI, Family.THIRD_PARTY}) {
+                eq(cell(f, Capability.FIRMWARE).status, Status.READ_ONLY, f + " firmware");
+                eq(cell(f, Capability.FIRMWARE).requirement, Requirement.READONLY_FIRMWARE, f + " firmware req");
+                ok(!display(f, Capability.FIRMWARE, false), f + " firmware display false");
+                ok(!display(f, Capability.FIRMWARE, true), f + " firmware display false with runtime");
+                ok(shownAsReadOnly(f, Capability.FIRMWARE), f + " firmware shown as read-only");
+                ok(!readout(f, Capability.FIRMWARE), f + " firmware no readout");
+            }
+            ok(!shownAsReadOnly(Family.BEATS_POWERBEATS_PRO2, Capability.FIRMWARE), "beats firmware not read-only");
+            for (Family f : Family.values()) {
+                Cell matrixCell = cell(f, Capability.FIT);
+                if (f == Family.XIAOMI) {
+                    eq(matrixCell.status, Status.PENDING, "xiaomi fit pending");
+                    ok(display(f, Capability.FIT, false), "xiaomi fit display");
+                } else if (f == Family.UNKNOWN) {
+                    eq(matrixCell.status, Status.UNKNOWN, "unknown family fit unknown");
+                } else {
+                    eq(matrixCell.status, Status.UNSUPPORTED, f + " fit unsupported");
+                }
+            }
+        });
+
+        check("readout, popupAllowed and modeAllowed follow matrix gates", () -> {
+            for (Family f : Family.values()) {
+                for (Capability c : Capability.values()) {
+                    Status s = cell(f, c).status;
+                    boolean expectedReadout = s == Status.VERIFIED || s == Status.SIMULATOR || s == Status.PENDING;
+                    eq(readout(f, c), expectedReadout, "readout " + f + "/" + c);
+                    if (s == Status.UNKNOWN || s == Status.UNSUPPORTED || s == Status.READ_ONLY) {
+                        ok(!readout(f, c), "no readout " + f + "/" + c);
+                        ok(!display(f, c, true), "no control " + f + "/" + c);
+                        ok(!display(f, c, false), "no control without runtime " + f + "/" + c);
+                    }
+                }
+            }
+            for (Family f : Family.values()) {
+                boolean popup = f == Family.AIRPODS_PRO3 || f == Family.AIRPODS_OTHER;
+                eq(popupAllowed(f), popup, "popupAllowed " + f);
+            }
+            eq(modeAllowed(Family.AIRPODS_PRO3), true, "pro 3 mode");
+            eq(modeAllowed(Family.AIRPODS_OTHER), true, "airpods other mode");
+            eq(modeAllowed(Family.XIAOMI), true, "xiaomi mode");
+            eq(modeAllowed(Family.BEATS_POWERBEATS_PRO2), false, "PB2 mode");
+            eq(modeAllowed(Family.BEATS_OTHER), false, "beats other mode");
+            eq(modeAllowed(Family.THIRD_PARTY), false, "third party mode");
+            eq(modeAllowed(Family.WATCH), false, "watch mode");
+            eq(modeAllowed(Family.UNKNOWN), false, "unknown mode");
+            ok(DEVICE_VERIFIED.isEmpty(), "verified popup override list stays empty (resolution B)");
+            ok(popupDefaultEnabled("HyperOS"), "popup defaults on for HyperOS");
+            ok(popupDefaultEnabled("AOSP"), "popup defaults on for unknown ROM");
+            ok(popupDefaultEnabled(null), "popup defaults on with null ROM");
+            ok(!autoDisablePopup("HyperOS"), "no auto-disable before verified evidence");
+            ok(!autoDisablePopup("AirPods Pro 3"), "verified list empty, no auto-disable");
+        });
+
+        check("sectionsFor and routeSection cover all eight families", () -> {
+            eq(sectionsFor(Family.AIRPODS_PRO3), Arrays.asList("common", "health", "info"), "pro 3 sections");
+            eq(sectionsFor(Family.AIRPODS_OTHER), Arrays.asList("common", "info"), "airpods other sections");
+            eq(sectionsFor(Family.XIAOMI), Arrays.asList("common", "audio", "advanced", "info"), "xiaomi sections");
+            eq(sectionsFor(Family.THIRD_PARTY), Arrays.asList("common", "info"), "third party sections");
+            eq(sectionsFor(Family.BEATS_POWERBEATS_PRO2), Arrays.asList("common", "health"), "PB2 sections");
+            eq(sectionsFor(Family.BEATS_OTHER), Arrays.asList("common"), "beats other sections");
+            eq(sectionsFor(Family.WATCH), Arrays.asList("common"), "watch sections");
+            eq(sectionsFor(Family.UNKNOWN), Arrays.asList("common"), "unknown sections");
+            ok(!sectionsFor(Family.AIRPODS_OTHER).contains("health"), "airpods other has no health");
+            for (Family f : Family.values()) {
+                List<String> list = sectionsFor(f);
+                ok(list.contains("common"), "every family has common");
+                eq(list.get(0), "common", "common first " + f);
+                for (String id : new String[]{"health", "audio", "advanced", "info"}) {
+                    String expected = list.contains(id) ? id : "common";
+                    eq(routeSection(f, id), expected, "route " + id + " for " + f);
+                    eq(routeSection(list, f, id), expected, "list route " + id + " for " + f);
+                }
+                eq(routeSection(f, "nope"), "common", "fallback unknown section " + f);
+                eq(routeSection(f, null), "common", "fallback null section " + f);
+                eq(routeSection(f, "  "), "common", "fallback blank section " + f);
+            }
+            eq(routeSection(Family.AIRPODS_OTHER, "health"), "common", "no health for airpods other");
+            eq(routeSection(Family.XIAOMI, "audio"), "audio", "xiaomi audio");
+            eq(routeSection(Arrays.asList("common"), Family.XIAOMI, "audio"), "common", "list excludes audio");
+        });
+
+        check("Xiaomi extra groups registry covers all RCSP card keys", () -> {
+            String[] noiseKeys = {"cycleNoise", "personalizedNoise", "audibilityAdapt", "smartNoise", "adaptiveNoise"};
+            String[] assistantKeys = {"autoAnswer", "callAnswer", "dialogueDuration", "assistantWake"};
+            String[] promptKeys = {"promptSounds", "casePrompt", "promptVolume"};
+            String[] sportKeys = {"swimLength"};
+            String[] commonKeys = {"dualConnection", "lowLatency", "adaptiveVolume"};
+            for (String key : noiseKeys) {
+                ExtraGroup g = xiaomiExtra(key);
+                ok(g != null, "registered " + key);
+                eq(g.owningCell, Capability.NOISE, "noise owning cell " + key);
+                eq(g.group, XIAOMI_GROUP_NOISE, "noise group " + key);
+                ok(!g.isExceptionGroup(), "noise is not exception group " + key);
+            }
+            for (String key : assistantKeys) {
+                ExtraGroup g = xiaomiExtra(key);
+                ok(g != null, "registered " + key);
+                eq(g.owningCell, null, "assistant exception owner " + key);
+                eq(g.group, XIAOMI_GROUP_ASSISTANT, "assistant group " + key);
+                ok(g.isExceptionGroup(), "assistant is exception group " + key);
+            }
+            for (String key : promptKeys) {
+                ExtraGroup g = xiaomiExtra(key);
+                ok(g != null, "registered " + key);
+                eq(g.owningCell, null, "prompt exception owner " + key);
+                eq(g.group, XIAOMI_GROUP_PROMPT, "prompt group " + key);
+                ok(g.isExceptionGroup(), "prompt is exception group " + key);
+            }
+            for (String key : sportKeys) {
+                ExtraGroup g = xiaomiExtra(key);
+                ok(g != null, "registered " + key);
+                eq(g.owningCell, null, "sport exception owner " + key);
+                eq(g.group, XIAOMI_GROUP_SPORT, "sport group " + key);
+                ok(g.isExceptionGroup(), "sport is exception group " + key);
+            }
+            for (String key : commonKeys) {
+                ExtraGroup g = xiaomiExtra(key);
+                ok(g != null, "registered " + key);
+                eq(g.owningCell, null, "common exception owner " + key);
+                eq(g.group, XIAOMI_GROUP_COMMON, "common group " + key);
+                ok(g.isExceptionGroup(), "common is exception group " + key);
+            }
+            ExtraGroup callAnswer = xiaomiExtra("callAnswer");
+            ok(callAnswer != null, "callAnswer registered");
+            eq(callAnswer.owningCell, null, "callAnswer exception owner");
+            eq(callAnswer.group, XIAOMI_GROUP_ASSISTANT, "callAnswer group");
+            ok(callAnswer.isExceptionGroup(), "callAnswer is exception group");
+            eq(callAnswer.status, Status.PENDING, "callAnswer pending");
+            eq(callAnswer.requirement, Requirement.SPECIFIC_MODEL, "callAnswer specific model");
+            eq(callAnswer.runtimeField, "xs.adv.callAnswer", "callAnswer runtime field");
+            int total = noiseKeys.length + assistantKeys.length + promptKeys.length
+                    + sportKeys.length + commonKeys.length;
+            eq(XIAOMI_EXTRA_GROUPS.size(), total, "registry size");
+            for (ExtraGroup g : XIAOMI_EXTRA_GROUPS.values()) {
+                eq(g.status, Status.PENDING, "extra pending " + g.key);
+                eq(g.requirement, Requirement.SPECIFIC_MODEL, "extra specific model " + g.key);
+                ok(g.runtimeField != null && !g.runtimeField.trim().isEmpty(), "runtime field " + g.key);
+                ok(g.note != null && !g.note.trim().isEmpty(), "note " + g.key);
+                ok(g.owningCell != null || (g.group != null && !g.group.isEmpty()), "owner clear " + g.key);
+                ok(!xiaomiExtraVisible(g.key, -1), "hidden when runtime value unknown " + g.key);
+                ok(xiaomiExtraVisible(g.key, 0), "shown when runtime value known " + g.key);
+            }
+            ok(!xiaomiExtraVisible("missing", 0), "missing key hidden");
+            ok(!xiaomiExtraVisible(null, 0), "null key hidden");
+            ok(xiaomiExtra("missing") == null, "missing extra null");
+        });
+
+        check("renderMarkdown golden matches the capability matrix", () -> {
+            String expected = """
+                    # 听澜能力矩阵
+
+                    状态：真机验证(VERIFIED) / 模拟器验证(SIMULATOR) / 待验证(PENDING) / 未知(UNKNOWN) / 不支持(UNSUPPORTED) / 只读(READ_ONLY)
+
+                    | 能力 | AirPods Pro 3 | 其他 AirPods | Beats Powerbeats Pro 2 | 其他 Beats | 小米 / Redmi / POCO | 第三方耳机 | 手表 / 手环（预留） | 未识别设备 |
+                    |---|---|---|---|---|---|---|---|---|
+                    | 连接通道 | VERIFIED | PENDING | UNKNOWN | UNKNOWN | PENDING | PENDING | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 电量 | PENDING | PENDING | UNKNOWN | UNKNOWN | PENDING | PENDING | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 降噪/通透 | PENDING | PENDING (NEEDS_ANC) | UNKNOWN | UNKNOWN | PENDING | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 媒体 | SIMULATOR | SIMULATOR | SIMULATOR | SIMULATOR | SIMULATOR | PENDING | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 查找 | PENDING | PENDING | UNKNOWN | UNKNOWN | PENDING | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 开盖弹窗 | PENDING | PENDING | UNKNOWN | UNKNOWN | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 心率 | PENDING (NEEDS_RT_BUDDY_HR) | UNKNOWN (SPECIFIC_MODEL) | PENDING (PB2_BLE_HR_0x180D) | UNKNOWN (PB2_BLE_HR_0x180D) | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 听力筛查 | SIMULATOR | UNKNOWN (SPECIFIC_MODEL) | UNKNOWN | UNKNOWN | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | ATT | PENDING (NEEDS_ATT_DID) | UNKNOWN (SPECIFIC_MODEL) | UNKNOWN | UNKNOWN | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 听力保护 | PENDING | UNKNOWN (SPECIFIC_MODEL) | UNKNOWN | UNKNOWN | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 对话感知 | PENDING | UNKNOWN (SPECIFIC_MODEL) | UNKNOWN | UNKNOWN | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | EQ/空间音频 | PENDING | PENDING | UNSUPPORTED | UNSUPPORTED | PENDING | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 触控（小米 RCSP） | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | PENDING | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 贴合度 | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | PENDING | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 响铃 | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | PENDING | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 固件 | READ_ONLY (READONLY_FIRMWARE) | READ_ONLY (READONLY_FIRMWARE) | UNKNOWN | UNKNOWN | READ_ONLY (READONLY_FIRMWARE) | READ_ONLY (READONLY_FIRMWARE) | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 重命名/设备信息 | PENDING | PENDING | UNKNOWN | UNKNOWN | PENDING | PENDING | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    """;
+            eq(renderMarkdown(), expected, "renderMarkdown golden");
+        });
+    }
+
+    // ---- Battery stamp (WI-02) ---------------------------------------------
+    static void testBatteryStamp() {
+        check("battery stamp readback only advances on real battery data", () -> {
+            BatteryStamp unk = BatteryStamp.UNKNOWN;
+            ok(!unk.known(), "unknown not known");
+            eq(unk.at, 0L, "unknown at");
+            eq(unk.source, BatteryStamp.Source.UNKNOWN, "unknown source");
+            ok(unk.age(1000L) < 0, "unknown age");
+            ok(!unk.isFresh(1000L, 600_000L), "unknown never fresh");
+            eq(unk.displaySource(), "未知", "unknown display source");
+            eq(BatteryStamp.readback(null, 1000L, BatteryStamp.Source.AACP, false), unk, "null prev with no data");
+
+            BatteryStamp first = BatteryStamp.readback(unk, 1000L, BatteryStamp.Source.AACP, true);
+            ok(first.known(), "first known");
+            eq(first.at, 1000L, "first at");
+            eq(first.source, BatteryStamp.Source.AACP, "first source");
+            eq(first.displaySource(), "AACP", "AACP label");
+            eq(unk.at, 0L, "previous stamp unchanged");
+            ok(!unk.known(), "previous stamp stays unknown");
+
+            eq(BatteryStamp.readback(first, 2000L, BatteryStamp.Source.AACP, false),
+                    first, "no battery keeps old stamp");
+            eq(BatteryStamp.readback(first, 0L, BatteryStamp.Source.AACP, true),
+                    first, "zero now keeps old stamp");
+            eq(BatteryStamp.readback(first, -5L, BatteryStamp.Source.AACP, true),
+                    first, "negative now keeps old stamp");
+            eq(BatteryStamp.readback(first, 3000L, BatteryStamp.Source.UNKNOWN, true),
+                    first, "unknown source keeps old stamp");
+            eq(BatteryStamp.readback(first, 3000L, null, true),
+                    first, "null source keeps old stamp");
+
+            BatteryStamp xiaomi = BatteryStamp.readback(first, 3000L, BatteryStamp.Source.XIAOMI_READBACK, true);
+            eq(xiaomi.at, 3000L, "xiaomi readback advances at");
+            eq(xiaomi.source, BatteryStamp.Source.XIAOMI_READBACK, "xiaomi readback source");
+            eq(xiaomi.displaySource(), "小米读回", "xiaomi label");
+            BatteryStamp ble = BatteryStamp.readback(first, 3500L, BatteryStamp.Source.BLE_STD, true);
+            eq(ble.at, 3500L, "BLE std advances at");
+            eq(ble.displaySource(), "标准 BLE 0x180F", "BLE std label");
+
+            eq(BatteryStamp.of(-1L, BatteryStamp.Source.AACP), BatteryStamp.UNKNOWN, "of invalid at");
+            eq(BatteryStamp.of(50L, BatteryStamp.Source.UNKNOWN), BatteryStamp.UNKNOWN, "of unknown source");
+            eq(BatteryStamp.of(50L, BatteryStamp.Source.AACP).at, 50L, "of restores stamp");
+            eq(BatteryStamp.Source.AACP.key, "aacp", "AACP key");
+            eq(BatteryStamp.Source.fromKey("xiaomi_readback"), BatteryStamp.Source.XIAOMI_READBACK, "source key");
+            eq(BatteryStamp.Source.fromKey("ble_std"), BatteryStamp.Source.BLE_STD, "ble key");
+            eq(BatteryStamp.Source.fromKey("nope"), BatteryStamp.Source.UNKNOWN, "source key fallback");
+        });
+
+        check("battery stamp age and freshness boundaries", () -> {
+            BatteryStamp stamp = BatteryStamp.readback(BatteryStamp.UNKNOWN, 1_000_000L,
+                    BatteryStamp.Source.AACP, true);
+            long stale = 600_000L; // 10 minutes
+            eq(stamp.age(1_000_000L), 0L, "age 0");
+            ok(stamp.isFresh(1_000_000L, stale), "fresh at 0");
+            eq(stamp.age(1_599_999L), 599_999L, "age under 10 minutes");
+            ok(stamp.isFresh(1_599_999L, stale), "fresh under 10 minutes");
+            eq(stamp.age(1_600_000L), 600_000L, "age exactly 10 minutes");
+            ok(!stamp.isFresh(1_600_000L, stale), "stale at exactly 10 minutes");
+            ok(!stamp.isFresh(1_600_001L, stale), "stale after 10 minutes");
+            ok(!stamp.isFresh(1_000_000L, 0L), "zero stale window never fresh");
+            ok(!stamp.isFresh(1_000_000L, -1L), "negative stale window never fresh");
+            eq(stamp.age(999_000L), 0L, "clock skew clamped to 0");
+            ok(stamp.isFresh(999_000L, stale), "clock skew still fresh");
+            eq(stamp.age(0L), -1L, "zero now age unknown");
+            ok(!stamp.isFresh(0L, stale), "zero now never fresh");
+        });
+    }
+
+    // ---- Policy (WI-02) ----------------------------------------------------
+    static void testPolicy() {
+        check("auto-connect and head-gesture policies", () -> {
+            eq(Policy.shouldAutoConnect(true, false), true, "auto connect pref on, system free");
+            eq(Policy.shouldAutoConnect(true, true), false, "system already connected");
+            eq(Policy.shouldAutoConnect(false, false), false, "pref off");
+            eq(Policy.shouldAutoConnect(false, true), false, "both off");
+            eq(Policy.headGesturesEffective(true, true), true, "gesture pref on and granted");
+            eq(Policy.headGesturesEffective(true, false), false, "gesture pref on without permission");
+            eq(Policy.headGesturesEffective(false, true), false, "gesture pref off with permission");
+            eq(Policy.headGesturesEffective(false, false), false, "gesture both off");
+        });
+
+        check("reconnect retry policy caps at three attempts", () -> {
+            eq(Policy.MAX_RECONNECT_ATTEMPTS, 3, "max attempts");
+            ok(Policy.shouldRetryReconnect(true, false, false, true, 0), "first retry after connected drop");
+            ok(Policy.shouldRetryReconnect(true, false, false, true, 2), "third retry");
+            ok(!Policy.shouldRetryReconnect(true, false, false, true, 3), "no fourth retry");
+            ok(!Policy.shouldRetryReconnect(false, true, false, true, 0), "never connected attempt 0");
+            ok(Policy.shouldRetryReconnect(false, true, false, true, 1), "connecting retry after first attempt");
+            ok(!Policy.shouldRetryReconnect(true, false, true, true, 0), "user disconnected stops retry");
+            ok(!Policy.shouldRetryReconnect(true, false, false, false, 0), "autoReconnect pref off");
+            ok(!Policy.shouldRetryReconnect(false, false, false, true, 1), "not connected or connecting");
+            ok(!Policy.shouldRetryReconnect(false, false, false, true, 0), "nothing to retry");
+            for (boolean wasConnected : new boolean[]{false, true}) {
+                for (boolean wasConnecting : new boolean[]{false, true}) {
+                    for (boolean userDisconnected : new boolean[]{false, true}) {
+                        for (boolean pref : new boolean[]{false, true}) {
+                            for (int attempt = 0; attempt <= 4; attempt++) {
+                                boolean expected = (wasConnected || wasConnecting) && !userDisconnected && pref
+                                        && (wasConnected || attempt > 0) && attempt < 3;
+                                eq(Policy.shouldRetryReconnect(wasConnected, wasConnecting, userDisconnected,
+                                                pref, attempt), expected,
+                                        "retry table " + wasConnected + "/" + wasConnecting + "/"
+                                                + userDisconnected + "/" + pref + "/" + attempt);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        check("low battery hit covers AirPods, Xiaomi and single-battery modes", () -> {
+            eq(Policy.lowBatteryHit(0, Policy.level(1, false), null, null, null).hit,
+                    Policy.LowBatteryHit.NONE, "threshold off");
+            eq(Policy.lowBatteryHit(-5, Policy.level(1, false), null, null, null).hit,
+                    Policy.LowBatteryHit.NONE, "negative threshold off");
+            Policy.LowBatteryResult left = Policy.lowBatteryHit(20,
+                    Policy.level(20, false), Policy.level(10, false), null, null);
+            eq(left.hit, Policy.LowBatteryHit.LEFT, "left wins at boundary");
+            eq(left.level, 20, "left level");
+            ok(left.isLow(), "is low");
+
+            Policy.LowBatteryResult right = Policy.lowBatteryHit(20,
+                    Policy.level(15, true), Policy.level(10, false), null, null);
+            eq(right.hit, Policy.LowBatteryHit.RIGHT, "charging left skipped");
+            eq(right.level, 10, "right level");
+
+            Policy.LowBatteryResult single = Policy.lowBatteryHit(20,
+                    Policy.level(15, true), Policy.level(21, false), Policy.level(5, false), null);
+            eq(single.hit, Policy.LowBatteryHit.SINGLE, "single low");
+            eq(single.level, 5, "single level");
+
+            Policy.LowBatteryResult caseHit = Policy.lowBatteryHit(20,
+                    null, null, null, Policy.level(12, false));
+            eq(caseHit.hit, Policy.LowBatteryHit.CASE, "case hit");
+            eq(caseHit.level, 12, "case level");
+
+            eq(Policy.lowBatteryHit(20, Policy.level(15, true), Policy.level(15, true),
+                            Policy.level(15, true), Policy.level(15, true)).hit,
+                    Policy.LowBatteryHit.NONE, "all charging ignored");
+            eq(Policy.lowBatteryHit(20, Policy.level(-1, false), Policy.level(-1, false),
+                            Policy.level(21, false), Policy.BatteryLevel.unknown()).hit,
+                    Policy.LowBatteryHit.NONE, "unknown and above threshold");
+            eq(Policy.lowBatteryHit(20, Policy.level(15, false), null, null,
+                            Policy.level(5, false)).hit,
+                    Policy.LowBatteryHit.LEFT, "left before case");
+            eq(Policy.lowBatteryHit(20, Policy.level(10, true), Policy.level(10, true),
+                            null, Policy.level(10, true)).hit,
+                    Policy.LowBatteryHit.NONE, "xiaomi charging all ignored");
+
+            Policy.LowBatteryResult none = Policy.lowBatteryHit(20, Policy.level(50, false), null, null, null);
+            eq(none.hit, Policy.LowBatteryHit.NONE, "none hit");
+            eq(none.level, -1, "none level");
+            ok(!none.isLow(), "not low");
         });
     }
 }

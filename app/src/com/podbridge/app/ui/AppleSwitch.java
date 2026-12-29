@@ -5,11 +5,9 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
-import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.animation.DecelerateInterpolator;
 
 import com.podbridge.app.R;
 
@@ -45,7 +43,7 @@ public final class AppleSwitch extends View {
         setFocusable(true);
         setOnClickListener(v -> {
             if (!isEnabled()) return;
-            v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+            v.performHapticFeedback(Tokens.HAPTIC_CLICK);
             toggleInternal();
         });
     }
@@ -67,10 +65,10 @@ public final class AppleSwitch extends View {
             animator.cancel();
             animator = null;
         }
-        if (isAttachedToWindow()) {
+        if (isAttachedToWindow() && Motion.enabled(getContext())) {
             animator = ValueAnimator.ofFloat(progress, target);
-            animator.setDuration(190);
-            animator.setInterpolator(new DecelerateInterpolator(1.6f));
+            animator.setDuration(Motion.DUR_RELEASE);
+            animator.setInterpolator(Motion.interpolator());
             animator.addUpdateListener(a -> {
                 progress = (float) a.getAnimatedValue();
                 invalidate();

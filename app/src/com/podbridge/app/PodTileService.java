@@ -6,9 +6,14 @@ import android.os.Build;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
-import com.podbridge.app.core.Controls;
+import com.podbridge.app.core.CapabilityMatrix;
 
-/** Quick Settings tile: cycles the listening mode while connected. */
+/**
+ * Quick Settings tile: renders from the persisted widget snapshot (cold processes
+ * included), shows a short truthful subtitle plus a full state description, and only
+ * cycles a mode when the process is hot and the matrix + runtime allow it. Otherwise a
+ * tap opens the app at route=home without auto-connecting.
+ */
 public final class PodTileService extends TileService {
     @Override
     public void onStartListening() {
@@ -24,20 +29,41 @@ public final class PodTileService extends TileService {
     public void onClick() {
         try {
             super.onClick();
+            PodWidgets.Snap snap = PodWidgets.load(this);
             PodRuntime rt = PodRuntime.peek();
-            if (rt != null && rt.connection() == PodRuntime.Connection.CONNECTED && !rt.thirdPartyMode()) {
-                rt.cycleListeningMode();
-            } else {
-                Intent intent = new Intent(this, MainActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                if (Build.VERSION.SDK_INT >= 34) {
-                    startActivityAndCollapse(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE));
+            boolean snapshotControllable = snap.connected
+                    && CapabilityMatrix.modeAllowed(snap.family) && snap.modeCapable;
+            boolean hotControllable = rt != null
+                    && rt.connection() == PodRuntime.Connection.CONNECTED
+                    && rt.modeControllable()
+                    && snapshotControllable;
+            if (hotControllable) {
+                if (PodService.isRunning()) {
+                    startService(new Intent(this, PodService.class).setAction(PodService.ACTION_CYCLE));
                 } else {
-                    startActivityAndCollapse(intent);
+                    rt.cycleListeningMode();
                 }
+            } else {
+                openHome();
             }
             refresh();
         } catch (Throwable ignored) {
+        }
+    }
+
+    private void openHome() {
+        Intent intent = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra("route", "home")
+                .putExtra("noAutoConnect", true);
+        if (Build.VERSION.SDK_INT >= 34) {
+            // Distinct requestCode + FLAG_UPDATE_CURRENT: requestCode 0 is already used by
+            // PodNotify's content intent (same component, extras ignored by filterEquals),
+            // which would otherwise drop the noAutoConnect extra on a cold tile tap.
+            startActivityAndCollapse(PendingIntent.getActivity(this, 3, intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        } else {
+            startActivityAndCollapse(intent);
         }
     }
 
@@ -45,25 +71,13 @@ public final class PodTileService extends TileService {
         try {
             Tile tile = getQsTile();
             if (tile == null) return;
-            PodRuntime rt = PodRuntime.peek();
-            boolean connected = rt != null && rt.connection() == PodRuntime.Connection.CONNECTED;
-            tile.setLabel("听澜 · 耳机降噪");
-            String subtitle = "打开听澜";
-            boolean controllable = false;
-            if (connected) {
-                if (rt.thirdPartyMode()) {
-                    subtitle = "第三方耳机 · 打开听澜";
-                } else if (rt.xiaomiMode()) {
-                    PodRuntime.XiaomiState xs = rt.xiaomi();
-                    subtitle = (xs.noiseMode >= 0 ? com.podbridge.app.core.XiaomiProtocol.noiseName(xs.noiseMode) + " · " : "") + "点击切换";
-                    controllable = true;
-                } else {
-                    Controls.ListeningMode lm = Controls.ListeningMode.fromByte(rt.state().listeningMode());
-                    subtitle = (lm != null ? lm.label + " · " : "") + "点击切换";
-                    controllable = true;
-                }
-            }
-            tile.setSubtitle(subtitle);
+            PodWidgets.Snap snap = PodWidgets.load(this);
+            long now = System.currentTimeMillis();
+            tile.setLabel("听澜 · 耳机");
+            tile.setSubtitle(PodWidgets.tileSubtitle(snap, now));
+            tile.setStateDescription(PodWidgets.tileStateDescription(snap, now));
+            boolean controllable = snap.connected
+                    && CapabilityMatrix.modeAllowed(snap.family) && snap.modeCapable;
             tile.setState(controllable ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
             tile.updateTile();
         } catch (Throwable ignored) {

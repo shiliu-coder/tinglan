@@ -244,6 +244,10 @@ public final class Session {
         public final List<Messages.Capability> capabilities = new ArrayList<>();
         public String renamedTo;
         public int unknownPackets;
+        /** Epoch ms of the last real AACP battery readback; 0 when unknown. */
+        public long batteryAt;
+        /** Source of the last real AACP battery readback; UNKNOWN when none. */
+        public BatteryStamp.Source batterySource = BatteryStamp.Source.UNKNOWN;
 
         public State copy() {
             State s = new State();
@@ -276,6 +280,8 @@ public final class Session {
             for (Messages.Capability c : capabilities) s.capabilities.add(new Messages.Capability(c.id, c.value));
             s.renamedTo = renamedTo;
             s.unknownPackets = unknownPackets;
+            s.batteryAt = batteryAt;
+            s.batterySource = batterySource;
             return s;
         }
 

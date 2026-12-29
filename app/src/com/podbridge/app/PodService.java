@@ -1,7 +1,6 @@
 package com.podbridge.app;
 
 import android.app.Notification;
-import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -150,13 +149,13 @@ public final class PodService extends Service {
         }
         PodRuntime runtime = PodRuntime.peek();
         if (ACTION_CYCLE.equals(action)) {
-            if (runtime != null) runtime.cycleListeningMode();
+            // Matrix + runtime gate: unsupported families never cycle from a stale action.
+            if (runtime != null && runtime.modeControllable()) runtime.cycleListeningMode();
         } else if (ACTION_DISCONNECT.equals(action)) {
             if (runtime != null) runtime.disconnect();
         }
         try {
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm != null) nm.notify(PodNotify.ID, PodNotify.build(this));
+            PodNotify.update(this, false);
         } catch (Throwable ignored) {
         }
         return START_STICKY;

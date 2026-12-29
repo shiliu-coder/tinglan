@@ -9,7 +9,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
@@ -45,6 +44,15 @@ public final class Ui {
     public static int accentColor(Context c) {
         PodRuntime rt = PodRuntime.peek();
         int idx = rt != null ? rt.accent() : 0;
+        return accentColorForIndex(c, idx);
+    }
+
+    /**
+     * Pure palette lookup for a saved accent index and the current night mode. Never
+     * touches PodRuntime, so widgets and cold-process surfaces can resolve the accent
+     * from shared prefs without waking the runtime.
+     */
+    public static int accentColorForIndex(Context c, int idx) {
         int[] palette = isNight(c) ? ACCENT_DARK : ACCENT_LIGHT;
         return palette[Math.max(0, Math.min(palette.length - 1, idx))];
     }
@@ -61,10 +69,10 @@ public final class Ui {
     public static RippleDrawable rippleCapsule(Context c, int bgColor, int rippleColor) {
         GradientDrawable content = new GradientDrawable();
         content.setColor(bgColor);
-        content.setCornerRadius(dp(c, 30));
+        content.setCornerRadius(dp(c, Tokens.RADIUS_FULL));
         GradientDrawable mask = new GradientDrawable();
         mask.setColor(0xFFFFFFFF);
-        mask.setCornerRadius(dp(c, 30));
+        mask.setCornerRadius(dp(c, Tokens.RADIUS_FULL));
         return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask);
     }
 
@@ -115,7 +123,7 @@ public final class Ui {
     }
 
     public static TextView largeTitle(Context c, CharSequence s) {
-        TextView tv = text(c, s, 33, c.getColor(R.color.text), true);
+        TextView tv = text(c, s, 32, c.getColor(R.color.text), true);
         tv.setTypeface(font(700));
         tv.setPadding(dp(c, 4), dp(c, 2), 0, dp(c, 6));
         return tv;
@@ -140,20 +148,28 @@ public final class Ui {
         v.setClickable(true);
         v.setFocusable(true);
         v.setOnClickListener(x -> {
-            x.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+            x.performHapticFeedback(Tokens.HAPTIC_CLICK);
             action.run();
         });
         v.setOnTouchListener((view, event) -> {
             switch (event.getActionMasked()) {
                 case android.view.MotionEvent.ACTION_DOWN:
+                    if (!view.isEnabled() || !Motion.enabled(view.getContext())) break;
                     view.animate().cancel();
-                    view.animate().scaleX(0.965f).scaleY(0.965f).setDuration(90).start();
+                    view.animate().scaleX(0.965f).scaleY(0.965f)
+                            .setDuration(Motion.DUR_PRESS).start();
                     break;
                 case android.view.MotionEvent.ACTION_UP:
                 case android.view.MotionEvent.ACTION_CANCEL:
+                    if (view.getScaleX() == 1f && view.getScaleY() == 1f) break;
                     view.animate().cancel();
-                    view.animate().scaleX(1f).scaleY(1f).setDuration(180)
-                            .setInterpolator(new android.view.animation.DecelerateInterpolator(1.8f)).start();
+                    if (Motion.enabled(view.getContext())) {
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(Motion.DUR_RELEASE)
+                                .setInterpolator(Motion.pressInterpolator()).start();
+                    } else {
+                        view.setScaleX(1f);
+                        view.setScaleY(1f);
+                    }
                     break;
                 default:
                     break;
@@ -166,9 +182,9 @@ public final class Ui {
         TextView tv = text(c, label, 15, primary ? onAccentColor(c) : accentColor(c), true);
         tv.setBackground(rippleCapsule(c, primary ? accentColor(c) : accentSoftColor(c),
                 c.getColor(primary ? R.color.rippleOnAccent : R.color.ripple)));
-        tv.setPadding(dp(c, 16), dp(c, 8), dp(c, 16), dp(c, 8));
+        Tokens.pad(tv, 16, 8, 16, 8);
         tv.setGravity(Gravity.CENTER);
-        tv.setMinHeight(dp(c, 38));
+        tv.setMinHeight(dp(c, Tokens.HEIGHT_CONTROL));
         tv.setSingleLine(true);
         return tv;
     }
@@ -188,7 +204,7 @@ public final class Ui {
         tv.setText(label);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         tv.setGravity(Gravity.CENTER);
-        tv.setMinHeight(dp(c, 34));
+        tv.setMinHeight(dp(c, Tokens.HEIGHT_CHIP));
         return tv;
     }
 
@@ -231,12 +247,12 @@ public final class Ui {
     public static Row itemRow(Context c, String title, String sub, String btnLabel, boolean primary, Runnable onClick) {
         LinearLayout r = row(c);
         r.setPadding(0, dp(c, 10), 0, dp(c, 10));
-        r.setMinimumHeight(dp(c, 44));
+        r.setMinimumHeight(dp(c, Tokens.HEIGHT_ROW));
         LinearLayout left = column(c);
         TextView t = null;
         TextView s = null;
         if (title != null && !title.isEmpty()) {
-            t = text(c, title, 16, c.getColor(R.color.text), false);
+            t = text(c, title, 15, c.getColor(R.color.text), false);
             left.addView(t);
         }
         if (sub != null && !sub.isEmpty()) {
@@ -286,7 +302,7 @@ public final class Ui {
         boolean stack = val.length() > 16 || needed > avail * 0.92f;
         LinearLayout r = stack ? column(c) : row(c);
         r.setPadding(0, dp(c, 10), 0, dp(c, 10));
-        r.setMinimumHeight(dp(c, 44));
+        r.setMinimumHeight(dp(c, Tokens.HEIGHT_ROW));
         if (stack) {
             if (!lbl.isEmpty()) {
                 TextView l = text(c, lbl, 13, c.getColor(R.color.sub), false);
@@ -308,9 +324,9 @@ public final class Ui {
     public static LinearLayout switchItem(Context c, String title, String sub, boolean checked, Consumer<Boolean> onChange) {
         LinearLayout r = row(c);
         r.setPadding(0, dp(c, 8), 0, dp(c, 8));
-        r.setMinimumHeight(dp(c, 48));
+        r.setMinimumHeight(dp(c, Tokens.HEIGHT_ROW));
         LinearLayout left = column(c);
-        left.addView(text(c, title, 16, c.getColor(R.color.text), false));
+        left.addView(text(c, title, 15, c.getColor(R.color.text), false));
         if (sub != null && !sub.isEmpty()) {
             TextView s = text(c, sub, 13, c.getColor(R.color.sub), false);
             s.setLineSpacing(0f, 1.15f);
@@ -360,7 +376,7 @@ public final class Ui {
         LinearLayout col = column(c);
         col.setPadding(0, dp(c, 8), 0, dp(c, 4));
         LinearLayout top = row(c);
-        top.addView(text(c, title, 16, c.getColor(R.color.text), false), weight());
+        top.addView(text(c, title, 15, c.getColor(R.color.text), false), weight());
         final int clamped = Math.max(min, Math.min(max, value));
         TextView valueView = text(c, String.valueOf(clamped), 15, accentColor(c), true);
         top.addView(valueView);
@@ -403,7 +419,7 @@ public final class Ui {
         LinearLayout col = column(c);
         col.setPadding(0, dp(c, 6), 0, dp(c, 6));
         if (title != null && !title.isEmpty()) {
-            col.addView(text(c, title, 16, c.getColor(R.color.text), false));
+            col.addView(text(c, title, 15, c.getColor(R.color.text), false));
         }
         TextView[] chips = new TextView[labels.length];
         LinearLayout current = null;
@@ -444,7 +460,7 @@ public final class Ui {
         Context c = tv.getContext();
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(bgColor);
-        bg.setCornerRadius(dp(c, 16));
+        bg.setCornerRadius(dp(c, Tokens.RADIUS_FULL));
         tv.setBackground(bg);
         tv.setTextColor(textColor);
         tv.setPadding(dp(c, 11), dp(c, 5), dp(c, 11), dp(c, 5));

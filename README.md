@@ -5,7 +5,7 @@
 >
 > 「听澜」取“聆听声澜、见微知著”之意：在 Android 上把 AirPods 的原生体验、小米 RCSP 的深度配置，
 > 以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 能力，收进一个统一、克制、可审计的原生应用。
-> 仓库：`shiliu-coder/tinglan` · 版本 **2.0.2**（versionCode 202）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
+> 仓库：`shiliu-coder/tinglan` · 版本 **2.1.0**（versionCode 210）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
 
 免 root、免 Xposed。AirPods 通过经典 L2CAP（PSM `0x1001`）使用 AACP 协议，把 iPhone 上
 AirPods 的原生体验搬到安卓；Xiaomi / Redmi / POCO 通过 RCSP（RFCOMM / BLE GATT 回退）深度管理；
@@ -23,6 +23,60 @@ Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信�
 商标与非关联声明见 `TRADEMARKS.md`，隐私见 `PRIVACY.md`，安全见 `SECURITY.md`，
 AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
 爬虫、代理或云端通道读取本仓库或衍生内容。**
+
+## 2.1.0 产品蜕变：先查后控、潮汐设计系统与可信表面（仅 Android）
+
+> 版本 **2.1.0**（versionCode 210），基于 2.0.2 源码的大幅迭代：新增 `dist/TingLan-v2.1.0.apk` 作为当前源码构建产物，保留 `dist/TingLan-v2.0.2.apk` 旧发布包不覆盖；**未创建新的 GitHub Release**，是否发布 2.1.0 由用户决定。
+
+### 产品卖点与形态
+
+- **对用户最大的卖点**：听澜是 Android 的「耳机层」——**先查后控**：连之前先告诉你，这副耳机配这台手机哪些已验证、哪些待验证、哪些不支持/未知；不支持的开关不出现，未知不假装能用也不显示读数；需要时再显示待验证/模拟器/只读标记。免 root、不登录、无广告，数据只留本机。
+- **产品形态**：应用层实现的「原生系统表面集合 + 一个控制台 + 按需解释层」；品牌 × 能力矩阵是唯一事实源，首页、控制页、设备中心、设置、首启、弹窗、通知、组件、磁贴、灵动岛全部复用同一规则。4 Tab（首页/控制/设备/设置）作为过渡保留，是否收敛为 3 入口待用户样稿测试与访谈（PH-R）决定。
+
+### 已落地改造
+
+- **先查后控**：`core/CapabilityMatrix`（6 态 × 8 Family × 17 能力 + 条件 Requirement）、`core/Policy`、`core/BatteryStamp`；`PodRuntime` 三模式电量时间戳与连续读回语义、统一 `batteryStamp()`、三模式 Widget 快照补全 family/modeCapable/batteryAt/source。
+- **两项产品决议**：A. 不出现不支持/不存在的开关；UNKNOWN 不出可写控件与读数；待验证/模拟器在运行时能力满足并显式标注后展示；只读固件仅只读信息。B. 真机证据前不对任何 ROM 默认关闭开盖弹窗，统一默认开启、可手动关闭，保留空 `DEVICE_VERIFIED` 接口。
+- **信任与状态闭环**：`ui/Readiness` 单一就绪源；电话/通话权限仅在开启头部手势时按需单独申请；重连上限统一 3 次（退避 2–6 秒）；`Page` 刷新失败显示可重试覆盖层；`SettingsPage.key` 纳入 Family 与设备身份，切换设备后 hub 正确重建。
+- **潮汐 Tide 设计系统**：`ui/Tokens`（7+1 字阶、6 档间距、5 档圆角、3 档触控高度、动效/触感常量）与 `ui/Motion`（系统关闭动画时全站降级为静态/跳位）；`Ui`、`Page`、自绘组件、MainActivity 外壳与 shape XML 收口；浅/深色关键对比度均 ≥ 4.5；`widget_*.xml` 与 `Ui.text` 字号纳入统一字阶；`BatteryRingView` 12sp 标签、`0.14w` 阈值、零分配绘制与未知电量保护。
+- **首页与控制页**：首页改为「此刻」单英雄卡 + 0–1 例外条 + 设备切换 + ≤3 条新信息，能力状态行/待验证/模拟器/只读徽章显式展示；保留 `home.classic` 经典首页回退（debug extra `--ez homeClassic true|false`，默认新版）。控制页分段由 Family 经 `CapabilityMatrix.sectionsFor` 动态生成，按 section id 渲染，Beats/UNKNOWN 不显示假开关/假读数，AIRPODS_OTHER 无空健康段，保留 `onBack` 分段回退。
+- **设备/设置/首启/表面**：设备中心当前连接置顶、权限/扫描/体检单源；设置中心重组为「个性化 / 当前耳机 / 信任与系统」，外观页新增主题样板预览；首启三屏改为用户语言与「能做什么/不能做什么」；弹窗 `adAt`/`onNewIntent` 契约、无「精度」文案；通知/低电量/开盖通知/组件/磁贴/灵动岛/顶栏统一读数门禁。
+- **语义路由**：`MainActivity` 支持 `--es route home|control|control/<section>|devices|devices/scan|settings|settings/<subpage>`；旧 `--ei tab` 继续兼容。
+
+### 能力矩阵片段
+
+完整矩阵见 `core/CapabilityMatrix.renderMarkdown()`；核心状态摘要：
+
+| Family | 连接通道 | 电量/降噪/查找 | 媒体 | 进阶（心率/听力/ATT） | 固件 |
+| --- | --- | --- | --- | --- | --- |
+| AirPods Pro 3 | 真机验证（HyperOS 4/Android 17 + Pro 3，README:883） | 电量/降噪/查找 待验证 | 模拟器 | 心率/听力/ATT 待验证，运行时满足条件才出现 | 只读 |
+| 其他 AirPods（含 AirPods 4） | 待验证 | 电量/降噪（需 ANC 型号）/查找 待验证 | 模拟器 | 未知（特定型号） | 只读 |
+| Beats Powerbeats Pro 2 | 未知 | 电量/降噪/查找 未知 | 模拟器 | BLE 0x180D 心率 待验证 | 未知/只读指引 |
+| 其他 Beats | 未知 | 未知 | 模拟器 | 未知 | 未知/只读指引 |
+| 小米 / Redmi / POCO | 待验证 | 电量/降噪/触控/贴合/响铃 待验证；弹窗不支持 | 模拟器 | 专属能力按读回字段显示并标待验证 | 只读 |
+| OPPO / 华为 / vivo 等第三方 | 待验证 | 电量/设备信息 待验证；降噪/查找/弹窗不支持 | 待验证 | 不支持 | 只读 |
+| 手表/手环（预留） | 不支持 | 不支持 | — | — | — |
+
+### 12 处读数入口核对
+
+顶栏状态胶囊、常驻通知正文、低电量提醒（AACP / 小米 / 第三方三路）、开盖通知、首页英雄卡与电量趋势、控制页三路读数与历史、开盖弹窗（独立 `adAt`）、灵动岛、三种桌面组件、快捷设置磁贴——均已走 `CapabilityMatrix.readout/display` 与 `batteryStamp` 门禁。模拟器已验证 Beats/第三方/AirPods 4/AirPods Pro 3 预览的 UI 文本与冷进程快照字段；动态低电量/通知/磁贴/组件触发链路以代码审计与构建门禁为准，未逐一身真机触发。
+
+### 验证记录（当前工作区源码）
+
+- Java 核心测试 **85 项** 通过（含能力矩阵 8×17 不变量、Family.infer、Policy、BatteryStamp）；Rust 参考核心 **86+1 项** 通过（`cargo test --offline`）。
+- 在与工作区一致的临时副本构建 `release` 与 `debug` APK 成功（版本 2.1.0 / versionCode 210），签名证书与旧版一致；已生成 `dist/TingLan-v2.1.0.apk`（438,307 B，SHA-256 `8f0b6b2f8b0ceedb026df2eb6b537de819cf4c2e019ddcd4fa7cf29e60953b2b`；保留旧 `dist/TingLan-v2.0.2.apk`），未创建新的 GitHub Release。
+- 静态门禁通过：全包 `Ui.text` 调用（295 处）字号 ⊆ `{12,13,15,17,24,32,64}`；直接 `setTextSize` 合规；`widget_*.xml` 字号 ⊆ `{12,13,15,17,24,32}`；`setCornerRadius` / `setDuration` 无常量直写；`Typeface.MONOSPACE` 仅允许文件保留；`SettingsPage` 无旧 `openDeviceTab/switchTab`；`HomePage` 旧区块方法与 `⚡`/kicker 清零；`PopupActivity` 无「精度」；`git diff --check` 通过；`core/Messages.java` 未改动。
+- 对比度复算：浅色 accent/onAccent 6.21、text3/bg 5.09、text3/fill 4.70；深色 accent/onAccent 7.69、text3/bg 6.45、text3/fill **4.53**（`values-night` 的 `fill` 调整为 `#282829`）。
+- 模拟器（现有 `nwsim35`，API 35，debug 包）验证：首启三屏（新文案、无旧 kicker）、`route devices/scan` 冷启动直达设备页且显示权限/扫描入口、新版首页（无旧 2×2 工具格/体验优化/开始前检查）、Beats 控制页仅显示未知说明而无假电量/假开关、AirPods 4 分段仅「常用/信息」且无健康/ATT/助听、设置中心 Beats 不显示「耳机与操作」、弹窗含「待验证」与 `adAt` 来源且无「精度」、`homeClassic true` 回退旧首页；`adb logcat` 无 `FATAL EXCEPTION`。
+- 已知样式例外（不静默）：底栏胶囊外内边距保留 6dp 视觉压边，不在 6 档 spacing token 内；双弹窗提示沿用 `Ui.switchItem` 13sp 副文案；`values-night/colors.xml` 的 `dangerOnSoft` 作为保留语义色暂未使用。
+
+### 尚未覆盖 / 后续路线
+
+- **真机 P0 回归未执行**（无实体测试硬件）：所有真机未验证能力（含 AirPods/小米/第三方实际电量、降噪、弹窗、查找、心率、ATT 等）继续标为「待验证/未知」，不得写成已验证。
+- **PH-R 用户研究未执行**：未完成 5–8 位目标用户两版首页样稿测试与 10–20 位访谈；按默认保留 4 Tab，主楔子文案未作为已确认对外承诺。
+- **版本与发布**：已升版为 2.1.0 / versionCode 210 并生成 `dist/TingLan-v2.1.0.apk`；未创建新的 GitHub Release，是否需要发布 2.1.0 由用户决定。
+- **PH-7 路线未实现**：电量详情（7 天趋势对话框）、连接体检/验机卡、固件时间线、数据与联网面板/离线开关、听力自测留痕均仅保留规划。
+- 未完成完整 1.5× 大字号与所有深色/浅色表面截图集；模拟器验证覆盖关键页面与流程，不替代真机验证。
 
 ## 2.0.2 可读性、触控与设备页信息架构打磨（仅 Android）
 
@@ -782,7 +836,7 @@ podbridge/
 │       ├── PodService.java       前台服务（connectedDevice）保活
 │       ├── PodTileService.java   控制中心磁贴：切换降噪模式
 │       ├── PopupActivity.java    开盖弹窗（灵动岛风格深色玻璃卡）
-│       ├── MainActivity.java     三 Tab 宿主 + 折叠大标题 + 悬浮玻璃胶囊 Tab + 对话框
+│       ├── MainActivity.java     四 Tab 宿主 + 语义路由 + 折叠大标题 + 悬浮玻璃胶囊 Tab + 对话框
 │       └── ui/
 │           ├── Page.java         页面基类：结构 key 差异、原地绑定、重建后恢复滚动
 │           ├── DevicePage.java   设备页：电量/降噪分段/开关/信息/历史/查找
@@ -796,13 +850,13 @@ podbridge/
 │           ├── SparkView.java    平滑渐变电量曲线（自动量程）
 │           └── SignalBarsView.java 信号格
 ├── core/                         Rust 版协议核心（协议参考实现 + 86 项测试，不打包进 APK）
-├── test/java/.../CoreTests.java  Java 协议核心测试（66 项，纯 JDK 运行）
+├── test/java/.../CoreTests.java  Java 核心测试（85 项，含协议、能力矩阵、策略与电量时间戳，纯 JDK 运行）
 ├── build.sh                      一条命令出 APK（4 步，无 Gradle）
 ├── test.sh                       一条命令跑 Java + Rust 测试
 ├── LICENSE / LICENSE-APACHE-2.0.txt / NOTICE / LEGAL.md / AI_USAGE_POLICY.md
 ├── THIRD_PARTY_NOTICES.md / TRADEMARKS.md / PRIVACY.md / SECURITY.md / CONTRIBUTING.md
 ├── android/ shell/ web/          早期自写原型归档（不参与 1.0.0 构建）
-└── dist/TingLan-v1.0.0.apk       构建产物（GitHub Releases 附件）
+└── dist/                        发布产物目录（按版本命名；保留 2.0.0~2.0.2 历史 APK，含 2.1.0 APK）
 ```
 
 > 目录名 `podbridge/` 为历史本地路径；仓库已更名为 `shiliu-coder/tinglan`。
@@ -811,9 +865,9 @@ podbridge/
 
 ```bash
 ./build.sh        # aapt 资源 → javac → D8 → aapt 打包 → zipalign → apksigner
-                  # 产物：dist/TingLan-v1.0.0.apk
-DEBUG=1 ./build.sh  # 可调试变体（dist/TingLan-v1.0.0-debug.apk）
-./test.sh         # Java 核心 66 项 + Rust 参考核心 86+1 项
+                  # 产物：dist/TingLan-v<versionName>.apk（版本取自 AndroidManifest.xml）
+DEBUG=1 ./build.sh  # 可调试变体（dist/TingLan-v<versionName>-debug.apk）
+./test.sh         # Java 核心 85 项 + Rust 参考核心 86+1 项
 ```
 
 调试预览（仅 debug 构建，release 忽略）：
@@ -868,7 +922,7 @@ adb shell appops set com.podbridge.app SYSTEM_ALERT_WINDOW allow
 | Android Live Updates / promoted ongoing 通知（尽力而为，API 36+ 反射；未真机验证，失败退回普通常驻通知） | `PodNotify` |
 | 桌面小组件 2×2 电量 / 4×2 设备卡 / 4×1 状态条 | `PodWidgets` + providers |
 | 前台服务保活 + 通知“切换模式/断开”操作 + 开机自启重连 | `PodService` / `PodNotify` / `BootReceiver` |
-| 断线自动重连（最多 5 次，退避 2–15 秒） | `PodRuntime` |
+| 断线自动重连（最多 3 次，退避 2–6 秒） | `PodRuntime` + `core/Policy` |
 | 控制中心磁贴：切换降噪模式（AirPods 与小米模式均支持） | `PodTileService` |
 | 小米/Redmi/POCO 耳机：RCSP RFCOMM + BLE GATT AF00 回退认证、三电量、降噪三档/等级、EQ 预设、查找响铃、佩戴状态、自动接听/双连接/低延迟/自适应音量/自动降噪/虚拟环绕、触控自定义、场景渲染、空间音频模式、通勤沉浸、自动接听延时、提示音音量、长按降噪循环、自适应音效/提示音/个性化降噪/可听度自适应/智能降噪、耳塞贴合度测试、空间音频位域 (29)、个性化 HRTF 开关 (85/87)、泳池长度 (84)、自定义均衡器 (55，解析设备报告+段滑块+读回) | 设备页“小米耳机（RCSP）”、`XiaomiClient`、`FitTone` |
 | 固件更新识别：Apple 官方支持页 + 小米 MiBudsM8 固件表（可在线刷新，失败用内置基线） | 设备页“固件更新”、`core/Firmware` |

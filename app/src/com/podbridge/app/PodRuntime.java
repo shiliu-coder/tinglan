@@ -8,6 +8,7 @@ import android.bluetooth.BluetoothProfile;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
@@ -20,9 +21,11 @@ import android.util.Log;
 import android.widget.Toast;
 
 import com.podbridge.app.core.AppleAtt;
+import com.podbridge.app.core.BatteryStamp;
 import com.podbridge.app.core.BleHeartRate;
 import com.podbridge.app.core.Brands;
 import com.podbridge.app.core.Bytes;
+import com.podbridge.app.core.CapabilityMatrix;
 import com.podbridge.app.core.Controls;
 import com.podbridge.app.core.DeviceProfiles;
 import com.podbridge.app.core.Firmware;
@@ -31,6 +34,7 @@ import com.podbridge.app.core.GestureDetector;
 import com.podbridge.app.core.HeartRate;
 import com.podbridge.app.core.Messages;
 import com.podbridge.app.core.Models;
+import com.podbridge.app.core.Policy;
 import com.podbridge.app.core.Proximity;
 import com.podbridge.app.core.Session;
 import com.podbridge.app.core.XiaomiProtocol;
@@ -86,6 +90,8 @@ public final class PodRuntime {
     public static final String KEY_AUTO_RECONNECT = "set.autoReconnect";
     public static final String KEY_LOW_BATTERY = "set.lowBattery";
     public static final String KEY_ISLAND = "set.island";
+    /** Home layout preference: false (default) = 2.x tide hero home, true = classic 2.0.2 layout. */
+    public static final String KEY_HOME_CLASSIC = "set.homeClassic";
     public static final String KEY_APPEARANCE = "set.appearance";
     public static final String KEY_ACCENT = "set.accent";
     public static final String KEY_BG = "set.bg";
@@ -221,13 +227,19 @@ public final class PodRuntime {
         public final XiaomiAdvanced adv;
         public final XiaomiProtocol.CustomEq customEq; // config 55 report, null if unsupported
         public final long updatedAt;
+        /** Timestamp + source of the last real battery readback (never the state change time). */
+        public final BatteryStamp battery;
+        /** Convenience mirrors of {@link #battery}; 0 / UNKNOWN when never read back. */
+        public final long batteryAt;
+        public final BatteryStamp.Source batterySource;
 
         XiaomiState(String name, String version, String serial, String error, int vendor, int product,
                     int left, int right, int caseLevel, boolean leftCharging, boolean rightCharging,
                     boolean caseCharging, int noiseMode, int noiseLevel, int eqPreset, int inEarRaw,
                     int autoAnswer, int dualConnection, int lowLatency, int adaptiveVolume,
                     int adaptiveNoise, int virtualSurround, byte[] touchRaw,
-                    boolean ringing, XiaomiAdvanced adv, XiaomiProtocol.CustomEq customEq, long updatedAt) {
+                    boolean ringing, XiaomiAdvanced adv, XiaomiProtocol.CustomEq customEq, long updatedAt,
+                    BatteryStamp battery) {
             this.name = name;
             this.version = version;
             this.serial = serial;
@@ -255,6 +267,9 @@ public final class PodRuntime {
             this.adv = adv == null ? emptyAdvanced() : adv;
             this.customEq = customEq;
             this.updatedAt = updatedAt;
+            this.battery = battery == null ? BatteryStamp.UNKNOWN : battery;
+            this.batteryAt = this.battery.at;
+            this.batterySource = this.battery.source;
         }
 
         public boolean hasTouch() {
@@ -291,10 +306,16 @@ public final class PodRuntime {
         public final int battery; // -1 unknown
         public final boolean gattConnected;
         public final long updatedAt;
+        /** Timestamp + source of the last successful standard BLE 0x180F readback. */
+        public final BatteryStamp batteryStamp;
+        /** Convenience mirrors of {@link #batteryStamp}; 0 / UNKNOWN when never read back. */
+        public final long batteryAt;
+        public final BatteryStamp.Source batterySource;
 
         ThirdPartyState(String name, String brandKey, String address, String manufacturer, String model,
                         String firmware, String serial, String softwareRevision, String systemId, String pnpId,
-                        String error, int battery, boolean gattConnected, long updatedAt) {
+                        String error, int battery, boolean gattConnected, long updatedAt,
+                        BatteryStamp batteryStamp) {
             this.name = name == null ? "" : name;
             this.brandKey = brandKey == null ? "" : brandKey;
             this.address = address == null ? "" : address;
@@ -309,6 +330,9 @@ public final class PodRuntime {
             this.battery = battery;
             this.gattConnected = gattConnected;
             this.updatedAt = updatedAt;
+            this.batteryStamp = batteryStamp == null ? BatteryStamp.UNKNOWN : batteryStamp;
+            this.batteryAt = this.batteryStamp.at;
+            this.batterySource = this.batteryStamp.source;
         }
 
         public Brands.Brand brand() {
@@ -348,18 +372,25 @@ public final class PodRuntime {
         public final int left, right, single, caseLevel; // -1 = not present
         /** Bluetooth address of the device this sample belongs to; null for legacy samples. */
         public final String address;
+        /** Last real battery readback time for this sample; 0 = unknown (legacy/未读回). */
+        public final long bt;
 
         BatterySample(long t, int left, int right, int single, int caseLevel) {
-            this(t, null, left, right, single, caseLevel);
+            this(t, null, left, right, single, caseLevel, 0L);
         }
 
         BatterySample(long t, String address, int left, int right, int single, int caseLevel) {
+            this(t, address, left, right, single, caseLevel, 0L);
+        }
+
+        BatterySample(long t, String address, int left, int right, int single, int caseLevel, long bt) {
             this.t = t;
             this.address = address;
             this.left = left;
             this.right = right;
             this.single = single;
             this.caseLevel = caseLevel;
+            this.bt = bt > 0 ? bt : 0L;
         }
     }
 
@@ -441,6 +472,11 @@ public final class PodRuntime {
     // debug-only demo state (see enableDemoState)
     private volatile boolean demoMode;
     private volatile boolean appForeground;
+    private volatile boolean debugSurfaces;
+    private volatile boolean debugLowBattery;
+    private volatile boolean debugSystemConnected;
+    private volatile boolean debugBatteryUnknown;
+    private volatile int debugBatteryAgeMin = -1;
     private List<BatterySample> demoHistory;
     private final Runnable demoScanTick = new Runnable() {
         private final int[] levels = {-52, -60, -68, -74, -63, -55};
@@ -521,6 +557,7 @@ public final class PodRuntime {
     private Runnable fitTimeout;
     private Runnable fitDemoResult;
     private long xUpdatedAt;
+    private BatteryStamp xBattery = BatteryStamp.UNKNOWN;
     private ScheduledFuture<?> xiaomiPoll;
     private volatile boolean xiaomiBatteryAlerted;
     private volatile boolean tpBatteryAlerted;
@@ -536,6 +573,7 @@ public final class PodRuntime {
     private int tpBattery = -1;
     private boolean tpGattConnected;
     private long tpUpdatedAt;
+    private BatteryStamp tpBatteryStamp = BatteryStamp.UNKNOWN;
     private Runnable thirdPartyPollRunnable;
 
     // ---- AirPods ATT advanced audio (Loud Sound Reduction / Transparency / Hearing Aid)
@@ -738,6 +776,84 @@ public final class PodRuntime {
 
     public Session.State state() {
         return state;
+    }
+
+    /**
+     * Timestamp + source of the last real battery readback for the active mode.
+     * Unknown when disconnected or never read back; covers AACP, Xiaomi readback and
+     * standard BLE 0x180F without falling back to state change timestamps.
+     */
+    public BatteryStamp batteryStamp() {
+        if (thirdPartyMode) {
+            ThirdPartyState ts = thirdPartySnap;
+            return ts == null ? BatteryStamp.UNKNOWN : ts.batteryStamp;
+        }
+        if (xiaomiMode) {
+            XiaomiState xs = xiaomiSnap;
+            return xs == null ? BatteryStamp.UNKNOWN : xs.battery;
+        }
+        if (connection != Connection.CONNECTED) return BatteryStamp.UNKNOWN;
+        Session.State st = state;
+        return st == null ? BatteryStamp.UNKNOWN : BatteryStamp.of(st.batteryAt, st.batterySource);
+    }
+
+    private static CapabilityMatrix.Family familyForState(Session.State st) {
+        if (st == null) return CapabilityMatrix.Family.UNKNOWN;
+        Models.Model m = st.model();
+        String modelKind = m == null || m.kind == null ? "" : m.kind;
+        return CapabilityMatrix.Family.infer(st.name(), modelKind, st.modelNumber(),
+                false, false, false);
+    }
+
+    /**
+     * Device family for the current connection; {@link CapabilityMatrix.Family#UNKNOWN}
+     * when disconnected or not identifiable. All surfaces consult this single answer.
+     */
+    public CapabilityMatrix.Family family() {
+        if (connection != Connection.CONNECTED) return CapabilityMatrix.Family.UNKNOWN;
+        if (thirdPartyMode) return CapabilityMatrix.Family.THIRD_PARTY;
+        if (xiaomiMode) return CapabilityMatrix.Family.XIAOMI;
+        Session.State st = state;
+        if (st != null && DeviceProfiles.isWatchLike(st.name())) return CapabilityMatrix.Family.WATCH;
+        return familyForState(st);
+    }
+
+    /** Whether a writable mode/noise control may render: matrix allows + runtime reports support. */
+    public boolean modeCapable() {
+        CapabilityMatrix.Family fam = family();
+        if (!CapabilityMatrix.modeAllowed(fam)) return false;
+        if (thirdPartyMode) return false;
+        if (xiaomiMode) {
+            XiaomiState xs = xiaomiSnap;
+            return xs != null && xs.noiseMode >= 0;
+        }
+        Session.State st = state;
+        if (st == null) return false;
+        return st.supports(Models.CAP_LISTENING_MODE) || st.listeningMode() != 0;
+    }
+
+    /** Connected AND capability gate for mode actions (tile/widget/notification). */
+    public boolean modeControllable() {
+        return connection == Connection.CONNECTED && modeCapable();
+    }
+
+    /** Whether any battery readout may render for the active device. */
+    public boolean batteryReadoutAllowed() {
+        return connection == Connection.CONNECTED
+                && CapabilityMatrix.readout(family(), CapabilityMatrix.Capability.BATTERY);
+    }
+
+    /** Short status tag used as a visible suffix (待验证 / 模拟器 / 真机验证 …). */
+    public static String statusTag(CapabilityMatrix.Family family, CapabilityMatrix.Capability cap) {
+        if (family == null) family = CapabilityMatrix.Family.UNKNOWN;
+        switch (CapabilityMatrix.cell(family, cap).status) {
+            case VERIFIED: return "真机验证";
+            case SIMULATOR: return "模拟器";
+            case PENDING: return "待验证";
+            case READ_ONLY: return "只读";
+            case UNSUPPORTED: return "不支持";
+            default: return "未知";
+        }
     }
 
     public boolean isFinding() {
@@ -2699,7 +2815,8 @@ public final class PodRuntime {
     // ---- Xiaomi private helpers (xiaomiExec) -------------------------------
     private static XiaomiState emptyXiaomi() {
         return new XiaomiState(null, null, null, null, -1, -1, -1, -1, -1,
-                false, false, false, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, null, false, null, null, 0);
+                false, false, false, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, null, false, null, null, 0,
+                BatteryStamp.UNKNOWN);
     }
 
     private XiaomiState buildXiaomiLocked() {
@@ -2715,7 +2832,7 @@ public final class PodRuntime {
                 xNoise, xNoiseLevel, xEqPreset, xInEar,
                 xAutoAnswer, xDualConnection, xLowLatency, xAdaptiveVolume,
                 xAdaptiveNoise, xVirtualSurround, xTouchRaw == null ? null : xTouchRaw.clone(),
-                xRinging, adv, xCustomEq, xUpdatedAt);
+                xRinging, adv, xCustomEq, xUpdatedAt, xBattery);
     }
 
     private static int parseBoolConfig(byte[] v) {
@@ -2735,9 +2852,12 @@ public final class PodRuntime {
 
     private void xiaomiPublish() {
         try {
-            if (!demoMode && xiaomiMode && connection == Connection.CONNECTED) {
+            if ((!demoMode || debugSurfaces || debugLowBattery) && xiaomiMode && connection == Connection.CONNECTED) {
                 XiaomiState snap = xiaomiSnap;
-                if (snap != null) recordBatteryValues(address, snap.left, snap.right, -1, snap.caseLevel);
+                if (snap != null) {
+                    recordBatteryValues(address, snap.left, snap.right, -1, snap.caseLevel,
+                            snap.battery == null ? 0L : snap.battery.at);
+                }
                 checkXiaomiLowBattery();
             }
         } catch (Throwable t) {
@@ -2749,24 +2869,30 @@ public final class PodRuntime {
     }
 
     private void checkXiaomiLowBattery() {
-        int threshold = lowBatteryThreshold();
+        if (demoMode && !debugLowBattery) return;
+        if (!CapabilityMatrix.readout(CapabilityMatrix.Family.XIAOMI, CapabilityMatrix.Capability.BATTERY)) {
+            xiaomiBatteryAlerted = false;
+            return;
+        }
+        int threshold = evalLowBatteryThreshold();
         if (threshold <= 0) {
             xiaomiBatteryAlerted = false;
             return;
         }
         XiaomiState xs = xiaomiSnap;
-        boolean leftLow = xs.left >= 0 && !xs.leftCharging && xs.left <= threshold;
-        boolean rightLow = xs.right >= 0 && !xs.rightCharging && xs.right <= threshold;
-        boolean caseLow = xs.caseLevel >= 0 && !xs.caseCharging && xs.caseLevel <= threshold;
-        if ((leftLow || rightLow || caseLow) && !xiaomiBatteryAlerted) {
+        Policy.LowBatteryResult hit = Policy.lowBatteryHit(threshold,
+                Policy.level(xs.left, xs.leftCharging),
+                Policy.level(xs.right, xs.rightCharging),
+                null,
+                Policy.level(xs.caseLevel, xs.caseCharging));
+        if (hit.isLow() && !xiaomiBatteryAlerted) {
             xiaomiBatteryAlerted = true;
             String which;
-            int level;
-            if (leftLow) { which = "左耳"; level = xs.left; }
-            else if (rightLow) { which = "右耳"; level = xs.right; }
-            else { which = "充电盒"; level = xs.caseLevel; }
-            PodNotify.alert(app, xs.displayName(), which + "电量 " + level + "%，请注意充电");
-        } else if (!leftLow && !rightLow && !caseLow && xiaomiBatteryAlerted) {
+            if (hit.hit == Policy.LowBatteryHit.LEFT) which = "左耳";
+            else if (hit.hit == Policy.LowBatteryHit.RIGHT) which = "右耳";
+            else which = "充电盒";
+            PodNotify.alert(app, xs.displayName(), which + "电量 " + hit.level + "%，请注意充电");
+        } else if (!hit.isLow() && xiaomiBatteryAlerted) {
             boolean recovered = true;
             if (xs.left >= 0 && !xs.leftCharging && xs.left <= threshold + 5) recovered = false;
             if (xs.right >= 0 && !xs.rightCharging && xs.right <= threshold + 5) recovered = false;
@@ -2848,6 +2974,7 @@ public final class PodRuntime {
         cancelFitTimers();
         xiaomiClient.close();
         postSession(this::teardownSession);
+        state = new Session.State(); // drop any previous AACP model before the CONNECTING snapshot
         synchronized (xiaomiLock) {
             xError = null;
             String customName = customXiaomiName(target);
@@ -2862,6 +2989,7 @@ public final class PodRuntime {
             xTouchRaw = null;
             xLeft = xRight = xCase = -1;
             xLeftCharging = xRightCharging = xCaseCharging = false;
+            xBattery = BatteryStamp.UNKNOWN;
             resetXiaomiExtrasLocked();
             xiaomiSnap = buildXiaomiLocked();
         }
@@ -2950,6 +3078,10 @@ public final class PodRuntime {
             xLeftCharging = info.left.charging;
             xRightCharging = info.right.charging;
             xCaseCharging = info.caseBattery.charging;
+            if (info.hasMultiBattery()) {
+                xBattery = BatteryStamp.readback(xBattery, System.currentTimeMillis(),
+                        BatteryStamp.Source.XIAOMI_READBACK, true);
+            }
         }
         if (config != null) {
             byte[] eq = config.get(XiaomiProtocol.CONFIG_EQ_PRESET);
@@ -3153,14 +3285,15 @@ public final class PodRuntime {
         synchronized (xiaomiLock) {
             xError = reason;
             xRinging = false;
+            xBattery = BatteryStamp.UNKNOWN;
             xiaomiSnap = buildXiaomiLocked();
         }
-        boolean retrying = (wasConnected || wasConnecting) && !userDisconnected && autoReconnect()
-                && reconnectAttempt < 5 && (wasConnected || reconnectAttempt > 0);
+        boolean retrying = Policy.shouldRetryReconnect(wasConnected, wasConnecting, userDisconnected,
+                autoReconnect(), reconnectAttempt);
         if (retrying) {
             scheduleReconnect();
         } else {
-            if (reconnectAttempt >= 5) {
+            if (reconnectAttempt >= Policy.MAX_RECONNECT_ATTEMPTS) {
                 error = (reason != null ? reason + "；" : "") + "自动重连失败，请手动重连";
                 reconnectAttempt = 0;
             }
@@ -3186,12 +3319,14 @@ public final class PodRuntime {
 
     // ---- third-party earbuds (OPPO / HUAWEI / vivo, standard BLE GATT) -----
     private static ThirdPartyState emptyThirdParty() {
-        return new ThirdPartyState("", "", "", "", "", "", "", "", "", "", "", -1, false, 0);
+        return new ThirdPartyState("", "", "", "", "", "", "", "", "", "", "", -1, false, 0,
+                BatteryStamp.UNKNOWN);
     }
 
     private ThirdPartyState buildThirdPartyLocked() {
         return new ThirdPartyState(tpName, thirdPartyBrand, tpAddress, tpManufacturer, tpModel, tpFirmware,
-                tpSerial, tpSoftware, tpSystemId, tpPnpId, tpError, tpBattery, tpGattConnected, tpUpdatedAt);
+                tpSerial, tpSoftware, tpSystemId, tpPnpId, tpError, tpBattery, tpGattConnected, tpUpdatedAt,
+                tpBatteryStamp);
     }
 
     private void resetThirdPartyLocked(String brandKey) {
@@ -3204,6 +3339,7 @@ public final class PodRuntime {
         tpBattery = -1;
         tpGattConnected = false;
         tpUpdatedAt = 0;
+        tpBatteryStamp = BatteryStamp.UNKNOWN;
         thirdPartySnap = buildThirdPartyLocked();
     }
 
@@ -3270,10 +3406,12 @@ public final class PodRuntime {
             synchronized (xiaomiLock) {
                 xRinging = false;
                 xError = null;
+                xBattery = BatteryStamp.UNKNOWN;
                 xiaomiSnap = buildXiaomiLocked();
             }
         }
         postSession(this::teardownSession);
+        state = new Session.State(); // drop any previous AACP model before the CONNECTING snapshot
         updateScan();
         String resolvedName = profileName(target);
         if (resolvedName == null || resolvedName.isEmpty()) {
@@ -3295,6 +3433,7 @@ public final class PodRuntime {
             tpBattery = -1;
             tpGattConnected = false;
             tpUpdatedAt = System.currentTimeMillis();
+            tpBatteryStamp = BatteryStamp.UNKNOWN;
             thirdPartySnap = buildThirdPartyLocked();
         }
         prefs.edit().putString(KEY_ADDRESS, target).putString(KEY_BRAND, Brands.key(brand)).apply();
@@ -3385,6 +3524,8 @@ public final class PodRuntime {
                 connection = Connection.CONNECTED;
                 error = null;
                 reconnectAttempt = 0;
+            } else {
+                tpBatteryStamp = BatteryStamp.UNKNOWN;
             }
             thirdPartySnap = buildThirdPartyLocked();
         }
@@ -3399,10 +3540,14 @@ public final class PodRuntime {
         if (gen != connectGeneration || !thirdPartyMode) return;
         if (percent < 0 || percent > 100) return;
         diag("thirdparty battery=" + percent);
+        long now = System.currentTimeMillis();
+        long batteryAt;
         synchronized (thirdPartyLock) {
             tpBattery = percent;
             tpError = "";
-            tpUpdatedAt = System.currentTimeMillis();
+            tpUpdatedAt = now;
+            tpBatteryStamp = BatteryStamp.readback(tpBatteryStamp, now, BatteryStamp.Source.BLE_STD, true);
+            batteryAt = tpBatteryStamp.at;
             if (connection != Connection.CONNECTED) {
                 connection = Connection.CONNECTED;
                 error = null;
@@ -3411,25 +3556,32 @@ public final class PodRuntime {
             }
             thirdPartySnap = buildThirdPartyLocked();
         }
-        if (!demoMode) {
-            recordBatteryValues(address, -1, -1, percent, -1);
+        if (!demoMode || debugSurfaces || debugLowBattery) {
+            recordBatteryValues(address, -1, -1, percent, -1, batteryAt);
             checkThirdPartyLowBattery(percent);
         }
-        if (thirdPartyPollRunnable == null) scheduleThirdPartyPoll();
+        if (thirdPartyPollRunnable == null && !demoMode) scheduleThirdPartyPoll();
         publishThirdParty();
     }
 
     private void checkThirdPartyLowBattery(int percent) {
-        int threshold = lowBatteryThreshold();
+        if (demoMode && !debugLowBattery) return;
+        if (!CapabilityMatrix.readout(CapabilityMatrix.Family.THIRD_PARTY, CapabilityMatrix.Capability.BATTERY)) {
+            tpBatteryAlerted = false;
+            return;
+        }
+        int threshold = evalLowBatteryThreshold();
         if (threshold <= 0) {
             tpBatteryAlerted = false;
             return;
         }
-        if (percent <= threshold && !tpBatteryAlerted) {
+        Policy.LowBatteryResult hit = Policy.lowBatteryHit(threshold, null, null,
+                Policy.level(percent, false), null);
+        if (hit.isLow() && !tpBatteryAlerted) {
             tpBatteryAlerted = true;
             ThirdPartyState ts = thirdPartySnap;
-            PodNotify.alert(app, ts == null ? "耳机" : ts.displayName(), "耳机电量 " + percent + "%，请注意充电");
-        } else if (percent > threshold + 5 && tpBatteryAlerted) {
+            PodNotify.alert(app, ts == null ? "耳机" : ts.displayName(), "耳机电量 " + hit.level + "%，请注意充电");
+        } else if (!hit.isLow() && percent > threshold + 5 && tpBatteryAlerted) {
             tpBatteryAlerted = false;
         }
     }
@@ -3502,6 +3654,7 @@ public final class PodRuntime {
         if (connection == Connection.CONNECTED && audioUp) {
             synchronized (thirdPartyLock) {
                 tpGattConnected = false;
+                tpBatteryStamp = BatteryStamp.UNKNOWN;
                 tpError = "BLE 数据通道已断开，系统音频可能仍在播放";
                 tpUpdatedAt = System.currentTimeMillis();
                 thirdPartySnap = buildThirdPartyLocked();
@@ -3515,16 +3668,17 @@ public final class PodRuntime {
         error = reason;
         synchronized (thirdPartyLock) {
             tpGattConnected = false;
+            tpBatteryStamp = BatteryStamp.UNKNOWN;
             tpError = reason == null ? "" : reason;
             tpUpdatedAt = System.currentTimeMillis();
             thirdPartySnap = buildThirdPartyLocked();
         }
-        boolean retrying = (wasConnected || wasConnecting) && !userDisconnected && autoReconnect()
-                && reconnectAttempt < 5 && (wasConnected || reconnectAttempt > 0);
+        boolean retrying = Policy.shouldRetryReconnect(wasConnected, wasConnecting, userDisconnected,
+                autoReconnect(), reconnectAttempt);
         if (retrying) {
             scheduleReconnect();
         } else {
-            if (reconnectAttempt >= 5) {
+            if (reconnectAttempt >= Policy.MAX_RECONNECT_ATTEMPTS) {
                 error = (reason != null ? reason + "；" : "") + "自动重连失败，请手动重连";
                 reconnectAttempt = 0;
             }
@@ -4203,14 +4357,63 @@ public final class PodRuntime {
     }
 
     public boolean autoConnect() { return prefBool(KEY_AUTO_CONNECT, true); }
-    public boolean popup() { return prefBool(KEY_POPUP, true); }
+    /**
+     * 决议 B: saved user choice always wins; when the key is absent the runtime default
+     * comes from CapabilityMatrix (all devices enabled, DEVICE_VERIFIED is empty).
+     */
+    public boolean popup() {
+        boolean stored = prefBool(KEY_POPUP, true);
+        try {
+            if (prefs.contains(KEY_POPUP)) return stored;
+        } catch (Throwable ignored) {
+            return stored;
+        }
+        String key = prefStr(KEY_ADDRESS, "");
+        return CapabilityMatrix.popupDefaultEnabled(key) && !CapabilityMatrix.autoDisablePopup(key);
+    }
     public boolean earAuto() { return prefBool(KEY_EAR_AUTO, true); }
     public boolean stemKeys() { return prefBool(KEY_STEM_KEYS, true); }
     public boolean claimOwnership() { return prefBool(KEY_CLAIM, true); }
-    public boolean headGestures() { return prefBool(KEY_HEAD_GESTURES, true); }
+    /** Saved head-gesture preference; default off when the key was never written. */
+    public boolean headGesturesPref() { return prefBool(KEY_HEAD_GESTURES, false); }
+    /** Kept for existing UI bindings; returns the saved preference. */
+    public boolean headGestures() { return headGesturesPref(); }
+    /** Effective head-gesture state: preference on AND phone/call permission granted. */
+    public boolean headGesturesEffective() {
+        return Policy.headGesturesEffective(headGesturesPref(), phonePermissionGranted());
+    }
+    public boolean phonePermissionGranted() {
+        try {
+            return app.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+                    && app.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
     public boolean autoReconnect() { return prefBool(KEY_AUTO_RECONNECT, true); }
     public int lowBatteryThreshold() { return prefInt(KEY_LOW_BATTERY, 20); }
+
+    /** Debug-only evaluator threshold: debugLowBattery raises it so demo levels can trigger. */
+    private int evalLowBatteryThreshold() {
+        int threshold = lowBatteryThreshold();
+        if (demoMode && debugLowBattery && isDebuggable()) return Math.max(threshold, 100);
+        return threshold;
+    }
+
+    /**
+     * Effective low-battery threshold shared by notifications and the home exception strip;
+     * includes the debug-only demo override from {@code --ez debugLowBattery}.
+     */
+    public int effectiveLowBatteryThreshold() {
+        return evalLowBatteryThreshold();
+    }
     public boolean island() { return prefBool(KEY_ISLAND, false); }
+    /** True when the user opted into the classic (2.0.2) home page; default is the new home. */
+    public boolean homeClassic() { return prefBool(KEY_HOME_CLASSIC, false); }
+    public void setHomeClassic(boolean v) {
+        prefs.edit().putBoolean(KEY_HOME_CLASSIC, v).apply();
+        notifyChanged();
+    }
     public boolean developerMode() { return prefBool(KEY_DEV_MODE, false); }
 
     public void setDeveloperMode(boolean v) {
@@ -4429,7 +4632,8 @@ public final class PodRuntime {
             removeGestureTimeout();
             notifyChanged();
         } else {
-            if (callState == 1 && connection == Connection.CONNECTED && !hrEnabled) startGestureSession();
+            if (callState == 1 && connection == Connection.CONNECTED && !hrEnabled
+                    && headGesturesEffective()) startGestureSession();
             notifyChanged();
         }
     }
@@ -4548,19 +4752,45 @@ public final class PodRuntime {
         bondRetryAttempt = 0;
     }
 
+    private static String modelKindOf(Session.State st) {
+        try {
+            Models.Model m = st == null ? null : st.model();
+            return m == null || m.kind == null ? "" : m.kind;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static void putSnapshotMeta(JSONObject o, CapabilityMatrix.Family family, String brandKey,
+                                        String modelId, boolean modeCapable, BatteryStamp stamp) throws Exception {
+        o.put("family", (family == null ? CapabilityMatrix.Family.UNKNOWN : family).name());
+        o.put("brandKey", brandKey == null ? "" : brandKey);
+        o.put("modelId", modelId == null ? "" : modelId);
+        o.put("modeCapable", modeCapable);
+        o.put("batteryAt", stamp == null ? 0L : stamp.at);
+        o.put("batterySource", stamp == null ? BatteryStamp.Source.UNKNOWN.key : stamp.source.key);
+    }
+
     /** Persists the state widgets render from (so they work without the process alive). */
     private void persistWidgetSnapshot() {
         try {
             Session.State st = state;
+            BatteryStamp stamp = batteryStamp();
             JSONObject o = new JSONObject();
+            // Xiaomi / third-party snapshots must never derive model metadata from the AACP
+            // Session.State: after a direct mode switch it can still hold the old AirPods model.
             if (thirdPartyMode) {
                 ThirdPartyState ts = thirdPartySnap;
-                o.put("name", ts.displayName());
+                String name = ts.displayName();
+                CapabilityMatrix.Family family = CapabilityMatrix.Family.infer(
+                        name, "", "", xiaomiMode, thirdPartyMode, false);
+                o.put("name", name);
                 o.put("connected", connection == Connection.CONNECTED);
                 o.put("connecting", connection == Connection.CONNECTING);
                 o.put("mode", 0);
                 o.put("ear", "unknown");
                 if (ts.battery >= 0) o.put("single", ts.battery);
+                putSnapshotMeta(o, family, thirdPartyBrand, "", false, stamp);
                 o.put("at", System.currentTimeMillis());
                 prefs.edit().putString(KEY_WIDGET, o.toString()).apply();
                 PodWidgets.updateAll(app);
@@ -4568,7 +4798,11 @@ public final class PodRuntime {
             }
             if (xiaomiMode) {
                 XiaomiState xs = xiaomiSnap;
-                o.put("name", xs.displayName());
+                String name = xs.displayName();
+                CapabilityMatrix.Family family = CapabilityMatrix.Family.infer(
+                        name, "", "", xiaomiMode, thirdPartyMode, false);
+                boolean modeCapable = CapabilityMatrix.modeAllowed(family) && xs.noiseMode >= 0;
+                o.put("name", name);
                 o.put("connected", connection == Connection.CONNECTED);
                 o.put("connecting", connection == Connection.CONNECTING);
                 int mapped = xs.noiseMode == XiaomiProtocol.NOISE_OFF ? 1
@@ -4586,6 +4820,7 @@ public final class PodRuntime {
                 if (xs.left >= 0) { o.put("left", xs.left); o.put("leftChg", xs.leftCharging); }
                 if (xs.right >= 0) { o.put("right", xs.right); o.put("rightChg", xs.rightCharging); }
                 if (xs.caseLevel >= 0) { o.put("case", xs.caseLevel); o.put("caseChg", xs.caseCharging); }
+                putSnapshotMeta(o, family, BRAND_XIAOMI, "", modeCapable, stamp);
                 o.put("at", System.currentTimeMillis());
                 prefs.edit().putString(KEY_WIDGET, o.toString()).apply();
                 PodWidgets.updateAll(app);
@@ -4596,6 +4831,11 @@ public final class PodRuntime {
                 String saved = prefStr(KEY_NAME, null);
                 if (saved != null && !saved.isEmpty()) name = saved;
             }
+            String modelKind = modelKindOf(st);
+            CapabilityMatrix.Family family = CapabilityMatrix.Family.infer(
+                    name, modelKind, st.modelNumber(), xiaomiMode, thirdPartyMode, false);
+            boolean modeCapable = CapabilityMatrix.modeAllowed(family)
+                    && (st.supports(Models.CAP_LISTENING_MODE) || st.listeningMode() != 0);
             o.put("name", name == null ? "AirPods" : name);
             o.put("connected", connection == Connection.CONNECTED);
             o.put("connecting", connection == Connection.CONNECTING);
@@ -4614,6 +4854,7 @@ public final class PodRuntime {
                 o.put("caseChg", st.batteryCase.status == 1);
             }
             if (st.batterySingle != null) o.put("single", st.batterySingle.level);
+            putSnapshotMeta(o, family, BRAND_AIRPODS, modelKind, modeCapable, stamp);
             o.put("at", System.currentTimeMillis());
             prefs.edit().putString(KEY_WIDGET, o.toString()).apply();
             PodWidgets.updateAll(app);
@@ -4681,10 +4922,27 @@ public final class PodRuntime {
     public void autoConnectIfEnabled() {
         if (demoMode) return;
         diag("autoConnectIfEnabled");
-        if (!autoConnect()) return;
         String saved = prefStr(KEY_ADDRESS, null);
         if (saved == null || saved.isEmpty()) return;
         if (connection != Connection.DISCONNECTED) return;
+        boolean sys = false;
+        if (debugSystemConnected && isDebuggable()) {
+            sys = true;
+        } else {
+            try {
+                BluetoothAdapter a = adapter();
+                if (a != null) sys = Boolean.TRUE.equals(systemConnected(a.getRemoteDevice(saved)));
+            } catch (Throwable ignored) {
+            }
+        }
+        if (!Policy.shouldAutoConnect(autoConnect(), sys)) {
+            if (autoConnect() && sys) {
+                error = "系统已连接 · 点按接管";
+                diag("autoConnectIfEnabled skipped: system already connected");
+                notifyChanged();
+            }
+            return;
+        }
         userDisconnected = false;
         connect(saved);
     }
@@ -4746,6 +5004,7 @@ public final class PodRuntime {
             synchronized (xiaomiLock) {
                 xRinging = false;
                 xError = null;
+                xBattery = BatteryStamp.UNKNOWN;
                 xiaomiSnap = buildXiaomiLocked();
             }
         }
@@ -4812,6 +5071,7 @@ public final class PodRuntime {
         synchronized (xiaomiLock) {
             xRinging = false;
             xError = null;
+            xBattery = BatteryStamp.UNKNOWN;
             xiaomiSnap = buildXiaomiLocked();
         }
         thirdPartyClient.close();
@@ -4820,6 +5080,7 @@ public final class PodRuntime {
             tpError = "";
             tpBattery = -1;
             tpUpdatedAt = System.currentTimeMillis();
+            tpBatteryStamp = BatteryStamp.UNKNOWN;
             thirdPartySnap = buildThirdPartyLocked();
         }
         gestureActive = false;
@@ -4925,6 +5186,9 @@ public final class PodRuntime {
         Session s = session;
         session = null;
         if (s != null) s.disconnected();
+        // Tearing down ends any previous AACP model metadata; Xiaomi / third-party sessions
+        // must not inherit the old AirPods model after a direct mode switch.
+        state = new Session.State();
     }
 
     private void sendFrame(byte[] frame) {
@@ -4977,7 +5241,13 @@ public final class PodRuntime {
     }
 
     private void handleEvent(Session.Event e) {
-        if (e instanceof Session.EarEvent) {
+        if (e instanceof Session.BatteryEvent) {
+            Session s = session;
+            if (s != null) {
+                s.state.batteryAt = System.currentTimeMillis();
+                s.state.batterySource = BatteryStamp.Source.AACP;
+            }
+        } else if (e instanceof Session.EarEvent) {
             Session.EarEvent ear = (Session.EarEvent) e;
             String action = ear.action;
             if (action != null && earAuto()) {
@@ -5049,7 +5319,7 @@ public final class PodRuntime {
         } else {
             Session.State snap = s.state.copy();
             state = snap;
-            if (connection == Connection.CONNECTED && !demoMode) {
+            if (connection == Connection.CONNECTED && (!demoMode || debugSurfaces || debugLowBattery)) {
                 recordBattery(snap);
                 checkLowBattery(snap);
             }
@@ -5065,7 +5335,6 @@ public final class PodRuntime {
         Session s = session;
         boolean wasConnected = connection == Connection.CONNECTED;
         boolean wasConnecting = connection == Connection.CONNECTING;
-        boolean wasActive = wasConnected || wasConnecting;
         cancelPoll();
         resetAppleAtt();
         client.close();
@@ -5081,12 +5350,12 @@ public final class PodRuntime {
         gestureStatus = "";
         removeGestureTimeout();
         updateScan();
-        boolean retrying = wasActive && !userDisconnected && autoReconnect() && reconnectAttempt < 5
-                && (wasConnected || reconnectAttempt > 0);
+        boolean retrying = Policy.shouldRetryReconnect(wasConnected, wasConnecting, userDisconnected,
+                autoReconnect(), reconnectAttempt);
         if (retrying) {
             scheduleReconnect();
         } else {
-            if (reconnectAttempt >= 5) {
+            if (reconnectAttempt >= Policy.MAX_RECONNECT_ATTEMPTS) {
                 error = (reason != null ? reason + "；" : "") + "自动重连失败，请手动重连";
                 reconnectAttempt = 0;
             }
@@ -5341,69 +5610,131 @@ public final class PodRuntime {
 
     // ---- notification ------------------------------------------------------
     private void updateNotification() {
-        if (demoMode) return;
+        if (demoMode && !debugSurfaces) return;
+        PodNotify.update(app, true);
+    }
+
+    /**
+     * Ongoing-notification payload built from live state under the same capability
+     * gates as every other readout surface. Returns null when the notification should
+     * be cleared (disconnected without a reconnect message).
+     */
+    PodNotify.Payload notificationPayload() {
         Connection c = connection;
+        if (c == Connection.DISCONNECTED) {
+            if (error != null && error.contains("重连")) {
+                return PodNotify.Payload.message("听澜", error);
+            }
+            return null;
+        }
+        if (c == Connection.CONNECTING) {
+            String text;
+            if (thirdPartyMode) {
+                ThirdPartyState ts = thirdPartySnap;
+                text = "正在连接 " + (ts == null || ts.name == null || ts.name.isEmpty() ? "耳机" : ts.displayName()) + "…";
+            } else if (xiaomiMode) {
+                text = "正在连接小米耳机…";
+            } else {
+                text = "正在连接…";
+            }
+            return PodNotify.Payload.message("听澜", text);
+        }
+        CapabilityMatrix.Family fam = family();
+        boolean readout = CapabilityMatrix.readout(fam, CapabilityMatrix.Capability.BATTERY);
+        boolean modeOk = modeCapable();
+        boolean allowCycle = modeOk && CapabilityMatrix.modeAllowed(fam);
+        String cycleLabel = "切换模式" + PodWidgets.parenTag(fam, CapabilityMatrix.Capability.NOISE);
+        String title;
         if (thirdPartyMode) {
             ThirdPartyState ts = thirdPartySnap;
-            if (c == Connection.CONNECTED) {
-                String text = ts.battery >= 0 ? "电量 " + ts.battery + "%" : "已连接";
-                PodNotify.show(app, ts.displayName(), text, ts.battery);
-            } else if (c == Connection.CONNECTING) {
-                PodNotify.show(app, "TingLan", "正在连接 " + ts.displayName() + "…");
-            } else if (error != null && error.contains("重连")) {
-                PodNotify.show(app, "TingLan", error);
-            } else {
-                PodNotify.clear(app);
-            }
-            return;
-        }
-        if (xiaomiMode) {
+            title = ts == null || ts.name == null || ts.name.isEmpty() ? "耳机" : ts.displayName();
+        } else if (xiaomiMode) {
             XiaomiState xs = xiaomiSnap;
-            if (c == Connection.CONNECTED) {
-                StringBuilder parts = new StringBuilder();
-                if (xs.left >= 0) parts.append("L ").append(xs.left).append("% ");
-                if (xs.right >= 0) parts.append("R ").append(xs.right).append("% ");
-                if (xs.caseLevel >= 0) parts.append("盒 ").append(xs.caseLevel).append('%');
-                String mode = xs.noiseMode >= 0 ? XiaomiProtocol.noiseName(xs.noiseMode) : "";
-                String text = parts.toString().trim();
-                if (!mode.isEmpty()) text = (text.isEmpty() ? "" : text + " · ") + mode;
-                if (text.isEmpty()) text = "已连接";
-                int minLevel = -1;
-                if (xs.left >= 0) minLevel = xs.left;
-                if (xs.right >= 0) minLevel = minLevel < 0 ? xs.right : Math.min(minLevel, xs.right);
-                if (minLevel < 0) minLevel = xs.caseLevel;
-                PodNotify.show(app, xs.displayName(), text, minLevel);
-            } else if (c == Connection.CONNECTING) {
-                PodNotify.show(app, "TingLan", "正在连接小米耳机…");
-            } else if (error != null && error.contains("重连")) {
-                PodNotify.show(app, "TingLan", error);
-            } else {
-                PodNotify.clear(app);
-            }
-            return;
-        }
-        if (c == Connection.CONNECTED) {
-            Session.State st = state;
-            StringBuilder parts = new StringBuilder();
-            if (st.batterySingle != null) parts.append(st.batterySingle.level).append('%');
-            else {
-                if (st.batteryLeft != null) parts.append("L ").append(st.batteryLeft.level).append("% ");
-                if (st.batteryRight != null) parts.append("R ").append(st.batteryRight.level).append("% ");
-                if (st.batteryCase != null) parts.append("盒 ").append(st.batteryCase.level).append('%');
-            }
-            String mode = Controls.ListeningMode.fromByte(st.listeningMode()) != null
-                    ? Controls.ListeningMode.fromByte(st.listeningMode()).label : "";
-            String text = parts.toString().trim();
-            if (!mode.isEmpty()) text = (text.isEmpty() ? "" : text + " · ") + mode;
-            if (text.isEmpty()) text = "已连接";
-            PodNotify.show(app, st.name(), text, st.headlineBattery());
-        } else if (c == Connection.CONNECTING) {
-            PodNotify.show(app, "TingLan", "正在连接…");
-        } else if (error != null && error.contains("重连")) {
-            PodNotify.show(app, "TingLan", error);
+            title = xs == null || xs.name == null || xs.name.isEmpty() ? "耳机" : xs.displayName();
         } else {
-            PodNotify.clear(app);
+            title = state == null ? null : state.name();
+            if (title == null || title.isEmpty()) title = "听澜";
         }
+        if (!readout) {
+            // UNKNOWN / UNSUPPORTED battery: neutral body, never a percentage or a mode action.
+            return new PodNotify.Payload(title, "已连接 · 能力待确认", "已连接 · 能力待确认",
+                    -1, false, cycleLabel);
+        }
+        long now = System.currentTimeMillis();
+        List<String> batteryParts = new ArrayList<>();
+        String modePart = "";
+        if (thirdPartyMode) {
+            ThirdPartyState ts = thirdPartySnap;
+            if (ts != null && ts.battery >= 0) batteryParts.add("电量 " + ts.battery + "%");
+        } else if (xiaomiMode) {
+            XiaomiState xs = xiaomiSnap;
+            if (xs != null) {
+                if (xs.left >= 0) batteryParts.add("左 " + xs.left + "%");
+                if (xs.right >= 0) batteryParts.add("右 " + xs.right + "%");
+                if (xs.caseLevel >= 0) batteryParts.add("盒 " + xs.caseLevel + "%");
+                if (modeOk && xs.noiseMode >= 0) {
+                    modePart = XiaomiProtocol.noiseName(xs.noiseMode)
+                            + PodWidgets.parenTag(fam, CapabilityMatrix.Capability.NOISE);
+                }
+            }
+        } else {
+            Session.State st = state;
+            if (st != null) {
+                if (st.batterySingle != null) {
+                    batteryParts.add("电量 " + st.batterySingle.level + "%");
+                } else {
+                    if (st.batteryLeft != null) batteryParts.add("左 " + st.batteryLeft.level + "%");
+                    if (st.batteryRight != null) batteryParts.add("右 " + st.batteryRight.level + "%");
+                    if (st.batteryCase != null) batteryParts.add("盒 " + st.batteryCase.level + "%");
+                }
+                if (modeOk) {
+                    Controls.ListeningMode lm = Controls.ListeningMode.fromByte(st.listeningMode());
+                    if (lm != null) {
+                        modePart = lm.label + PodWidgets.parenTag(fam, CapabilityMatrix.Capability.NOISE);
+                    }
+                }
+            }
+        }
+        List<String> parts = new ArrayList<>();
+        if (!batteryParts.isEmpty()) {
+            if (modePart.isEmpty()) {
+                String tag = PodWidgets.parenTag(fam, CapabilityMatrix.Capability.BATTERY);
+                int last = batteryParts.size() - 1;
+                batteryParts.set(last, batteryParts.get(last) + tag);
+            }
+            parts.addAll(batteryParts);
+        }
+        if (!modePart.isEmpty()) parts.add(modePart);
+        if (parts.isEmpty()) parts.add("已连接");
+        BatteryStamp stamp = batteryStamp();
+        parts.add(PodWidgets.updateTimeText(stamp.at, now));
+        String text = joinParts(parts);
+        int level = -1;
+        if (thirdPartyMode) {
+            ThirdPartyState ts = thirdPartySnap;
+            if (ts != null) level = ts.battery;
+        } else if (xiaomiMode) {
+            XiaomiState xs = xiaomiSnap;
+            if (xs != null) {
+                if (xs.left >= 0) level = xs.left;
+                if (xs.right >= 0) level = level < 0 ? xs.right : Math.min(level, xs.right);
+                if (level < 0) level = xs.caseLevel;
+            }
+        } else if (state != null) {
+            level = state.headlineBattery();
+        }
+        if (level < 0 || level > 100) level = -1;
+        return new PodNotify.Payload(title, text, text, level, allowCycle, cycleLabel);
+    }
+
+    private static String joinParts(List<String> parts) {
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            if (p == null || p.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(p);
+        }
+        return sb.toString();
     }
 
     // ---- battery history & low-battery alert -------------------------------
@@ -5418,7 +5749,7 @@ public final class PodRuntime {
                 if (o == null) continue;
                 String addr = o.has("a") ? o.optString("a", null) : null;
                 out.add(new BatterySample(o.optLong("t", 0), addr, o.optInt("l", -1), o.optInt("r", -1),
-                        o.optInt("s", -1), o.optInt("c", -1)));
+                        o.optInt("s", -1), o.optInt("c", -1), o.optLong("bt", 0L)));
             }
         } catch (Throwable ignored) {
         }
@@ -5451,10 +5782,10 @@ public final class PodRuntime {
         int r = st.batteryRight != null ? st.batteryRight.level : -1;
         int s = st.batterySingle != null ? st.batterySingle.level : -1;
         int c = st.batteryCase != null ? st.batteryCase.level : -1;
-        recordBatteryValues(address, l, r, s, c);
+        recordBatteryValues(address, l, r, s, c, st.batteryAt);
     }
 
-    private synchronized void recordBatteryValues(String addr, int l, int r, int s, int c) {
+    private synchronized void recordBatteryValues(String addr, int l, int r, int s, int c, long bt) {
         if (demoMode) return;
         if (l < 0 && r < 0 && s < 0 && c < 0) return;
         List<BatterySample> list = new ArrayList<>(batteryHistory());
@@ -5465,13 +5796,14 @@ public final class PodRuntime {
                 : last.address.equalsIgnoreCase(addr));
         if (last != null && sameAddr && last.left == l && last.right == r && last.single == s
                 && last.caseLevel == c && now - last.t < 60000) return;
-        list.add(new BatterySample(now, addr == null || addr.isEmpty() ? null : addr, l, r, s, c));
+        list.add(new BatterySample(now, addr == null || addr.isEmpty() ? null : addr, l, r, s, c, bt));
         while (list.size() > 500 || (!list.isEmpty() && now - list.get(0).t > 7L * 24 * 3600 * 1000)) list.remove(0);
         JSONArray arr = new JSONArray();
         for (BatterySample b : list) {
             try {
                 JSONObject o = new JSONObject();
                 o.put("t", b.t);
+                if (b.bt > 0) o.put("bt", b.bt);
                 if (b.address != null && !b.address.isEmpty()) o.put("a", b.address);
                 if (b.left >= 0) o.put("l", b.left);
                 if (b.right >= 0) o.put("r", b.right);
@@ -5488,31 +5820,30 @@ public final class PodRuntime {
     }
 
     private void checkLowBattery(Session.State st) {
-        int threshold = lowBatteryThreshold();
+        if (demoMode && !debugLowBattery) return;
+        if (!CapabilityMatrix.readout(familyForState(st), CapabilityMatrix.Capability.BATTERY)) {
+            batteryAlerted = false;
+            return;
+        }
+        int threshold = evalLowBatteryThreshold();
         if (threshold <= 0) {
             batteryAlerted = false;
             return;
         }
-        boolean leftLow = st.batteryLeft != null && st.batteryLeft.status != 1 && st.batteryLeft.level <= threshold;
-        boolean rightLow = st.batteryRight != null && st.batteryRight.status != 1 && st.batteryRight.level <= threshold;
-        boolean singleLow = st.batterySingle != null && st.batterySingle.status != 1 && st.batterySingle.level <= threshold;
-        if ((leftLow || rightLow || singleLow) && !batteryAlerted) {
+        Policy.LowBatteryResult hit = Policy.lowBatteryHit(threshold,
+                st.batteryLeft == null ? null : Policy.level(st.batteryLeft.level, st.batteryLeft.status == 1),
+                st.batteryRight == null ? null : Policy.level(st.batteryRight.level, st.batteryRight.status == 1),
+                st.batterySingle == null ? null : Policy.level(st.batterySingle.level, st.batterySingle.status == 1),
+                null);
+        if (hit.isLow() && !batteryAlerted) {
             batteryAlerted = true;
             String which;
-            int level;
-            if (leftLow) {
-                which = "左耳";
-                level = st.batteryLeft.level;
-            } else if (rightLow) {
-                which = "右耳";
-                level = st.batteryRight.level;
-            } else {
-                which = "耳机";
-                level = st.batterySingle.level;
-            }
-            String text = which + "电量 " + level + "%，请注意充电";
+            if (hit.hit == Policy.LowBatteryHit.LEFT) which = "左耳";
+            else if (hit.hit == Policy.LowBatteryHit.RIGHT) which = "右耳";
+            else which = "耳机";
+            String text = which + "电量 " + hit.level + "%，请注意充电";
             PodNotify.alert(app, st.name(), text);
-        } else if (!leftLow && !rightLow && !singleLow && batteryAlerted) {
+        } else if (!hit.isLow() && batteryAlerted) {
             boolean recovered = true;
             if (st.batteryLeft != null && st.batteryLeft.status != 1 && st.batteryLeft.level <= threshold + 5) recovered = false;
             if (st.batteryRight != null && st.batteryRight.status != 1 && st.batteryRight.level <= threshold + 5) recovered = false;
@@ -5569,6 +5900,7 @@ public final class PodRuntime {
 
     /** Best-effort system Bluetooth connection state using public profile APIs. */
     private Boolean systemConnected(BluetoothDevice d) {
+        if (debugSystemConnected && isDebuggable()) return Boolean.TRUE;
         try {
             BluetoothManager bm = (BluetoothManager) app.getSystemService(Context.BLUETOOTH_SERVICE);
             if (bm == null) return null;
@@ -5778,24 +6110,68 @@ public final class PodRuntime {
             String name = matchedProfile != null ? matchedProfile.name : null;
             if (name == null) name = prefStr(KEY_NAME, null);
             if (name == null && ad.model() != null) name = ad.model().name;
-            launchPopup(name == null ? "AirPods" : name, ad);
+            launchPopup(name == null ? "AirPods" : name, ad, now);
         }
         lidOpen = open;
     }
 
-    private void launchPopup(String name, Proximity.Ad ad) {
+    /** Family used for the popup gate; falls back to live/snapshot metadata when needed. */
+    private CapabilityMatrix.Family popupFamily(String name, Proximity.Ad ad) {
+        Models.Model m = ad == null ? null : ad.model();
+        String kind = m != null && m.kind != null ? m.kind : "";
+        String number = m != null && m.modelNumbers != null && m.modelNumbers.length > 0 ? m.modelNumbers[0] : "";
+        // Prefer the name/model carried by the advert/profile: a connected Beats device must
+        // stay blocked even before its AACP Information frame has replaced the default name.
+        CapabilityMatrix.Family f = CapabilityMatrix.Family.infer(name, kind, number, false, false, false);
+        if (connection == Connection.CONNECTED) {
+            CapabilityMatrix.Family cur = family();
+            boolean curBeatsOrWatch = cur == CapabilityMatrix.Family.BEATS_POWERBEATS_PRO2
+                    || cur == CapabilityMatrix.Family.BEATS_OTHER
+                    || cur == CapabilityMatrix.Family.WATCH;
+            if (curBeatsOrWatch) {
+                // Live evidence says Beats/watch: never let a fallback "AirPods" name open the popup.
+                f = cur;
+            } else if (f == CapabilityMatrix.Family.UNKNOWN && cur != CapabilityMatrix.Family.UNKNOWN) {
+                f = cur;
+            } else if (f == CapabilityMatrix.Family.AIRPODS_OTHER
+                    && cur == CapabilityMatrix.Family.AIRPODS_PRO3) {
+                f = cur;
+            }
+        }
+        if (f == CapabilityMatrix.Family.UNKNOWN) {
+            f = CapabilityMatrix.Family.infer(prefStr(KEY_NAME, null), modelKindOf(state),
+                    state == null ? null : state.modelNumber(), false, false, false);
+        }
+        if (f == CapabilityMatrix.Family.UNKNOWN) {
+            CapabilityMatrix.Family snap = PodWidgets.load(app).family;
+            if (snap != CapabilityMatrix.Family.UNKNOWN) f = snap;
+        }
+        return f;
+    }
+
+    private void launchPopup(String name, Proximity.Ad ad, long adAt) {
         if (!popup()) return;
+        CapabilityMatrix.Family family = popupFamily(name, ad);
+        if (!CapabilityMatrix.popupAllowed(family)) {
+            diag("popup suppressed for family=" + family);
+            return;
+        }
+        boolean batteryReadout = CapabilityMatrix.readout(family, CapabilityMatrix.Capability.BATTERY);
         String subtitle = ad.model() != null ? ad.model().name : "";
         Intent i = new Intent(app, PopupActivity.class);
         i.putExtra("name", name);
         i.putExtra("subtitle", subtitle);
-        i.putExtra("left", ad.left != null ? ad.left.level : -1);
-        i.putExtra("leftCharging", ad.left != null && ad.left.charging);
-        i.putExtra("right", ad.right != null ? ad.right.level : -1);
-        i.putExtra("rightCharging", ad.right != null && ad.right.charging);
-        i.putExtra("case", ad.caseLevel != null ? ad.caseLevel.level : -1);
-        i.putExtra("caseCharging", ad.caseLevel != null && ad.caseLevel.charging);
-        i.putExtra("precise", ad.precise);
+        i.putExtra("family", family.name());
+        i.putExtra("connected", connection == Connection.CONNECTED);
+        // Popup advert time is independent from battery readback time and never feeds batteryAt.
+        i.putExtra("adAt", adAt);
+        i.putExtra("adSource", ad.precise ? "ENC" : "PLAIN");
+        i.putExtra("left", batteryReadout && ad.left != null ? ad.left.level : -1);
+        i.putExtra("leftCharging", batteryReadout && ad.left != null && ad.left.charging);
+        i.putExtra("right", batteryReadout && ad.right != null ? ad.right.level : -1);
+        i.putExtra("rightCharging", batteryReadout && ad.right != null && ad.right.charging);
+        i.putExtra("case", batteryReadout && ad.caseLevel != null ? ad.caseLevel.level : -1);
+        i.putExtra("caseCharging", batteryReadout && ad.caseLevel != null && ad.caseLevel.charging);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         try {
             app.startActivity(i);
@@ -5803,26 +6179,120 @@ public final class PodRuntime {
             Log.w(TAG, "popup failed: " + e);
             // Background activity starts can be refused; surface the same numbers as a heads-up notification.
             try {
-                StringBuilder sb = new StringBuilder();
-                if (ad.left != null) sb.append("左耳 ").append(ad.left.level).append("% ");
-                if (ad.right != null) sb.append("右耳 ").append(ad.right.level).append("% ");
-                if (ad.caseLevel != null) sb.append("充电盒 ").append(ad.caseLevel.level).append('%');
-                String text = sb.toString().trim();
-                PodNotify.alert(app, name + " 已开盖", text.isEmpty() ? "点击查看电量" : text);
+                String text = "";
+                if (batteryReadout) {
+                    StringBuilder sb = new StringBuilder();
+                    if (ad.left != null) sb.append("左耳 ").append(ad.left.level).append("% ");
+                    if (ad.right != null) sb.append("右耳 ").append(ad.right.level).append("% ");
+                    if (ad.caseLevel != null) sb.append("充电盒 ").append(ad.caseLevel.level).append('%');
+                    text = sb.toString().trim();
+                }
+                PodNotify.alert(app, name + " 已开盖", text.isEmpty() ? "点击查看" : text);
             } catch (Throwable ignored) {
             }
         }
     }
 
     // ---- debug demo state --------------------------------------------------
+    private boolean isDebuggable() {
+        try {
+            return (app.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Debug-only flags from adb extras; release builds ignore every setter. */
+    public void setDebugSurfaces(boolean on) {
+        if (!isDebuggable()) return;
+        debugSurfaces = on;
+        if (on) updateNotification();
+    }
+
+    public void setDebugLowBattery(boolean on) {
+        if (!isDebuggable()) return;
+        debugLowBattery = on;
+    }
+
+    public void setDebugSystemConnected(boolean on) {
+        if (!isDebuggable()) return;
+        debugSystemConnected = on;
+    }
+
+    public void setDebugBatteryUnknown(boolean on) {
+        if (!isDebuggable()) return;
+        debugBatteryUnknown = on;
+    }
+
+    /** Minutes to subtract from the demo battery readback stamp (-1/0 = now). */
+    public void setDebugBatteryAgeMin(int minutes) {
+        if (!isDebuggable()) return;
+        debugBatteryAgeMin = minutes;
+    }
+
+    private BatteryStamp seedDemoBattery(BatteryStamp.Source source) {
+        if (debugBatteryUnknown) return BatteryStamp.UNKNOWN;
+        long now = System.currentTimeMillis();
+        int age = Math.max(0, debugBatteryAgeMin);
+        long at = now - age * 60_000L;
+        return BatteryStamp.readback(BatteryStamp.UNKNOWN, at, source, true);
+    }
+
+    /** Debug builds only: inject one Xiaomi readback through applyXiaomiLocked. */
+    public void debugInjectXiaomiReadback(final boolean withBattery) {
+        if (!isDebuggable() || !xiaomiMode) return;
+        final XiaomiProtocol.TargetInfo info = new XiaomiProtocol.TargetInfo();
+        info.name = "Redmi Buds 6";
+        info.version = "1.1.2.6";
+        info.vendor = 0x2717;
+        info.product = 0x509F;
+        if (withBattery) {
+            info.left = new XiaomiProtocol.Battery(75, false);
+            info.right = new XiaomiProtocol.Battery(74, false);
+            info.caseBattery = new XiaomiProtocol.Battery(60, false);
+        }
+        xiaomiExec.execute(() -> {
+            if (!xiaomiMode || connection != Connection.CONNECTED) return;
+            synchronized (xiaomiLock) {
+                applyXiaomiLocked(info, null);
+                xiaomiSnap = buildXiaomiLocked();
+            }
+            xiaomiPublish();
+        });
+    }
+
+    /** Debug builds only: simulate a successful third-party 0x180F battery callback. */
+    public void debugInjectThirdPartyBattery(int percent) {
+        if (!isDebuggable() || !thirdPartyMode) return;
+        if (percent < 0 || percent > 100) return;
+        handleThirdPartyBattery(connectGeneration, percent);
+    }
+
+    /** Debug builds only: run the active mode's low-battery evaluation once. */
+    public void debugEvaluateLowBattery() {
+        if (!isDebuggable()) return;
+        try {
+            if (thirdPartyMode) {
+                ThirdPartyState ts = thirdPartySnap;
+                checkThirdPartyLowBattery(ts == null ? -1 : ts.battery);
+            } else if (xiaomiMode) {
+                checkXiaomiLowBattery();
+            } else {
+                checkLowBattery(state);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "debugEvaluateLowBattery: " + t);
+        }
+    }
+
     /** Debug builds only: feed a raw AACP frame into a synthetic session to
      * exercise the real deframer / Session / battery-history / widget pipeline. */
     public void debugInjectFrame(byte[] frame) {
         if (frame == null || frame.length == 0) return;
         postSession(() -> {
-            boolean fresh = connection != Connection.CONNECTED;
+            boolean fresh = connection != Connection.CONNECTED || session == null || demoMode;
+            if (session == null || demoMode) session = new Session();
             if (fresh) {
-                if (session == null) session = new Session();
                 streamDecoder.reset();
                 hrConn = new HeartRate.Connection();
                 hrResetStreamFlags();
@@ -5920,9 +6390,11 @@ public final class PodRuntime {
                     new int[]{100, 500, 1000, 4000, 8000}, new int[]{0, 2, 1, 3, 0});
             xError = null;
             xUpdatedAt = System.currentTimeMillis();
+            xBattery = seedDemoBattery(BatteryStamp.Source.XIAOMI_READBACK);
             xiaomiSnap = buildXiaomiLocked();
         }
         persistWidgetSnapshot();
+        updateNotification();
         notifyChanged();
     }
 
@@ -5960,6 +6432,9 @@ public final class PodRuntime {
         st.batteryLeft = new Messages.BatteryEntry(1, 1, 90, 0, 0);
         st.batteryRight = new Messages.BatteryEntry(2, 1, 87, 0, 0);
         st.batteryCase = new Messages.BatteryEntry(3, 1, 60, 0, 0);
+        BatteryStamp pbSeed = seedDemoBattery(BatteryStamp.Source.AACP);
+        st.batteryAt = pbSeed.at;
+        st.batterySource = pbSeed.source;
         st.hasEar = true;
         st.earPrimary = 0;
         st.earSecondary = 0;
@@ -5970,6 +6445,92 @@ public final class PodRuntime {
         demoHistory = buildDemoHistory();
         connection = Connection.CONNECTED;
         persistWidgetSnapshot();
+        updateNotification();
+        notifyChanged();
+    }
+
+    private void resetDemoRuntimeForPreview() {
+        cancelFitTimers();
+        demoMode = true;
+        xiaomiMode = false;
+        thirdPartyClient.close();
+        thirdPartyMode = false;
+        synchronized (thirdPartyLock) {
+            resetThirdPartyLocked("");
+        }
+        resetAppleAtt();
+        cancelPoll();
+        cancelXiaomiPoll();
+        bleHrClient.stop();
+        xiaomiClient.close();
+        client.close();
+        session = null;
+        stopDemoHr();
+        hrEnabled = false;
+        synchronized (hrLock) {
+            hrClearDataLocked();
+            hrStatus = HrStatus.OFF;
+            hrCached = buildHrSnapshotLocked();
+        }
+        userDisconnected = false;
+        finding = false;
+        scanRssi = 0;
+        scanRssiAt = 0;
+        error = null;
+    }
+
+    private static Session.State demoAppleState(String name, String modelNumber, String vendor,
+                                                String serialPrefix, int left, int right, int caseLevel,
+                                                BatteryStamp stamp, boolean hasEar) {
+        Session.State st = new Session.State();
+        st.batteryLeft = new Messages.BatteryEntry(1, 1, left, 0, 0);
+        st.batteryRight = new Messages.BatteryEntry(2, 1, right, 0, 0);
+        st.batteryCase = new Messages.BatteryEntry(3, 1, caseLevel, 0, 0);
+        st.batteryAt = stamp.at;
+        st.batterySource = stamp.source;
+        st.hasEar = hasEar;
+        if (hasEar) {
+            st.earPrimary = 0;
+            st.earSecondary = 0;
+        }
+        st.infoFields = new ArrayList<>(Arrays.asList(
+                name, modelNumber, vendor, serialPrefix + "-0001", "1.0.0", "", "1.0", "",
+                serialPrefix + "-L", serialPrefix + "-R", "1"));
+        return st;
+    }
+
+    /**
+     * Debug builds only: Beats (other than Powerbeats Pro 2) preview. The state carries
+     * seeded battery values and a real AACP stamp so the matrix readout gate can be
+     * observed suppressing numbers, actions and popups.
+     */
+    public void enableBeatsDemoState() {
+        if (!isDebuggable()) return;
+        resetDemoRuntimeForPreview();
+        address = "DEMO-BEATS";
+        state = demoAppleState("Beats Studio Buds +", "A3031", "Beats", "DEMO-BEATS",
+                80, 75, 50, seedDemoBattery(BatteryStamp.Source.AACP), false);
+        demoHistory = buildDemoHistory();
+        connection = Connection.CONNECTED;
+        persistWidgetSnapshot();
+        updateNotification();
+        notifyChanged();
+    }
+
+    /**
+     * Debug builds only: AirPods 4 preview (Model A3053, kind airpods4): no ANC, no heart
+     * rate, seeded battery values + stamp.
+     */
+    public void enableAirpods4DemoState() {
+        if (!isDebuggable()) return;
+        resetDemoRuntimeForPreview();
+        address = "DEMO-AIRPODS4";
+        state = demoAppleState("AirPods 4", "A3053", "Apple Inc.", "DEMO-A4",
+                80, 75, 50, seedDemoBattery(BatteryStamp.Source.AACP), true);
+        demoHistory = buildDemoHistory();
+        connection = Connection.CONNECTED;
+        persistWidgetSnapshot();
+        updateNotification();
         notifyChanged();
     }
 
@@ -6017,9 +6578,11 @@ public final class PodRuntime {
             tpBattery = 76;
             tpGattConnected = true;
             tpUpdatedAt = System.currentTimeMillis();
+            tpBatteryStamp = seedDemoBattery(BatteryStamp.Source.BLE_STD);
             thirdPartySnap = buildThirdPartyLocked();
         }
         persistWidgetSnapshot();
+        updateNotification();
         notifyChanged();
     }
 
@@ -6054,10 +6617,14 @@ public final class PodRuntime {
         error = null;
         address = "A4:83:E7:1A:2B:3C";
         state = buildDemoState();
+        BatteryStamp demoSeed = seedDemoBattery(BatteryStamp.Source.AACP);
+        state.batteryAt = demoSeed.at;
+        state.batterySource = demoSeed.source;
         setupDemoAppleAtt();
         demoHistory = buildDemoHistory();
         connection = Connection.CONNECTED;
         persistWidgetSnapshot();
+        updateNotification();
         notifyChanged();
     }
 
@@ -6099,6 +6666,7 @@ public final class PodRuntime {
             xTouchRaw = null;
             xRinging = false;
             xError = null;
+            xBattery = BatteryStamp.UNKNOWN;
             resetXiaomiExtrasLocked();
             xUpdatedAt = 0;
             xiaomiSnap = buildXiaomiLocked();
@@ -6204,7 +6772,7 @@ public final class PodRuntime {
         List<BatterySample> out = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             long t = now - (long) (n - 1 - i) * 25L * 60 * 1000;
-            out.add(new BatterySample(t, left[i], right[i], -1, 45));
+            out.add(new BatterySample(t, null, left[i], right[i], -1, 45, t));
         }
         return Collections.unmodifiableList(out);
     }
@@ -6263,7 +6831,7 @@ public final class PodRuntime {
         callState = st;
         if (st == 1) {
             // Head gestures and heart-rate streaming share the RTBuddy sensor path; heart rate wins.
-            if (headGestures() && connection == Connection.CONNECTED && !hrEnabled) startGestureSession();
+            if (headGesturesEffective() && connection == Connection.CONNECTED && !hrEnabled) startGestureSession();
         } else if (gestureActive) {
             gestureActive = false;
             gestureStatus = "";

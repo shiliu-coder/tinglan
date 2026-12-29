@@ -1,16 +1,21 @@
 package com.podbridge.app.ui;
 
-import android.Manifest;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
-import android.content.pm.PackageManager;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RadialGradient;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.provider.Settings;
+import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -20,7 +25,9 @@ import com.podbridge.app.AppUpdater;
 import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
 import com.podbridge.app.core.AppleAtt;
+import com.podbridge.app.core.CapabilityMatrix;
 import com.podbridge.app.core.Controls;
+import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Session;
 
 import java.util.ArrayList;
@@ -42,10 +49,16 @@ public final class SettingsPage extends Page {
     };
 
     private Ui.Row permOverlay, permNotification, permNotify, permBattery, permPhone, permBluetooth;
-    private AppleSwitch swAutoConnect, swPopup, swEarAuto, swStemKeys, swClaim, swAutoReconnect, swIsland;
+    private AppleSwitch swAutoConnect, swPopup, swEarAuto, swStemKeys, swClaim, swHeadGestures, swAutoReconnect, swIsland;
+    private LinearLayout headGestureAuthRow;
     private Ui.Slider lowBatterySlider;
     private SegmentedControl appearanceSeg;
-    private Ui.Choices accentChoice, bgChoice;
+    private View[] accentCells;
+    private View[] accentDots;
+    private TextView[] accentChecks;
+    private FrameLayout[] bgThumbBoxes;
+    private TextView[] bgThumbMarks;
+    private View[] bgThumbCells;
     private TextView[] cycleChips;
     private final Map<Integer, AppleSwitch> unknownSwitches = new LinkedHashMap<>();
 
@@ -100,21 +113,25 @@ public final class SettingsPage extends Page {
     protected String key(Session.State st, PodRuntime.Connection conn) {
         StringBuilder k = new StringBuilder();
         k.append(conn.ordinal()).append('|').append(settingsSubpage == null ? "hub" : settingsSubpage);
+        // Family + device identity: switching AirPods → Beats while both are CONNECTED must
+        // still change the key so the hub hides "耳机与操作" and summaries rebuild.
+        CapabilityMatrix.Family fam = conn == PodRuntime.Connection.CONNECTED
+                ? rt.family() : CapabilityMatrix.Family.UNKNOWN;
+        Models.Model model = st == null ? null : st.model();
+        String modelKind = model == null || model.kind == null ? "" : model.kind;
+        String deviceName = st == null ? "" : st.name();
+        String deviceAddr = rt.address() == null ? "" : rt.address();
+        k.append('|').append(fam.name()).append('|').append(deviceName)
+                .append('@').append(deviceAddr).append('#').append(modelKind);
         k.append('|').append(rt.developerMode() ? 'D' : '-');
         k.append('|').append(rt.appearance()).append(':').append(rt.accent()).append(':').append(rt.backgroundStyle());
-        k.append('|').append(hasNotificationAccess() ? 'n' : '-')
-                .append(notificationsEnabled() ? 'N' : '-')
-                .append(batteryIgnored() ? 'b' : '-')
-                .append(Settings.canDrawOverlays(ctx) ? 'o' : '-')
-                .append(rt.island() ? 'I' : '-')
-                .append(corePermOk() ? 'p' : '-');
+        k.append('|').append(Readiness.fingerprint(ctx));
         AppUpdater.State us = updater.state();
         k.append('|').append(us.hasUpdate ? 'U' : '-').append(us.readyToInstall ? 'R' : '-')
                 .append(us.downloading ? 'D' : '-').append(us.latestVersion);
         if (!"headphones".equals(settingsSubpage)) return k.toString();
-        if (conn != PodRuntime.Connection.CONNECTED || rt.xiaomiMode() || rt.thirdPartyMode()) {
-            return k.append("|no|")
-                    .append(rt.thirdPartyMode() ? 'T' : rt.xiaomiMode() ? 'X' : 'A').toString();
+        if (conn != PodRuntime.Connection.CONNECTED || !isAirpodsFamily(fam)) {
+            return k.append("|no|").append(fam.name()).toString();
         }
         k.append('|');
         for (Object[] t : CONN_TOGGLES) {
@@ -158,10 +175,14 @@ public final class SettingsPage extends Page {
     }
 
     private void animateContentIn() {
+        container.setAlpha(1f);
+        container.setTranslationY(0f);
+        if (!Motion.enabled(ctx)) return;
         container.setAlpha(0f);
-        container.setTranslationY(Ui.dp(ctx, 12));
-        container.animate().alpha(1f).translationY(0f).setDuration(260)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        container.setTranslationY(Tokens.space(ctx, Tokens.SPACE_12));
+        container.animate().alpha(1f).translationY(0f)
+                .setDuration(Motion.duration(ctx, Motion.DUR_STANDARD))
+                .setInterpolator(Motion.interpolator()).start();
     }
 
     @Override
@@ -177,11 +198,16 @@ public final class SettingsPage extends Page {
     @Override
     protected void rebuild(Session.State st, PodRuntime.Connection conn) {
         permOverlay = permNotification = permNotify = permBattery = permPhone = permBluetooth = null;
-        swAutoConnect = swPopup = swEarAuto = swStemKeys = swClaim = swAutoReconnect = swIsland = null;
+        swAutoConnect = swPopup = swEarAuto = swStemKeys = swClaim = swHeadGestures = swAutoReconnect = swIsland = null;
+        headGestureAuthRow = null;
         lowBatterySlider = null;
         appearanceSeg = null;
-        accentChoice = null;
-        bgChoice = null;
+        accentCells = null;
+        accentDots = null;
+        accentChecks = null;
+        bgThumbBoxes = null;
+        bgThumbMarks = null;
+        bgThumbCells = null;
         cycleChips = null;
         unknownSwitches.clear();
         singleChoice = doubleChoice = rightHoldChoice = leftHoldChoice = null;
@@ -207,11 +233,11 @@ public final class SettingsPage extends Page {
         updStatus = updDetail = updMsg = updCheckBtn = updActionBtn = null;
         swDevMode = null;
 
-        boolean airpodsConnected = conn == PodRuntime.Connection.CONNECTED && !rt.xiaomiMode() && !rt.thirdPartyMode();
+        boolean airpodsConnected = conn == PodRuntime.Connection.CONNECTED && isAirpodsFamily(rt.family());
 
         if (settingsSubpage == null) {
             addLargeTitle("设置");
-            buildSettingsHub(airpodsConnected);
+            buildSettingsHub(conn);
             return;
         }
         switch (settingsSubpage) {
@@ -220,11 +246,11 @@ public final class SettingsPage extends Page {
                 buildAppearancePage();
                 break;
             case "behavior":
-                addSubpageHeader("使用偏好", "自动重连、弹窗、灵动岛、低电量与桌面小组件");
+                addSubpageHeader("使用偏好", "自动连接、重连、弹窗、灵动岛、低电量与桌面小组件");
                 buildBehaviorPage();
                 break;
             case "headphones":
-                addSubpageHeader("耳机与操作", "AirPods / Beats 专属按键、听力与高级音频设置");
+                addSubpageHeader("耳机与操作", "AirPods 专属按键、长按、听力与均衡器设置");
                 if (airpodsConnected) buildConnectedSections(st);
                 else buildHeadphonesEmpty();
                 break;
@@ -247,72 +273,79 @@ public final class SettingsPage extends Page {
             default:
                 settingsSubpage = null;
                 addLargeTitle("设置");
-                buildSettingsHub(airpodsConnected);
+                buildSettingsHub(conn);
                 break;
         }
     }
 
     // ---- settings hub ------------------------------------------------------
-    private void buildSettingsHub(boolean airpodsConnected) {
+    private void buildSettingsHub(PodRuntime.Connection conn) {
+        CapabilityMatrix.Family family = conn == PodRuntime.Connection.CONNECTED
+                ? rt.family() : CapabilityMatrix.Family.UNKNOWN;
+        boolean airpodsConnected = conn == PodRuntime.Connection.CONNECTED && isAirpodsFamily(family);
+
         LinearLayout person = Ui.column(ctx);
         person.addView(hubRow("外", "外观与主题", "深色模式、主题色与背景样式", "appearance"));
         person.addView(Ui.divider(ctx));
-        person.addView(hubRow("偏", "使用偏好", "自动重连、开盖弹窗、灵动岛与低电量提醒", "behavior"));
+        person.addView(hubRow("偏", "使用偏好", "自动连接、重连、开盖弹窗、灵动岛与低电量提醒", "behavior"));
         addCard("个性化", person);
 
-        LinearLayout device = Ui.column(ctx);
-        String headphonesSummary;
-        if (airpodsConnected) {
-            headphonesSummary = "按键、长按、助听、ATT 与均衡器";
-        } else if (rt.connection() == PodRuntime.Connection.CONNECTED && rt.xiaomiMode()) {
-            headphonesSummary = "当前为小米耳机 · 音效与高级设置位于控制页";
-        } else if (rt.connection() == PodRuntime.Connection.CONNECTED && rt.thirdPartyMode()) {
-            headphonesSummary = "当前为第三方耳机 · 控制与信息位于控制页";
-        } else {
-            headphonesSummary = "连接 AirPods 后可调整专属操作";
+        // Current-headphone card: only AirPods families get the real subpage; Xiaomi /
+        // third-party / Beats / UNKNOWN stay hidden (no empty shell entry). While
+        // disconnected the explanation row stays so users can still reach the guide.
+        if (conn != PodRuntime.Connection.CONNECTED || isAirpodsFamily(family)) {
+            String headphonesSummary;
+            if (airpodsConnected) {
+                headphonesSummary = family == CapabilityMatrix.Family.AIRPODS_PRO3
+                        ? "按键、长按、助听、ATT 与均衡器"
+                        : "按键、长按与均衡器等专属设置";
+            } else {
+                headphonesSummary = "连接 AirPods 后可调整专属操作";
+            }
+            LinearLayout device = Ui.column(ctx);
+            device.addView(hubRow("耳", "耳机与操作", headphonesSummary, "headphones"));
+            addCard("当前耳机", device);
         }
-        device.addView(hubRow("耳", "耳机与操作", headphonesSummary, "headphones"));
-        addCard("耳机与设备", device);
 
         LinearLayout app = Ui.column(ctx);
-        app.addView(hubRow("权", "权限与保活", permissionHubSummary(), "permissions"));
+        app.addView(hubRow("权", "权限与保活", Readiness.hubSummary(ctx, PodRuntime.phoneOsLabel()), "permissions"));
         app.addView(Ui.divider(ctx));
         app.addView(hubRow("更", "软件更新", updateHubSummary(), "update"));
         app.addView(Ui.divider(ctx));
-        app.addView(hubRow("诊", "开发者与诊断", "遥测条、诊断日志与问题排查", "developer"));
-        app.addView(Ui.divider(ctx));
         app.addView(hubRow("关", "关于与帮助", "使用指南、隐私与数据、版本信息", "about"));
-        addCard("应用与系统", app);
+        addCard("信任与系统", app);
 
-        TextView ver = Ui.text(ctx, "听澜 TingLan · 版本 " + appVersion() + " · 本地优先，无账号无广告", 12, ctx.getColor(R.color.text3), false);
+        TextView ver = Ui.text(ctx, "听澜 TingLan · 版本 " + appVersion() + " · 本地优先，无账号无广告",
+                Tokens.SP_12, ctx.getColor(R.color.text3), false);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        vlp.setMargins(Ui.dp(ctx, 20), Ui.dp(ctx, 8), Ui.dp(ctx, 20), 0);
+        vlp.setMargins(Tokens.space(ctx, Tokens.SPACE_16), Tokens.space(ctx, Tokens.SPACE_8),
+                Tokens.space(ctx, Tokens.SPACE_16), 0);
         container.addView(ver, vlp);
     }
 
     private LinearLayout hubRow(String badgeText, String title, String sub, String id) {
         LinearLayout r = Ui.row(ctx);
-        r.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        r.setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 10));
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(0, Tokens.space(ctx, Tokens.SPACE_8), 0, Tokens.space(ctx, Tokens.SPACE_8));
         r.setMinimumHeight(Ui.dp(ctx, 56));
-        TextView badge = Ui.text(ctx, badgeText, 14, Ui.accentColor(ctx), true);
-        badge.setGravity(android.view.Gravity.CENTER);
+        TextView badge = Ui.text(ctx, badgeText, Tokens.SP_15, Ui.accentColor(ctx), true);
+        badge.setGravity(Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Ui.accentSoftColor(ctx));
-        bg.setCornerRadius(Ui.dp(ctx, 12));
+        bg.setCornerRadius(Ui.dp(ctx, Tokens.RADIUS_INNER));
         badge.setBackground(bg);
         r.addView(badge, new LinearLayout.LayoutParams(Ui.dp(ctx, 38), Ui.dp(ctx, 38)));
         LinearLayout texts = Ui.column(ctx);
-        texts.addView(Ui.text(ctx, title, 16, ctx.getColor(R.color.text), false));
-        TextView s = Ui.text(ctx, sub, 12.5f, ctx.getColor(R.color.sub), false);
+        texts.addView(Ui.text(ctx, title, Tokens.SP_15, ctx.getColor(R.color.text), false));
+        TextView s = Ui.text(ctx, sub, Tokens.SP_13, ctx.getColor(R.color.sub), false);
         s.setLineSpacing(0f, 1.15f);
         texts.addView(s);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tlp.setMarginStart(Ui.dp(ctx, 12));
+        tlp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_12));
         r.addView(texts, tlp);
         ImageView chev = Ui.icon(ctx, R.drawable.ic_chevron, 16, ctx.getColor(R.color.text3));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(Ui.dp(ctx, 16), Ui.dp(ctx, 16));
-        clp.setMarginStart(Ui.dp(ctx, 4));
+        clp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_4));
         r.addView(chev, clp);
         Ui.clickable(r, () -> openSubpage(id));
         return r;
@@ -320,44 +353,26 @@ public final class SettingsPage extends Page {
 
     private void addSubpageHeader(String title, String subtitle) {
         LinearLayout back = Ui.row(ctx);
-        back.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        back.setPadding(Ui.dp(ctx, 18), Ui.dp(ctx, 8), Ui.dp(ctx, 18), Ui.dp(ctx, 2));
-        TextView arrow = Ui.text(ctx, "‹", 25, Ui.accentColor(ctx), false);
-        arrow.setPadding(0, 0, Ui.dp(ctx, 3), Ui.dp(ctx, 1));
+        back.setGravity(Gravity.CENTER_VERTICAL);
+        Tokens.pad(back, Tokens.SPACE_16, Tokens.SPACE_8, Tokens.SPACE_16, Tokens.SPACE_0);
+        TextView arrow = Ui.text(ctx, "‹", Tokens.SP_24, Ui.accentColor(ctx), false);
+        arrow.setPadding(0, 0, Tokens.space(ctx, Tokens.SPACE_4), 0);
         back.addView(arrow);
-        back.addView(Ui.text(ctx, "设置", 14, Ui.accentColor(ctx), false));
+        back.addView(Ui.text(ctx, "设置", Tokens.SP_15, Ui.accentColor(ctx), false));
         Ui.clickable(back, this::goBackToHub);
         container.addView(back);
-        TextView tv = Ui.text(ctx, title, 30, ctx.getColor(R.color.text), true);
+        TextView tv = Ui.text(ctx, title, Tokens.SP_32, ctx.getColor(R.color.text), true);
         tv.setTypeface(Ui.font(700));
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.setMargins(Ui.dp(ctx, 16), 0, Ui.dp(ctx, 16), Ui.dp(ctx, 2));
+        tlp.setMargins(Tokens.space(ctx, Tokens.SPACE_16), 0, Tokens.space(ctx, Tokens.SPACE_16), 0);
         container.addView(tv, tlp);
         if (subtitle != null && !subtitle.isEmpty()) {
-            TextView sub = Ui.text(ctx, subtitle, 13, ctx.getColor(R.color.sub), false);
+            TextView sub = Ui.text(ctx, subtitle, Tokens.SP_13, ctx.getColor(R.color.sub), false);
             sub.setLineSpacing(0f, 1.2f);
             LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            slp.setMargins(Ui.dp(ctx, 18), 0, Ui.dp(ctx, 18), Ui.dp(ctx, 8));
+            slp.setMargins(Tokens.space(ctx, Tokens.SPACE_16), 0, Tokens.space(ctx, Tokens.SPACE_16), Tokens.space(ctx, Tokens.SPACE_8));
             container.addView(sub, slp);
         }
-    }
-
-    /** Core BLE permissions; keep in sync with HomePage.corePermOk(). */
-    private boolean corePermOk() {
-        return ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-                && ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
-                && ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-    }
-
-    private String permissionHubSummary() {
-        List<String> missing = new ArrayList<>();
-        if (!corePermOk()) missing.add("蓝牙与附近设备");
-        if (!hasNotificationAccess()) missing.add("通知使用权");
-        if (!notificationsEnabled()) missing.add("通知权限");
-        if (!batteryIgnored()) missing.add("电池优化");
-        if (rt.island() && !Settings.canDrawOverlays(ctx)) missing.add("悬浮窗");
-        if (missing.isEmpty()) return PodRuntime.phoneOsLabel() + " · 权限已就绪";
-        return "待开启：" + String.join("、", missing);
     }
 
     private String updateHubSummary() {
@@ -369,140 +384,508 @@ public final class SettingsPage extends Page {
     }
 
     // ---- appearance --------------------------------------------------------
+    private static final int ACCENT_COUNT = 6;
+    private static final int BG_THUMB_COUNT = 6;
+    private static final int PREVIEW_RING_DP = 112;
+    private static final int PREVIEW_COMPACT_RING_DP = 78;
+    private static final int PREVIEW_GLOW_DP = 144;
+    private static final int COLOR_DOT_DP = 32;
+    private static final int BG_THUMB_W_DP = 44;
+    private static final int BG_THUMB_H_DP = 36;
+    private static final String[] ACCENT_LABELS = {"系统蓝", "青绿", "紫色", "橙色", "粉色", "绿色"};
+    private static final String[] BG_LABELS = {"默认", "晨雾", "海洋", "暮色", "极光", "图片"};
+    // Same palettes as MainActivity.buildAppBackground (light/dark, TL→BR). UI index 4 is
+    // stored style 5 (aurora); UI index 5 is stored style 4 (custom photo placeholder).
+    private static final int[][] BG_LIGHT = {
+            {},
+            {0xFFEAF2FF, 0xFFF5F7FB, 0xFFE6F4F3},
+            {0xFFDCEBFF, 0xFFF0F6FF, 0xFFD9F3F1},
+            {0xFFFFE9E2, 0xFFF8ECFF, 0xFFE9E5FF},
+            {0xFFE7F0FF, 0xFFF1EAFF, 0xFFE2FBF4},
+            {0xFFE6E8EC, 0xFFF7F8FA},
+    };
+    private static final int[][] BG_DARK = {
+            {},
+            {0xFF0B1220, 0xFF111214, 0xFF0A191B},
+            {0xFF071B2E, 0xFF0A1928, 0xFF062026},
+            {0xFF2A1322, 0xFF1A1226, 0xFF101322},
+            {0xFF081426, 0xFF141029, 0xFF07201C},
+            {0xFF1A1C20, 0xFF2A2D32},
+    };
+
     private void buildAppearancePage() {
-        // live preview card so theme changes are visible immediately
-        LinearLayout preview = new LinearLayout(ctx);
-        preview.setOrientation(LinearLayout.HORIZONTAL);
-        preview.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        preview.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 14), Ui.dp(ctx, 14), Ui.dp(ctx, 14));
-        int card = ctx.getColor(R.color.card);
-        int accent = Ui.accentColor(ctx);
-        boolean night = (ctx.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
-        GradientDrawable pbg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{
-                blendColor(card, accent, night ? 0.30f : 0.18f),
-                blendColor(card, accent, 0.05f),
-                card
-        });
-        pbg.setCornerRadius(Ui.dp(ctx, 22));
-        pbg.setStroke(Math.max(1, Ui.dp(ctx, 0.8f)), blendColor(card, accent, 0.20f));
-        preview.setBackground(pbg);
-        LinearLayout ptext = Ui.column(ctx);
-        ptext.addView(Ui.text(ctx, "实时预览", 11, accent, true));
-        TextView pn = Ui.text(ctx, "听澜 · 主题已应用", 17, ctx.getColor(R.color.text), true);
-        LinearLayout.LayoutParams pnlp = Ui.matchWrap();
-        pnlp.topMargin = Ui.dp(ctx, 2);
-        ptext.addView(pn, pnlp);
-        TextView ps = Ui.text(ctx, "外观、主题色与背景会立即生效", 12, ctx.getColor(R.color.sub), false);
-        ptext.addView(ps);
-        LinearLayout.LayoutParams ptlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        preview.addView(ptext, ptlp);
-        BatteryRingView ring = new BatteryRingView(ctx);
-        ring.set(88, false);
-        preview.addView(ring, new LinearLayout.LayoutParams(Ui.dp(ctx, 78), Ui.dp(ctx, 78)));
-        LinearLayout pwrap = Ui.column(ctx);
-        pwrap.addView(preview, Ui.matchWrap());
-        addCard("外观预览", pwrap);
+        addAppearancePreview();
 
         LinearLayout ac = Ui.column(ctx);
         String[] lookLabels = {"跟随系统", "浅色", "深色"};
         int look = Math.max(0, Math.min(2, rt.appearance()));
         appearanceSeg = new SegmentedControl(ctx, lookLabels, look, i -> rt.setAppearance(i));
-        LinearLayout.LayoutParams alp = Ui.matchWrap();
-        alp.topMargin = Ui.dp(ctx, 6);
-        ac.addView(appearanceSeg, alp);
+        ac.addView(appearanceSeg);
+        TextView lookHint = Ui.text(ctx, "外观、主题色与背景会立即生效，无需重启。", Tokens.SP_12, ctx.getColor(R.color.text3), false);
+        LinearLayout.LayoutParams lhlp = Ui.matchWrap();
+        lhlp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
+        ac.addView(lookHint, lhlp);
         ac.addView(Ui.divider(ctx));
-        accentChoice = Ui.selectableChoices(ctx, "主题色",
-                new String[]{"系统蓝", "青绿", "紫色", "橙色", "粉色", "绿色"},
-                Math.max(0, Math.min(5, rt.accent())), i -> rt.setAccent(i));
-        ac.addView(accentChoice.view);
+        TextView accentLabel = Ui.text(ctx, "主题色", Tokens.SP_15, ctx.getColor(R.color.text), false);
+        LinearLayout.LayoutParams al = Ui.matchWrap();
+        al.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        ac.addView(accentLabel, al);
+        ac.addView(buildAccentDots());
         ac.addView(Ui.divider(ctx));
-        bgChoice = Ui.selectableChoices(ctx, "背景",
-                new String[]{"系统默认", "晨雾", "海洋", "暮色", "极光", "相册图片"},
-                Math.max(0, Math.min(5, displayBgIndex(rt.backgroundStyle()))), i -> {
-                    if (i == 5) host.pickBackgroundImage();
-                    else if (i == 4) rt.setBackgroundStyle(5);
-                    else rt.setBackgroundStyle(i);
-                });
-        ac.addView(bgChoice.view);
-        TextView bgHint = Ui.text(ctx, "“极光”为柔和渐变背景；“相册图片”会打开系统文件选择器，仅保存图片访问授权，不申请存储权限。使用自定义背景时卡片会自动变为半透明玻璃。", 12, ctx.getColor(R.color.sub), false);
+        TextView bgLabel = Ui.text(ctx, "背景", Tokens.SP_15, ctx.getColor(R.color.text), false);
+        LinearLayout.LayoutParams bl = Ui.matchWrap();
+        bl.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        ac.addView(bgLabel, bl);
+        ac.addView(buildBackgroundThumbs());
+        TextView bgHint = Ui.text(ctx, "“极光”为柔和渐变背景；“相册图片”会打开系统文件选择器，仅保存图片访问授权，不申请存储权限。使用自定义背景时卡片会自动变为半透明玻璃。", Tokens.SP_12, ctx.getColor(R.color.sub), false);
         bgHint.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams bhlp = Ui.matchWrap();
-        bhlp.topMargin = Ui.dp(ctx, 4);
+        bhlp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
         ac.addView(bgHint, bhlp);
         addCard(null, ac);
     }
 
+    /** Home-style hero sample card: 112dp ring, 3 readings, mode segment and 78dp preview ring. */
+    private void addAppearancePreview() {
+        container.addView(Ui.sectionHeader(ctx, "外观预览"));
+        FrameLayout root = new FrameLayout(ctx);
+        applyCardBackground(root, Tokens.RADIUS_CARD);
+        StageWavesView waves = new StageWavesView(ctx);
+        waves.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        root.addView(waves, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout content = Ui.column(ctx);
+        Tokens.pad(content, Tokens.SPACE_16, Tokens.SPACE_16, Tokens.SPACE_16, Tokens.SPACE_12);
+        root.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout badgeRow = Ui.row(ctx);
+        TextView mono = Ui.text(ctx, "A", Tokens.SP_13, Ui.accentColor(ctx), true);
+        mono.setTypeface(Ui.font(Tokens.WEIGHT_SEMIBOLD));
+        mono.setGravity(Gravity.CENTER);
+        mono.setIncludeFontPadding(false);
+        GradientDrawable monoBg = new GradientDrawable();
+        monoBg.setColor(Ui.accentSoftColor(ctx));
+        monoBg.setCornerRadius(Ui.dp(ctx, Tokens.RADIUS_FULL));
+        mono.setBackground(monoBg);
+        badgeRow.addView(mono, new LinearLayout.LayoutParams(Ui.dp(ctx, 28), Ui.dp(ctx, 28)));
+        TextView pill = Ui.text(ctx, "已连接", Tokens.SP_12, ctx.getColor(R.color.green), true);
+        pill.setIncludeFontPadding(false);
+        pill.setGravity(Gravity.CENTER);
+        Ui.stylePill(pill, ctx.getColor(R.color.green), ctx.getColor(R.color.greenSoft));
+        LinearLayout.LayoutParams plp = Ui.wrap();
+        plp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
+        badgeRow.addView(pill, plp);
+        content.addView(badgeRow);
+
+        TextView name = Ui.text(ctx, "AirPods Pro 3", Tokens.SP_24, ctx.getColor(R.color.text), true);
+        name.setTypeface(Ui.font(Tokens.WEIGHT_BOLD));
+        name.setIncludeFontPadding(false);
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams nlp = Ui.matchWrap();
+        nlp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
+        content.addView(name, nlp);
+
+        LinearLayout mid = Ui.row(ctx);
+        mid.setGravity(Gravity.CENTER_VERTICAL);
+        mid.setClipChildren(false);
+        LinearLayout left = Ui.column(ctx);
+        TextView sub = Ui.text(ctx, "听澜 · 主题已应用", Tokens.SP_13, ctx.getColor(R.color.sub), false);
+        sub.setIncludeFontPadding(false);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        left.addView(sub);
+        TextView cap = Ui.text(ctx, "连接通道 真机验证 · 媒体 模拟器", Tokens.SP_12, ctx.getColor(R.color.text3), false);
+        cap.setIncludeFontPadding(false);
+        cap.setLineSpacing(0f, 1.15f);
+        cap.setMaxLines(2);
+        cap.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams clp = Ui.matchWrap();
+        clp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
+        left.addView(cap, clp);
+        mid.addView(left, Ui.weight());
+
+        LinearLayout ringCol = Ui.column(ctx);
+        ringCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        FrameLayout ringBox = new FrameLayout(ctx);
+        ringBox.setClipChildren(false);
+        GlowView glow = new GlowView(ctx);
+        ringBox.addView(glow, new FrameLayout.LayoutParams(
+                Ui.dp(ctx, PREVIEW_GLOW_DP), Ui.dp(ctx, PREVIEW_GLOW_DP), Gravity.CENTER));
+        BatteryRingView ring = new BatteryRingView(ctx);
+        ring.set(88, false);
+        ringBox.addView(ring, new FrameLayout.LayoutParams(
+                Ui.dp(ctx, PREVIEW_RING_DP), Ui.dp(ctx, PREVIEW_RING_DP), Gravity.CENTER));
+        ringCol.addView(ringBox, new LinearLayout.LayoutParams(
+                Ui.dp(ctx, PREVIEW_RING_DP), Ui.dp(ctx, PREVIEW_RING_DP)));
+        LinearLayout.LayoutParams rclp = Ui.wrap();
+        rclp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_12));
+        mid.addView(ringCol, rclp);
+        LinearLayout.LayoutParams mlp = Ui.matchWrap();
+        mlp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
+        content.addView(mid, mlp);
+
+        // 3 格读数 (M scale: 12 / 24 / 12)
+        LinearLayout readings = Ui.row(ctx);
+        readings.setGravity(Gravity.TOP);
+        String[] labels = {"左耳", "右耳", "充电盒"};
+        String[] values = {"92%", "88%", "45%"};
+        boolean largeText = ctx.getResources().getConfiguration().fontScale >= Tokens.RING_MAX_INLINE_FONT_SCALE;
+        for (int i = 0; i < labels.length; i++) {
+            LinearLayout cell = Ui.column(ctx);
+            GradientDrawable cellBg = new GradientDrawable();
+            cellBg.setColor(ctx.getColor(R.color.fill));
+            cellBg.setCornerRadius(Ui.dp(ctx, Tokens.RADIUS_INNER));
+            cell.setBackground(cellBg);
+            if (largeText) Tokens.pad(cell, Tokens.SPACE_4, Tokens.SPACE_4, Tokens.SPACE_4, Tokens.SPACE_4);
+            else Tokens.pad(cell, Tokens.SPACE_8, Tokens.SPACE_4, Tokens.SPACE_8, Tokens.SPACE_4);
+            TextView l = Ui.text(ctx, labels[i], Tokens.SP_12, ctx.getColor(R.color.sub), false);
+            l.setIncludeFontPadding(false);
+            l.setSingleLine(true);
+            cell.addView(l);
+            TextView v = Ui.text(ctx, values[i], Tokens.SP_24, ctx.getColor(R.color.text), true);
+            v.setTypeface(Ui.font(Tokens.WEIGHT_SEMIBOLD));
+            v.setIncludeFontPadding(false);
+            v.setSingleLine(true);
+            LinearLayout.LayoutParams vlp = Ui.matchWrap();
+            vlp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
+            cell.addView(v, vlp);
+            TextView n = Ui.text(ctx, "待验证", Tokens.SP_12, ctx.getColor(R.color.text3), false);
+            n.setIncludeFontPadding(false);
+            n.setSingleLine(true);
+            n.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams nlp2 = Ui.matchWrap();
+            nlp2.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
+            cell.addView(n, nlp2);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
+            readings.addView(cell, lp);
+        }
+        LinearLayout.LayoutParams rlp = Ui.matchWrap();
+        rlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        content.addView(readings, rlp);
+
+        // 降噪分段 (sample only; does not change runtime state)
+        LinearLayout modeCol = Ui.column(ctx);
+        LinearLayout modeHead = Ui.row(ctx);
+        TextView modeLabel = Ui.text(ctx, "降噪", Tokens.SP_12, ctx.getColor(R.color.sub), true);
+        modeLabel.setIncludeFontPadding(false);
+        modeHead.addView(modeLabel);
+        StatusBadge badge = StatusBadge.of(ctx, CapabilityMatrix.Family.AIRPODS_PRO3,
+                CapabilityMatrix.Capability.NOISE);
+        LinearLayout.LayoutParams blp = Ui.wrap();
+        blp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
+        modeHead.addView(badge, blp);
+        modeCol.addView(modeHead);
+        Controls.ListeningMode[] modes = Controls.ListeningMode.values();
+        String[] modeLabels = new String[modes.length];
+        for (int i = 0; i < modes.length; i++) modeLabels[i] = modes[i].label;
+        SegmentedControl previewSeg = new SegmentedControl(ctx, modeLabels, 1, i -> { });
+        LinearLayout.LayoutParams mslp = Ui.matchWrap();
+        mslp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
+        modeCol.addView(previewSeg, mslp);
+        LinearLayout.LayoutParams mlp2 = Ui.matchWrap();
+        mlp2.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        content.addView(modeCol, mlp2);
+
+        // 78dp compact preview ring: BatteryRing hides its in-ring label below 0.14 × width.
+        content.addView(Ui.divider(ctx));
+        LinearLayout compact = Ui.row(ctx);
+        compact.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout compactText = Ui.column(ctx);
+        compactText.addView(Ui.text(ctx, "小尺寸预览", Tokens.SP_13, ctx.getColor(R.color.text), false));
+        TextView cs = Ui.text(ctx, "78dp 环自动隐藏环内标签；112dp 环在 1.0× 显示 12sp 标签", Tokens.SP_12, ctx.getColor(R.color.text3), false);
+        cs.setLineSpacing(0f, 1.15f);
+        LinearLayout.LayoutParams cslp = Ui.matchWrap();
+        cslp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
+        compactText.addView(cs, cslp);
+        compact.addView(compactText, Ui.weight());
+        BatteryRingView smallRing = new BatteryRingView(ctx);
+        smallRing.set(88, false);
+        LinearLayout.LayoutParams srp = new LinearLayout.LayoutParams(
+                Ui.dp(ctx, PREVIEW_COMPACT_RING_DP), Ui.dp(ctx, PREVIEW_COMPACT_RING_DP));
+        srp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
+        compact.addView(smallRing, srp);
+        LinearLayout.LayoutParams clp2 = Ui.matchWrap();
+        clp2.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        content.addView(compact, clp2);
+
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.setMargins(Tokens.space(ctx, Tokens.SPACE_16), 0,
+                Tokens.space(ctx, Tokens.SPACE_16), Tokens.space(ctx, Tokens.SPACE_4));
+        container.addView(root, cardLp);
+    }
+
+    private LinearLayout buildAccentDots() {
+        LinearLayout row = Ui.row(ctx);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        accentCells = new View[ACCENT_COUNT];
+        accentDots = new View[ACCENT_COUNT];
+        accentChecks = new TextView[ACCENT_COUNT];
+        for (int i = 0; i < ACCENT_COUNT; i++) {
+            final int index = i;
+            FrameLayout touch = new FrameLayout(ctx);
+            touch.setMinimumHeight(Ui.dp(ctx, Tokens.HEIGHT_ROW));
+            FrameLayout dot = new FrameLayout(ctx);
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
+                    Ui.dp(ctx, COLOR_DOT_DP), Ui.dp(ctx, COLOR_DOT_DP), Gravity.CENTER);
+            TextView check = Ui.text(ctx, "✓", Tokens.SP_13, Ui.onAccentColor(ctx), true);
+            check.setGravity(Gravity.CENTER);
+            check.setIncludeFontPadding(false);
+            dot.addView(check, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            touch.addView(dot, dlp);
+            Ui.clickable(touch, () -> rt.setAccent(index));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            row.addView(touch, lp);
+            accentCells[i] = touch;
+            accentDots[i] = dot;
+            accentChecks[i] = check;
+        }
+        bindAccentDots();
+        return row;
+    }
+
+    private void bindAccentDots() {
+        if (accentDots == null) return;
+        int selected = Math.max(0, Math.min(ACCENT_COUNT - 1, rt.accent()));
+        for (int i = 0; i < accentDots.length; i++) {
+            boolean sel = i == selected;
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.OVAL);
+            bg.setColor(Ui.accentColorForIndex(ctx, i));
+            if (sel) bg.setStroke(Ui.dp(ctx, 2), ctx.getColor(R.color.text));
+            accentDots[i].setBackground(bg);
+            if (accentChecks[i] != null) accentChecks[i].setVisibility(sel ? View.VISIBLE : View.INVISIBLE);
+            if (accentCells[i] != null) {
+                accentCells[i].setSelected(sel);
+                accentCells[i].setContentDescription("主题色：" + ACCENT_LABELS[i] + (sel ? "，已选中" : ""));
+            }
+        }
+    }
+
+    private LinearLayout buildBackgroundThumbs() {
+        LinearLayout row = Ui.row(ctx);
+        row.setGravity(Gravity.TOP);
+        bgThumbBoxes = new FrameLayout[BG_THUMB_COUNT];
+        bgThumbMarks = new TextView[BG_THUMB_COUNT];
+        bgThumbCells = new View[BG_THUMB_COUNT];
+        for (int i = 0; i < BG_THUMB_COUNT; i++) {
+            final int index = i;
+            LinearLayout touch = Ui.column(ctx);
+            touch.setGravity(Gravity.CENTER_HORIZONTAL);
+            touch.setMinimumHeight(Ui.dp(ctx, Tokens.HEIGHT_ROW));
+            FrameLayout box = new FrameLayout(ctx);
+            TextView mark = Ui.text(ctx, "", Tokens.SP_12, ctx.getColor(R.color.text), true);
+            mark.setGravity(Gravity.CENTER);
+            mark.setIncludeFontPadding(false);
+            box.addView(mark, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            touch.addView(box, new LinearLayout.LayoutParams(
+                    Ui.dp(ctx, BG_THUMB_W_DP), Ui.dp(ctx, BG_THUMB_H_DP)));
+            TextView label = Ui.text(ctx, BG_LABELS[i], Tokens.SP_12, ctx.getColor(R.color.sub), false);
+            label.setGravity(Gravity.CENTER);
+            label.setSingleLine(true);
+            label.setIncludeFontPadding(false);
+            LinearLayout.LayoutParams llp = Ui.matchWrap();
+            llp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
+            touch.addView(label, llp);
+            Ui.clickable(touch, () -> {
+                if (index == 5) host.pickBackgroundImage();
+                else if (index == 4) applyAuroraBackground();
+                else rt.setBackgroundStyle(index);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            row.addView(touch, lp);
+            bgThumbBoxes[i] = box;
+            bgThumbMarks[i] = mark;
+            bgThumbCells[i] = touch;
+        }
+        bindBackgroundThumbs();
+        return row;
+    }
+
+    private void bindBackgroundThumbs() {
+        if (bgThumbBoxes == null) return;
+        int selected = Math.max(0, Math.min(BG_THUMB_COUNT - 1, displayBgIndex(rt.backgroundStyle())));
+        boolean night = Ui.isNight(ctx);
+        for (int i = 0; i < bgThumbBoxes.length; i++) {
+            boolean sel = i == selected;
+            GradientDrawable bg = new GradientDrawable();
+            int[] colors = (night ? BG_DARK : BG_LIGHT)[i];
+            if (i != 0 && colors.length >= 2) {
+                bg.setOrientation(GradientDrawable.Orientation.TL_BR);
+                bg.setColors(colors);
+            } else {
+                bg.setColor(ctx.getColor(R.color.bg));
+            }
+            bg.setCornerRadius(Ui.dp(ctx, Tokens.RADIUS_INNER));
+            bg.setStroke(Ui.dp(ctx, sel ? 2 : 1),
+                    sel ? Ui.accentColor(ctx) : ctx.getColor(R.color.line));
+            bgThumbBoxes[i].setBackground(bg);
+            TextView mark = bgThumbMarks[i];
+            if (mark != null) {
+                if (i == 5) {
+                    mark.setText(sel ? "✓" : "图");
+                    mark.setVisibility(View.VISIBLE);
+                } else {
+                    mark.setText(sel ? "✓" : "");
+                    mark.setVisibility(sel ? View.VISIBLE : View.INVISIBLE);
+                }
+                mark.setTextColor(night ? 0xFFFFFFFF : ctx.getColor(R.color.text));
+            }
+            if (bgThumbCells[i] != null) {
+                bgThumbCells[i].setSelected(sel);
+                bgThumbCells[i].setContentDescription("背景：" + BG_LABELS[i] + (sel ? "，已选中" : ""));
+            }
+        }
+    }
+
+    /** Accent radial glow behind the sample ring, matching HomePage's hero stage. */
+    private static final class GlowView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int accent;
+        private final float alpha;
+        private Shader shader;
+
+        GlowView(Context c) {
+            super(c);
+            accent = Ui.accentColor(c);
+            alpha = Ui.isNight(c) ? 0.26f : 0.18f;
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            setWillNotDraw(false);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w <= 0 || h <= 0) return;
+            float r = Math.max(w, h) / 2f;
+            int center = (accent & 0x00FFFFFF) | (Math.round(alpha * 255f) << 24);
+            int edge = accent & 0x00FFFFFF;
+            shader = new RadialGradient(w / 2f, h / 2f, r, center, edge, Shader.TileMode.CLAMP);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (shader == null) return;
+            paint.setShader(shader);
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(getWidth() / 2f, getHeight() / 2f,
+                    Math.min(getWidth(), getHeight()) / 2f, paint);
+        }
+    }
+
     // ---- behaviour ---------------------------------------------------------
     private void buildBehaviorPage() {
+        CapabilityMatrix.Family fam = rt.family();
+        boolean airpods = isAirpodsFamily(fam);
         LinearLayout ab = Ui.column(ctx);
-        View r1 = Ui.switchItem(ctx, "自动重连", "打开应用时自动连接上次的设备", rt.autoConnect(), on -> { if (!binding) rt.setAutoConnect(on); });
+        View r1 = Ui.switchItem(ctx, "打开应用时自动连接",
+                "仅在系统未占用耳机时自动连接上次设备，不会抢占系统已建立的连接",
+                rt.autoConnect(), on -> { if (!binding) rt.setAutoConnect(on); });
         swAutoConnect = lastSwitch(r1);
         addSeparated(ab, r1);
-        View r2 = Ui.switchItem(ctx, "开盖弹窗", "检测到充电盒靠近并开盖时弹出电量卡片", rt.popup(), on -> { if (!binding) rt.setPopup(on); });
-        swPopup = lastSwitch(r2);
+        View r2 = Ui.switchItem(ctx, "断线自动重连", "连接意外断开时自动重试（最多 3 次）", rt.autoReconnect(), on -> { if (!binding) rt.setAutoReconnect(on); });
+        swAutoReconnect = lastSwitch(r2);
         addSeparated(ab, r2);
-        View r3 = Ui.switchItem(ctx, "入耳自动播放", "取下任一耳自动暂停，放回恢复；双耳都取下后不自动续播", rt.earAuto(), on -> { if (!binding) rt.setEarAuto(on); });
-        swEarAuto = lastSwitch(r3);
-        addSeparated(ab, r3);
-        View r4 = Ui.switchItem(ctx, "耳机柄按键控制媒体", "单击播放/暂停、双击下一首、三击上一首、长按切换模式", rt.stemKeys(), on -> { if (!binding) rt.setStemKeys(on); });
-        swStemKeys = lastSwitch(r4);
-        addSeparated(ab, r4);
-        View r5 = Ui.switchItem(ctx, "连接时接管音频", "发送 OwnsConnection 请求，模仿苹果设备的行为", rt.claimOwnership(), on -> { if (!binding) rt.setClaimOwnership(on); });
-        swClaim = lastSwitch(r5);
-        addSeparated(ab, r5);
-        View r6 = Ui.switchItem(ctx, "断线自动重连", "连接意外断开时自动重试（最多 5 次）", rt.autoReconnect(), on -> { if (!binding) rt.setAutoReconnect(on); });
-        swAutoReconnect = lastSwitch(r6);
-        addSeparated(ab, r6);
-        View r7 = Ui.switchItem(ctx, "灵动岛悬浮胶囊", "屏幕顶部显示耳机电量与降噪切换（需悬浮窗权限）", rt.island(), on -> {
-            if (binding) return;
-            rt.setIsland(on);
-            if (on && !Settings.canDrawOverlays(ctx)) host.openPage("overlay", 0);
-        });
-        swIsland = lastSwitch(r7);
-        addSeparated(ab, r7);
-        lowBatterySlider = Ui.slider(ctx, "低电量提醒阈值（0 为关闭）", 0, 50, rt.lowBatteryThreshold(), v -> {
-            if (!binding) rt.setLowBatteryThreshold(v);
-        });
-        addSeparated(ab, lowBatterySlider.view);
+        if (CapabilityMatrix.readout(fam, CapabilityMatrix.Capability.BATTERY)) {
+            lowBatterySlider = Ui.slider(ctx, "低电量提醒阈值（0 为关闭）", 0, 50, rt.lowBatteryThreshold(), v -> {
+                if (!binding) rt.setLowBatteryThreshold(v);
+            });
+            addSeparated(ab, lowBatterySlider.view);
+        } else {
+            TextView reason = Ui.text(ctx, "当前耳机电量读数未知，低电量提醒暂不可用",
+                    Tokens.SP_12, ctx.getColor(R.color.text3), false);
+            reason.setLineSpacing(0f, 1.2f);
+            addSeparated(ab, reason);
+        }
         addSeparated(ab, Ui.item(ctx, "桌面小组件", "电量 / 设备卡 / 状态条，添加到桌面", "添加", false, true, host::requestPinWidget));
         addCard(null, ab);
+
+        // Current-headphone-only group: AirPods families only; Beats / Xiaomi / third-party /
+        // UNKNOWN hide the whole group. Each row maps to a matrix cell.
+        if (!airpods) return;
+        LinearLayout hd = Ui.column(ctx);
+        if (CapabilityMatrix.popupAllowed(fam)) {
+            View popupRow = Ui.switchItem(ctx, "开盖弹窗",
+                    "若系统自带开盖弹窗，可能出现双弹窗；目前未核实任何 ROM 可默认关闭，统一默认开启，可在此手动关闭",
+                    rt.popup(), on -> { if (!binding) rt.setPopup(on); });
+            swPopup = lastSwitch(popupRow);
+            addSeparated(hd, popupRow);
+        }
+        if (CapabilityMatrix.display(fam, CapabilityMatrix.Capability.MEDIA, true)) {
+            View earRow = Ui.switchItem(ctx, "入耳自动播放", "取下任一耳自动暂停，放回恢复；双耳都取下后不自动续播", rt.earAuto(), on -> { if (!binding) rt.setEarAuto(on); });
+            swEarAuto = lastSwitch(earRow);
+            addSeparated(hd, earRow);
+            View stemRow = Ui.switchItem(ctx, "耳机柄按键控制媒体", "单击播放/暂停、双击下一首、三击上一首、长按切换模式", rt.stemKeys(), on -> { if (!binding) rt.setStemKeys(on); });
+            swStemKeys = lastSwitch(stemRow);
+            addSeparated(hd, stemRow);
+        }
+        if (CapabilityMatrix.display(fam, CapabilityMatrix.Capability.CONNECTION, true)) {
+            View claimRow = Ui.switchItem(ctx, "连接时接管音频", "发送 OwnsConnection 请求，模仿苹果设备的行为", rt.claimOwnership(), on -> { if (!binding) rt.setClaimOwnership(on); });
+            swClaim = lastSwitch(claimRow);
+            addSeparated(hd, claimRow);
+        }
+        if (CapabilityMatrix.readout(fam, CapabilityMatrix.Capability.BATTERY)) {
+            View islandRow = Ui.switchItem(ctx, "灵动岛悬浮胶囊", "屏幕顶部显示耳机电量与降噪切换（需悬浮窗权限）", rt.island(), on -> {
+                if (binding) return;
+                rt.setIsland(on);
+                if (on && !Settings.canDrawOverlays(ctx)) host.openPage("overlay", 0);
+            });
+            swIsland = lastSwitch(islandRow);
+            addSeparated(hd, islandRow);
+        }
+        if (hd.getChildCount() > 0) addCard("当前耳机专属", hd);
     }
 
     // ---- headphones empty --------------------------------------------------
     private void buildHeadphonesEmpty() {
         LinearLayout col = Ui.column(ctx);
-        boolean xiaomi = rt.connection() == PodRuntime.Connection.CONNECTED && rt.xiaomiMode();
-        boolean thirdParty = rt.connection() == PodRuntime.Connection.CONNECTED && rt.thirdPartyMode();
+        boolean connected = rt.connection() == PodRuntime.Connection.CONNECTED;
+        CapabilityMatrix.Family fam = rt.family();
         String message;
         String actionLabel;
         Runnable action;
-        if (xiaomi) {
-            message = "当前连接的是小米 / Redmi 耳机。音效空间、触控、贴合度与通话提示音等设置已整理在“控制”页；这里仅提供 AirPods / Beats 专属的按键、助听与 ATT 高级音频设置。";
+        if (connected && fam == CapabilityMatrix.Family.XIAOMI) {
+            message = "当前连接的是小米 / Redmi 耳机。音效空间、触控、贴合度与通话提示音等设置已整理在“控制”页；这里仅提供 AirPods 专属的按键、助听与 ATT 高级音频设置。";
             actionLabel = "前往控制页";
-            action = () -> host.openDeviceTab(0);
-        } else if (thirdParty) {
-            message = "当前连接的是第三方耳机（标准 BLE）。媒体控制位于“控制”页，设备信息与固件升级指引位于“信息”栏；这里仅提供 AirPods / Beats 专属设置。";
+            action = () -> host.openRoute("control");
+        } else if (connected && fam == CapabilityMatrix.Family.THIRD_PARTY) {
+            message = "当前连接的是第三方耳机（标准 BLE）。媒体控制位于“控制”页，设备信息与固件升级指引位于“信息”栏；这里仅提供 AirPods 专属设置。";
             actionLabel = "前往信息栏";
-            action = () -> host.openDeviceTab(1);
+            action = () -> host.openRoute("control/info");
+        } else if (connected && (fam == CapabilityMatrix.Family.BEATS_POWERBEATS_PRO2
+                || fam == CapabilityMatrix.Family.BEATS_OTHER)) {
+            message = "当前连接的是 Beats 耳机。听澜暂不提供 Beats 专属的按键、助听与 ATT 设置，请使用 Beats App 或 iPhone 系统设置调整。";
+            actionLabel = "去设备页查看";
+            action = () -> host.openRoute("devices");
+        } else if (connected) {
+            message = "当前耳机的品牌或型号尚未识别，听澜暂不提供专属按键与高级音频设置；连接 AirPods 后这里会自动出现对应设置。";
+            actionLabel = "去设备页查看";
+            action = () -> host.openRoute("devices");
         } else {
-            message = "连接 AirPods / Beats 后，这里可以调整耳机柄按键、长按循环、连接与通话、助听器、ATT 高级音频、均衡器等专属设置。";
+            message = "连接 AirPods 后，这里可以调整耳机柄按键、长按循环、连接与通话、助听器、ATT 高级音频、均衡器等专属设置。";
             actionLabel = "去设备页连接";
-            action = () -> host.switchTab(2);
+            action = () -> host.openRoute("devices");
         }
-        TextView tv = Ui.text(ctx, message, 14, ctx.getColor(R.color.sub), false);
+        TextView tv = Ui.text(ctx, message, Tokens.SP_15, ctx.getColor(R.color.sub), false);
         tv.setLineSpacing(0f, 1.25f);
         col.addView(tv);
         TextView btn = Ui.button(ctx, actionLabel, true);
         Ui.clickable(btn, action);
         LinearLayout.LayoutParams blp = Ui.wrap();
-        blp.topMargin = Ui.dp(ctx, 12);
+        blp.topMargin = Tokens.space(ctx, Tokens.SPACE_12);
         col.addView(btn, blp);
         addCard(null, col);
     }
 
     // ---- permissions -------------------------------------------------------
     private void buildPermissionsPage() {
+        buildReadinessCard();
         LinearLayout pc = Ui.column(ctx);
         boolean hyperOs = PodRuntime.isHyperOs();
         boolean colorOs = PodRuntime.isColorOs();
@@ -530,9 +913,11 @@ public final class SettingsPage extends Page {
         permNotification = addPermissionRow(pc, "通知使用权", "耳机柄媒体控制 / 入耳自动播放暂停（推荐开启）", "notification", 0);
         permNotify = addPermissionRow(pc, "通知权限", "常驻状态通知与低电量提醒", "appnotify", 0);
         permBattery = addPermissionRow(pc, "电池优化白名单", "避免后台被清理", "battery", 0);
-        permPhone = Ui.itemRow(ctx, "电话状态与通话权限", "头部手势：来电时点头接听 / 摇头挂断", "授权", false, null);
-        Ui.clickable(permPhone.button, host::requestCorePermissions);
-        Ui.clickable(permPhone.view, host::requestCorePermissions);
+        permPhone = Ui.itemRow(ctx, "头部手势（电话状态与通话权限）",
+                "来电时点头接听 / 摇头挂断。无保存值时默认关闭；开启头部手势后才单独申请电话/通话权限，未授权也能完成连接与控制",
+                "授权", false, null);
+        Ui.clickable(permPhone.button, host::requestHeadGesturePermissions);
+        Ui.clickable(permPhone.view, host::requestHeadGesturePermissions);
         addSeparated(pc, permPhone.view);
         String hintText;
         if (hyperOs) hintText = "检测到小米 / HyperOS 系统：以上权限未开启时，弹窗和后台保活会被系统拦截。";
@@ -540,26 +925,58 @@ public final class SettingsPage extends Page {
         else if (harmonyOs) hintText = "检测到华为 / 荣耀（HarmonyOS）系统：请在应用启动管理中允许自启动与后台活动，并在电池设置中允许后台运行。";
         else if (originOs) hintText = "检测到 vivo / iQOO（OriginOS）系统：请在自启动/后台高耗电与权限管理中允许本应用后台运行和悬浮窗。";
         else hintText = "非 HyperOS / ColorOS / HarmonyOS / OriginOS 设备：以上入口在部分机型上会回退到应用详情页。";
-        TextView hint = Ui.text(ctx, hintText, 12, ctx.getColor(R.color.sub), false);
+        TextView hint = Ui.text(ctx, hintText, Tokens.SP_12, ctx.getColor(R.color.sub), false);
         hint.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams hlp = Ui.matchWrap();
-        hlp.topMargin = Ui.dp(ctx, 8);
+        hlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
         pc.addView(hint, hlp);
         addCard(null, pc);
+    }
+
+    /**
+     * Readiness checkup card (R1): single-source summary of configuration gaps in
+     * priority order. Read-only; phone/call permissions are intentionally excluded and
+     * this is not a liveness check.
+     */
+    private void buildReadinessCard() {
+        LinearLayout col = Ui.column(ctx);
+        List<Readiness.Item> pending = Readiness.pending(ctx);
+        boolean ready = pending.isEmpty();
+        col.addView(Ui.text(ctx, Readiness.summary(ctx), Tokens.SP_15,
+                ctx.getColor(ready ? R.color.green : R.color.text), true));
+        if (!ready) {
+            for (Readiness.Item item : pending) {
+                col.addView(Ui.divider(ctx));
+                LinearLayout row = Ui.column(ctx);
+                Tokens.pad(row, Tokens.SPACE_0, Tokens.SPACE_8, Tokens.SPACE_0, Tokens.SPACE_8);
+                row.addView(Ui.text(ctx, "待开启 · " + item.label, Tokens.SP_13, ctx.getColor(R.color.text), true));
+                TextView desc = Ui.text(ctx, item.description, Tokens.SP_12, ctx.getColor(R.color.sub), false);
+                desc.setLineSpacing(0f, 1.15f);
+                row.addView(desc);
+                col.addView(row);
+            }
+        }
+        TextView note = Ui.text(ctx, "仅检查连接与保活所需配置（不含电话权限），不代表后台进程存活。",
+                Tokens.SP_12, ctx.getColor(R.color.text3), false);
+        note.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams nlp = Ui.matchWrap();
+        nlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        col.addView(note, nlp);
+        addCard("配置体检", col);
     }
 
     // ---- software update ---------------------------------------------------
     private void buildUpdatePage() {
         LinearLayout up = Ui.column(ctx);
-        updStatus = Ui.text(ctx, "", 15, ctx.getColor(R.color.text), true);
+        updStatus = Ui.text(ctx, "", Tokens.SP_15, ctx.getColor(R.color.text), true);
         up.addView(updStatus);
-        updDetail = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
+        updDetail = Ui.text(ctx, "", Tokens.SP_13, ctx.getColor(R.color.sub), false);
         updDetail.setLineSpacing(0f, 1.25f);
         LinearLayout.LayoutParams udlp = Ui.matchWrap();
-        udlp.topMargin = Ui.dp(ctx, 4);
+        udlp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
         up.addView(updDetail, udlp);
         LinearLayout upRow = Ui.row(ctx);
-        upRow.setPadding(0, Ui.dp(ctx, 8), 0, 0);
+        Tokens.pad(upRow, Tokens.SPACE_0, Tokens.SPACE_8, Tokens.SPACE_0, Tokens.SPACE_0);
         updCheckBtn = Ui.button(ctx, "检查更新", false);
         Ui.clickable(updCheckBtn, () -> updater.checkNow(true));
         upRow.addView(updCheckBtn);
@@ -578,13 +995,13 @@ public final class SettingsPage extends Page {
             }
         });
         LinearLayout.LayoutParams ualp = Ui.wrap();
-        ualp.setMarginStart(Ui.dp(ctx, 8));
+        ualp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
         upRow.addView(updActionBtn, ualp);
         up.addView(upRow);
-        updMsg = Ui.text(ctx, "", 12, ctx.getColor(R.color.text3), false);
+        updMsg = Ui.text(ctx, "", Tokens.SP_12, ctx.getColor(R.color.text3), false);
         updMsg.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams umlp = Ui.matchWrap();
-        umlp.topMargin = Ui.dp(ctx, 6);
+        umlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
         up.addView(updMsg, umlp);
         up.addView(Ui.divider(ctx));
         View ur1 = Ui.switchItem(ctx, "自动检查更新", "启动应用时从 GitHub Releases 检查新版本（30 分钟内不重复请求）", updater.autoCheck(), on -> {
@@ -624,10 +1041,10 @@ public final class SettingsPage extends Page {
         }
         TextView devHint = Ui.text(ctx, rt.developerMode()
                 ? "开发者模式已开启：页面顶部会显示实时遥测条（链路/模式/电量/固件/更新时间）。遇到问题请点击“导出”，把复制的文本或分享内容发给开发者。"
-                : "遇到闪退、连不上或功能异常时，开启开发者模式并导出诊断日志发给开发者即可定位问题。", 12, ctx.getColor(R.color.sub), false);
+                : "遇到闪退、连不上或功能异常时，开启开发者模式并导出诊断日志发给开发者即可定位问题。", Tokens.SP_12, ctx.getColor(R.color.sub), false);
         devHint.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams dhlp = Ui.matchWrap();
-        dhlp.topMargin = Ui.dp(ctx, 6);
+        dhlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
         dev.addView(devHint, dhlp);
         addCard(null, dev);
     }
@@ -644,10 +1061,14 @@ public final class SettingsPage extends Page {
         about.addView(Ui.item(ctx, "隐私与数据", "数据只保存在本机；了解哪些场景会联网", "查看", false, true, this::showPrivacyDialog));
         about.addView(Ui.divider(ctx));
         about.addView(Ui.item(ctx, "许可与合规", "源码可用协议、商标与非关联声明", "查看", false, true, this::showLicenseDialog));
-        TextView desc = Ui.text(ctx, "免 root 的蓝牙耳机管理工具：AirPods / Beats、小米 / Redmi 深度控制，以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 管理。本地优先，无账号、无广告。", 12, ctx.getColor(R.color.sub), false);
+        // Secondary entry: developer tools live under "关于与帮助" (no top-level hub row).
+        about.addView(Ui.divider(ctx));
+        about.addView(Ui.item(ctx, "开发者与诊断", "极客遥测、数据包日志与脱敏诊断导出", "查看", false, true,
+                () -> openSubpage("developer")));
+        TextView desc = Ui.text(ctx, "免 root 的蓝牙耳机管理工具：AirPods / Beats、小米 / Redmi 深度控制，以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 管理。本地优先，无账号、无广告。", Tokens.SP_12, ctx.getColor(R.color.sub), false);
         desc.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams dlp = Ui.matchWrap();
-        dlp.topMargin = Ui.dp(ctx, 8);
+        dlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
         about.addView(desc, dlp);
         addCard(null, about);
     }
@@ -663,121 +1084,163 @@ public final class SettingsPage extends Page {
     }
 
     private void buildConnectedSections(Session.State st) {
-        // headphone stem controls
-        LinearLayout ec = Ui.column(ctx);
-        String[] buttonLabels = new String[Controls.BUTTON_CHOICES.length];
-        for (int i = 0; i < buttonLabels.length; i++) buttonLabels[i] = Controls.BUTTON_CHOICES[i].label;
-        singleChoice = Ui.selectableChoices(ctx, "单击", buttonLabels, indexOfButton(st.byteValue(Controls.SINGLE_CLICK_MODE)),
-                i -> rt.apply(Controls.SINGLE_CLICK_MODE, Controls.BUTTON_CHOICES[i].value));
-        ec.addView(singleChoice.view);
-        ec.addView(Ui.divider(ctx));
-        doubleChoice = Ui.selectableChoices(ctx, "双击", buttonLabels, indexOfButton(st.byteValue(Controls.DOUBLE_CLICK_MODE)),
-                i -> rt.apply(Controls.DOUBLE_CLICK_MODE, Controls.BUTTON_CHOICES[i].value));
-        ec.addView(doubleChoice.view);
-        ec.addView(Ui.divider(ctx));
-        Controls.PressHold[] holds = Controls.PressHold.values();
-        String[] holdLabels = new String[holds.length];
-        for (int i = 0; i < holds.length; i++) holdLabels[i] = holds[i].label;
-        byte[] holdRaw = st.control(Controls.CLICK_HOLD_MODE);
-        rightHoldChoice = Ui.selectableChoices(ctx, "长按右耳", holdLabels, indexOfHold(holdRaw, 0),
-                i -> rt.apply(Controls.CLICK_HOLD_MODE, holds[i].value, currentHold(1, Controls.PressHold.ASSISTANT.value)));
-        ec.addView(rightHoldChoice.view);
-        ec.addView(Ui.divider(ctx));
-        leftHoldChoice = Ui.selectableChoices(ctx, "长按左耳", holdLabels, indexOfHold(holdRaw, 1),
-                i -> rt.apply(Controls.CLICK_HOLD_MODE, currentHold(0, Controls.PressHold.ASSISTANT.value), holds[i].value));
-        ec.addView(leftHoldChoice.view);
-        addCard("耳机控制", ec);
+        CapabilityMatrix.Family fam = rt.family();
+        boolean mediaAllowed = CapabilityMatrix.display(fam, CapabilityMatrix.Capability.MEDIA, true);
+        boolean connectionAllowed = CapabilityMatrix.display(fam, CapabilityMatrix.Capability.CONNECTION, true);
+        boolean noiseAllowed = CapabilityMatrix.display(fam, CapabilityMatrix.Capability.NOISE, hasListeningMode(st));
+        boolean attAllowed = CapabilityMatrix.display(fam, CapabilityMatrix.Capability.ATT, true);
+        boolean eqAllowed = CapabilityMatrix.display(fam, CapabilityMatrix.Capability.EQ, true);
 
-        // long-press cycle modes (LISTENING_MODE_CONFIGS bitmask)
-        LinearLayout cyc = Ui.column(ctx);
-        Controls.ListeningMode[] lm = Controls.ListeningMode.values();
-        cycleChips = new TextView[lm.length];
-        LinearLayout cr = Ui.row(ctx);
-        cr.setPadding(0, Ui.dp(ctx, 6), 0, Ui.dp(ctx, 4));
-        int maskInit = cycleMask(st);
-        for (int i = 0; i < lm.length; i++) {
-            final int mv = lm[i].value;
-            boolean sel = (maskInit & (1 << (mv - 1))) != 0;
-            TextView chip = Ui.chip(ctx, lm[i].label, sel);
-            Ui.clickable(chip, () -> {
-                int cur = cycleMask(rt.state());
-                int next = cur ^ (1 << (mv - 1));
-                if (next == 0) next = cur; // keep at least one mode in the cycle
-                rt.apply(Controls.LISTENING_MODE_CONFIGS, next);
-            });
-            LinearLayout.LayoutParams clp = Ui.wrap();
-            clp.setMarginEnd(Ui.dp(ctx, 7));
-            cr.addView(chip, clp);
-            cycleChips[i] = chip;
+        // 1) headphone stem controls → 媒体 [模拟器]
+        if (mediaAllowed) {
+            LinearLayout ec = Ui.column(ctx);
+            String[] buttonLabels = new String[Controls.BUTTON_CHOICES.length];
+            for (int i = 0; i < buttonLabels.length; i++) buttonLabels[i] = Controls.BUTTON_CHOICES[i].label;
+            singleChoice = Ui.selectableChoices(ctx, "单击", buttonLabels, indexOfButton(st.byteValue(Controls.SINGLE_CLICK_MODE)),
+                    i -> rt.apply(Controls.SINGLE_CLICK_MODE, Controls.BUTTON_CHOICES[i].value));
+            ec.addView(singleChoice.view);
+            ec.addView(Ui.divider(ctx));
+            doubleChoice = Ui.selectableChoices(ctx, "双击", buttonLabels, indexOfButton(st.byteValue(Controls.DOUBLE_CLICK_MODE)),
+                    i -> rt.apply(Controls.DOUBLE_CLICK_MODE, Controls.BUTTON_CHOICES[i].value));
+            ec.addView(doubleChoice.view);
+            ec.addView(Ui.divider(ctx));
+            Controls.PressHold[] holds = Controls.PressHold.values();
+            String[] holdLabels = new String[holds.length];
+            for (int i = 0; i < holds.length; i++) holdLabels[i] = holds[i].label;
+            byte[] holdRaw = st.control(Controls.CLICK_HOLD_MODE);
+            rightHoldChoice = Ui.selectableChoices(ctx, "长按右耳", holdLabels, indexOfHold(holdRaw, 0),
+                    i -> rt.apply(Controls.CLICK_HOLD_MODE, holds[i].value, currentHold(1, Controls.PressHold.ASSISTANT.value)));
+            ec.addView(rightHoldChoice.view);
+            ec.addView(Ui.divider(ctx));
+            leftHoldChoice = Ui.selectableChoices(ctx, "长按左耳", holdLabels, indexOfHold(holdRaw, 1),
+                    i -> rt.apply(Controls.CLICK_HOLD_MODE, currentHold(0, Controls.PressHold.ASSISTANT.value), holds[i].value));
+            ec.addView(leftHoldChoice.view);
+            addCard("耳机控制", ec);
         }
-        cyc.addView(cr);
-        cyc.addView(Ui.text(ctx, "选择长按耳机柄时可在哪些模式之间循环（至少保留一个）。", 12, ctx.getColor(R.color.sub), false));
-        addCard("长按循环模式", cyc);
 
-        // connection & call toggles
-        LinearLayout cc = Ui.column(ctx);
-        for (Object[] t : CONN_TOGGLES) {
-            final int id = (Integer) t[2];
-            Boolean val = st.toggle(id);
-            if (val == null) continue;
-            View row = Ui.switchItem(ctx, (String) t[0], (String) t[1], val, on -> {
-                if (!binding) rt.toggle(id, on);
-            });
-            connSwitches.put(id, lastSwitch(row));
-            addSeparated(cc, row);
+        // 2) long-press cycle modes → 降噪/通透 [待验证] (LISTENING_MODE_CONFIGS bitmask)
+        if (noiseAllowed) {
+            LinearLayout cyc = Ui.column(ctx);
+            Controls.ListeningMode[] lm = Controls.ListeningMode.values();
+            cycleChips = new TextView[lm.length];
+            LinearLayout cr = Ui.row(ctx);
+            Tokens.pad(cr, Tokens.SPACE_0, Tokens.SPACE_8, Tokens.SPACE_0, Tokens.SPACE_4);
+            int maskInit = cycleMask(st);
+            for (int i = 0; i < lm.length; i++) {
+                final int mv = lm[i].value;
+                boolean sel = (maskInit & (1 << (mv - 1))) != 0;
+                TextView chip = Ui.chip(ctx, lm[i].label, sel);
+                Ui.clickable(chip, () -> {
+                    int cur = cycleMask(rt.state());
+                    int next = cur ^ (1 << (mv - 1));
+                    if (next == 0) next = cur; // keep at least one mode in the cycle
+                    rt.apply(Controls.LISTENING_MODE_CONFIGS, next);
+                });
+                LinearLayout.LayoutParams clp = Ui.wrap();
+                clp.setMarginEnd(Tokens.space(ctx, Tokens.SPACE_8));
+                cr.addView(chip, clp);
+                cycleChips[i] = chip;
+            }
+            cyc.addView(cr);
+            cyc.addView(Ui.text(ctx, "选择长按耳机柄时可在哪些模式之间循环（至少保留一个）。", Tokens.SP_12, ctx.getColor(R.color.sub), false));
+            addCard("长按循环模式", cyc);
         }
-        if (cc.getChildCount() > 0) addCard("连接与通话", cc);
+
+        // 3) connection & call toggles + head gestures → 连接通道 [待验证]
+        if (connectionAllowed) {
+            LinearLayout cc = Ui.column(ctx);
+            for (Object[] t : CONN_TOGGLES) {
+                final int id = (Integer) t[2];
+                Boolean val = st.toggle(id);
+                if (val == null) continue;
+                View row = Ui.switchItem(ctx, (String) t[0], (String) t[1], val, on -> {
+                    if (!binding) rt.toggle(id, on);
+                });
+                connSwitches.put(id, lastSwitch(row));
+                addSeparated(cc, row);
+            }
+            if (hasHeadGestures(st)) {
+                View hg = Ui.switchItem(ctx, "点头 / 摇头控制来电",
+                        "来电时点头两下接听，摇头两下挂断（需通话权限）", rt.headGesturesEffective(), on -> {
+                            if (binding) return;
+                            rt.setHeadGestures(on);
+                            if (on && !rt.phonePermissionGranted()) host.requestHeadGesturePermissions();
+                        });
+                swHeadGestures = lastSwitch(hg);
+                addSeparated(cc, hg);
+                headGestureAuthRow = Ui.row(ctx);
+                headGestureAuthRow.setGravity(Gravity.CENTER_VERTICAL);
+                TextView note = Ui.text(ctx, "已保存为开启，但缺少电话 / 通话权限，头部手势尚未生效。",
+                        Tokens.SP_12, ctx.getColor(R.color.sub), false);
+                note.setLineSpacing(0f, 1.2f);
+                headGestureAuthRow.addView(note, Ui.weight());
+                TextView grant = Ui.button(ctx, "授权并开启", true);
+                Ui.clickable(grant, host::requestHeadGesturePermissions);
+                LinearLayout.LayoutParams glp = Ui.wrap();
+                glp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
+                headGestureAuthRow.addView(grant, glp);
+                LinearLayout.LayoutParams halp = Ui.matchWrap();
+                halp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+                cc.addView(headGestureAuthRow, halp);
+                headGestureAuthRow.setVisibility(rt.headGesturesPref() && !rt.phonePermissionGranted()
+                        ? View.VISIBLE : View.GONE);
+            }
+            if (cc.getChildCount() > 0) addCard("连接与通话", cc);
+        }
 
         Integer crown = st.byteValue(Controls.CROWN_ROTATION_DIRECTION);
-        if (crown != null) {
+        if (connectionAllowed && crown != null) {
             String[] crownLabels = {Controls.CrownDirection.FRONT_TO_BACK.label, Controls.CrownDirection.BACK_TO_FRONT.label};
             crownChoice = Ui.selectableChoices(ctx, null, crownLabels, crown == 1 ? 0 : crown == 2 ? 1 : -1,
                     i -> rt.apply(Controls.CROWN_ROTATION_DIRECTION, i + 1));
             addCard("数码旋钮方向", crownChoice.view);
         }
 
-        // microphone & volume
-        LinearLayout mv = Ui.column(ctx);
-        Controls.MicMode[] mics = Controls.MicMode.values();
-        String[] micLabels = new String[mics.length];
-        for (int i = 0; i < mics.length; i++) micLabels[i] = mics[i].label;
-        micChoice = Ui.selectableChoices(ctx, "通话麦克风", micLabels, indexOfMic(st.byteValue(Controls.MIC_MODE)),
-                i -> rt.apply(Controls.MIC_MODE, mics[i].value));
-        mv.addView(micChoice.view);
-        mv.addView(Ui.divider(ctx));
-        Controls.SwipeSpeed[] swipes = Controls.SwipeSpeed.values();
-        String[] swipeLabels = new String[swipes.length];
-        for (int i = 0; i < swipes.length; i++) swipeLabels[i] = swipes[i].label;
-        swipeChoice = Ui.selectableChoices(ctx, "音量滑动速度", swipeLabels, indexOrMinusOne(st.byteValue(Controls.VOLUME_SWIPE_INTERVAL)),
-                i -> rt.apply(Controls.VOLUME_SWIPE_INTERVAL, swipes[i].value));
-        mv.addView(swipeChoice.view);
-        mv.addView(Ui.divider(ctx));
-        Controls.PressSpeed[] speeds = Controls.PressSpeed.values();
-        String[] speedLabels = new String[speeds.length];
-        for (int i = 0; i < speeds.length; i++) speedLabels[i] = speeds[i].label;
-        dblSpeedChoice = Ui.selectableChoices(ctx, "双击间隔", speedLabels, indexOrMinusOne(st.byteValue(Controls.DOUBLE_CLICK_INTERVAL)),
-                i -> rt.apply(Controls.DOUBLE_CLICK_INTERVAL, speeds[i].value));
-        mv.addView(dblSpeedChoice.view);
-        mv.addView(Ui.divider(ctx));
-        holdSpeedChoice = Ui.selectableChoices(ctx, "长按持续时间", speedLabels, indexOrMinusOne(st.byteValue(Controls.CLICK_HOLD_INTERVAL)),
-                i -> rt.apply(Controls.CLICK_HOLD_INTERVAL, speeds[i].value));
-        mv.addView(holdSpeedChoice.view);
-        Integer chime = st.byteValue(Controls.CHIME_VOLUME);
-        if (chime != null) {
+        // 4) microphone & volume → 连接通道
+        if (connectionAllowed) {
+            LinearLayout mv = Ui.column(ctx);
+            Controls.MicMode[] mics = Controls.MicMode.values();
+            String[] micLabels = new String[mics.length];
+            for (int i = 0; i < mics.length; i++) micLabels[i] = mics[i].label;
+            micChoice = Ui.selectableChoices(ctx, "通话麦克风", micLabels, indexOfMic(st.byteValue(Controls.MIC_MODE)),
+                    i -> rt.apply(Controls.MIC_MODE, mics[i].value));
+            mv.addView(micChoice.view);
             mv.addView(Ui.divider(ctx));
-            chimeSlider = Ui.slider(ctx, "提示音音量", 0, 100, chime, v -> rt.apply(Controls.CHIME_VOLUME, v));
-            mv.addView(chimeSlider.view);
-        }
-        Integer toneVol = st.byteValue(Controls.IN_CASE_TONE_VOLUME);
-        if (toneVol != null) {
+            Controls.SwipeSpeed[] swipes = Controls.SwipeSpeed.values();
+            String[] swipeLabels = new String[swipes.length];
+            for (int i = 0; i < swipes.length; i++) swipeLabels[i] = swipes[i].label;
+            swipeChoice = Ui.selectableChoices(ctx, "音量滑动速度", swipeLabels, indexOrMinusOne(st.byteValue(Controls.VOLUME_SWIPE_INTERVAL)),
+                    i -> rt.apply(Controls.VOLUME_SWIPE_INTERVAL, swipes[i].value));
+            mv.addView(swipeChoice.view);
             mv.addView(Ui.divider(ctx));
-            toneVolSlider = Ui.slider(ctx, "入盒提示音音量", 0, 100, toneVol, v -> rt.apply(Controls.IN_CASE_TONE_VOLUME, v));
-            mv.addView(toneVolSlider.view);
+            Controls.PressSpeed[] speeds = Controls.PressSpeed.values();
+            String[] speedLabels = new String[speeds.length];
+            for (int i = 0; i < speeds.length; i++) speedLabels[i] = speeds[i].label;
+            dblSpeedChoice = Ui.selectableChoices(ctx, "双击间隔", speedLabels, indexOrMinusOne(st.byteValue(Controls.DOUBLE_CLICK_INTERVAL)),
+                    i -> rt.apply(Controls.DOUBLE_CLICK_INTERVAL, speeds[i].value));
+            mv.addView(dblSpeedChoice.view);
+            mv.addView(Ui.divider(ctx));
+            holdSpeedChoice = Ui.selectableChoices(ctx, "长按持续时间", speedLabels, indexOrMinusOne(st.byteValue(Controls.CLICK_HOLD_INTERVAL)),
+                    i -> rt.apply(Controls.CLICK_HOLD_INTERVAL, speeds[i].value));
+            mv.addView(holdSpeedChoice.view);
+            Integer chime = st.byteValue(Controls.CHIME_VOLUME);
+            if (chime != null) {
+                mv.addView(Ui.divider(ctx));
+                chimeSlider = Ui.slider(ctx, "提示音音量", 0, 100, chime, v -> rt.apply(Controls.CHIME_VOLUME, v));
+                mv.addView(chimeSlider.view);
+            }
+            Integer toneVol = st.byteValue(Controls.IN_CASE_TONE_VOLUME);
+            if (toneVol != null) {
+                mv.addView(Ui.divider(ctx));
+                toneVolSlider = Ui.slider(ctx, "入盒提示音音量", 0, 100, toneVol, v -> rt.apply(Controls.IN_CASE_TONE_VOLUME, v));
+                mv.addView(toneVolSlider.view);
+            }
+            addCollapsibleCard("麦克风与音量", mv, "mic", false, foldState);
         }
-        addCollapsibleCard("麦克风与音量", mv, "mic", false, foldState);
 
+        // 5) hearing aid → 格 ATT (AIRPODS_PRO3 PENDING; AIRPODS_OTHER UNKNOWN hidden)
         byte[] aid = st.control(Controls.HEARING_AID);
-        if (aid != null) {
+        if (attAllowed && aid != null) {
             LinearLayout hc = Ui.column(ctx);
             View row = Ui.switchItem(ctx, "已录入听力图", "使用听力测试结果进行补偿", (aid[0] & 0xFF) == 1, on -> {
                 if (binding) return;
@@ -801,9 +1264,9 @@ public final class SettingsPage extends Page {
 
         buildAppleAttSection(st);
 
-        // Custom EQ is only exposed when the accessory reports 0x63 EQ state;
-        // most AirPods firmwares never advertise it, so we must not show a dead control.
-        if (st.hasEq) {
+        // 6) equalizer → EQ/空间音频 PENDING; also requires runtime 0x63 EQ state or
+        // most AirPods firmwares would show a dead control.
+        if (eqAllowed && st.hasEq) {
             // equalizer: edits are a local draft until "应用" sends them
             LinearLayout eqc = Ui.column(ctx);
             eqOn[0] = st.hasEq && st.eqState == 2;
@@ -843,14 +1306,15 @@ public final class SettingsPage extends Page {
             });
             eqc.addView(eqHighSlider.view);
             LinearLayout applyRow = Ui.row(ctx);
-            applyRow.setGravity(android.view.Gravity.END);
-            applyRow.setPadding(0, Ui.dp(ctx, 6), 0, Ui.dp(ctx, 2));
+            applyRow.setGravity(Gravity.END);
+            Tokens.pad(applyRow, Tokens.SPACE_0, Tokens.SPACE_8, Tokens.SPACE_0, Tokens.SPACE_0);
             applyRow.addView(Ui.item(ctx, null, null, "应用", true, true, () -> rt.setEq(eqOn[0], eqVals[0], eqVals[1], eqVals[2])));
             eqc.addView(applyRow);
             addCollapsibleCard("均衡器", eqc, "eq", false, foldState);
         }
 
-        if (st.hasPme) {
+        // 7) tone enhancement → 媒体
+        if (mediaAllowed && st.hasPme) {
             LinearLayout tc = Ui.column(ctx);
             View row = Ui.switchItem(ctx, "通话增强", "电话音频均衡", st.pmePhone, on -> {
                 if (binding) return;
@@ -870,35 +1334,47 @@ public final class SettingsPage extends Page {
             addCollapsibleCard("音调增强", tc, "tone", false, foldState);
         }
 
-        List<Integer> unknown = unknownControlIds(st);
-        if (!unknown.isEmpty()) {
-            LinearLayout uc = Ui.column(ctx);
-            unknownSwitches.clear();
-            for (int id : unknown) {
-                byte[] raw = st.control(id);
-                if (raw == null || raw.length == 0) continue;
-                int v = raw[0] & 0xFF;
-                String name = Controls.name(id);
-                String title = name != null ? name : String.format(Locale.ROOT, "控制项 0x%02X", id);
-                if (v == 1 || v == 2) {
-                    View row = Ui.switchItem(ctx, title, "设备上报的高级控制项", v == 1, on -> {
-                        if (!binding) rt.toggle(id, on);
-                    });
-                    unknownSwitches.put(id, lastSwitch(row));
-                    addSeparated(uc, row);
-                } else if (v == 0) {
-                    View row = Ui.switchItem(ctx, title, "设备上报的高级控制项", false, on -> {
-                        if (!binding) rt.apply(id, on ? 1 : 0);
-                    });
-                    unknownSwitches.put(id, lastSwitch(row));
-                    addSeparated(uc, row);
-                } else {
-                    addSeparated(uc, Ui.kv(ctx, title, "值 " + v));
+        // 8) device-reported extra controls → 连接通道
+        if (connectionAllowed) {
+            List<Integer> unknown = unknownControlIds(st);
+            if (!unknown.isEmpty()) {
+                LinearLayout uc = Ui.column(ctx);
+                unknownSwitches.clear();
+                for (int id : unknown) {
+                    byte[] raw = st.control(id);
+                    if (raw == null || raw.length == 0) continue;
+                    int v = raw[0] & 0xFF;
+                    String name = Controls.name(id);
+                    String title = name != null ? name : String.format(Locale.ROOT, "控制项 0x%02X", id);
+                    if (v == 1 || v == 2) {
+                        View row = Ui.switchItem(ctx, title, "设备上报的高级控制项", v == 1, on -> {
+                            if (!binding) rt.toggle(id, on);
+                        });
+                        unknownSwitches.put(id, lastSwitch(row));
+                        addSeparated(uc, row);
+                    } else if (v == 0) {
+                        View row = Ui.switchItem(ctx, title, "设备上报的高级控制项", false, on -> {
+                            if (!binding) rt.apply(id, on ? 1 : 0);
+                        });
+                        unknownSwitches.put(id, lastSwitch(row));
+                        addSeparated(uc, row);
+                    } else {
+                        addSeparated(uc, Ui.kv(ctx, title, "值 " + v));
+                    }
                 }
+                if (uc.getChildCount() > 0) addCollapsibleCard("高级控制（设备上报）", uc, "unknown", false, foldState);
             }
-            if (uc.getChildCount() > 0) addCollapsibleCard("高级控制（设备上报）", uc, "unknown", false, foldState);
         }
+    }
 
+    private static boolean isAirpodsFamily(CapabilityMatrix.Family fam) {
+        return fam == CapabilityMatrix.Family.AIRPODS_PRO3 || fam == CapabilityMatrix.Family.AIRPODS_OTHER;
+    }
+
+    private boolean hasHeadGestures(Session.State st) {
+        CapabilityMatrix.Family fam = rt.family();
+        if (!isAirpodsFamily(fam)) return false;
+        return st.supports(Models.CAP_HEAD_GESTURES) || st.model() == null;
     }
 
     // ---- AirPods ATT advanced audio ----------------------------------------
@@ -918,32 +1394,33 @@ public final class SettingsPage extends Page {
     }
 
     private void buildAppleAttSection(Session.State st) {
+        if (!CapabilityMatrix.display(rt.family(), CapabilityMatrix.Capability.ATT, true)) return;
         if (!PodRuntime.appleAttSupported(st)) return;
         attTransDraft = rt.attTransparency();
         attHearDraft = rt.attHearingAid();
         LinearLayout col = Ui.column(ctx);
-        TextView intro = Ui.text(ctx, "通过 AirPods 的 Apple ATT 通道（L2CAP PSM 31）读写响度保护、通透自定义与助听器微调；需要系统将手机识别为 Apple 设备（Android 17 / HyperOS 4 适配），否则会被系统拒绝。", 12, ctx.getColor(R.color.text3), false);
+        TextView intro = Ui.text(ctx, "通过 AirPods 的 Apple ATT 通道（L2CAP PSM 31）读写响度保护、通透自定义与助听器微调；需要系统将手机识别为 Apple 设备（Android 17 / HyperOS 4 适配），否则会被系统拒绝。", Tokens.SP_12, ctx.getColor(R.color.text3), false);
         intro.setLineSpacing(0f, 1.2f);
         col.addView(intro);
         if (rt.attChecking()) {
-            attStatus = Ui.text(ctx, "正在检测 AirPods ATT 高级音频通道…", 13, ctx.getColor(R.color.sub), false);
+            attStatus = Ui.text(ctx, "正在检测 AirPods ATT 高级音频通道…", Tokens.SP_13, ctx.getColor(R.color.sub), false);
             LinearLayout.LayoutParams lp = Ui.matchWrap();
-            lp.topMargin = Ui.dp(ctx, 8);
+            lp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
             col.addView(attStatus, lp);
             addCollapsibleCard("AirPods 高级音频（ATT）", col, "att", false, foldState);
             return;
         }
         if (!rt.attAvailable()) {
             String err = rt.attError();
-            attStatus = Ui.text(ctx, err != null && !err.isEmpty() ? err : "尚未检测到 ATT 高级音频通道", 13, ctx.getColor(err != null && !err.isEmpty() ? R.color.danger : R.color.sub), false);
+            attStatus = Ui.text(ctx, err != null && !err.isEmpty() ? err : "尚未检测到 ATT 高级音频通道", Tokens.SP_13, ctx.getColor(err != null && !err.isEmpty() ? R.color.danger : R.color.sub), false);
             attStatus.setLineSpacing(0f, 1.2f);
             LinearLayout.LayoutParams lp = Ui.matchWrap();
-            lp.topMargin = Ui.dp(ctx, 8);
+            lp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
             col.addView(attStatus, lp);
             attRetryBtn = Ui.button(ctx, "重试检测", false);
             Ui.clickable(attRetryBtn, () -> rt.attRetry());
             LinearLayout.LayoutParams blp = Ui.wrap();
-            blp.topMargin = Ui.dp(ctx, 8);
+            blp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
             col.addView(attRetryBtn, blp);
             addCollapsibleCard("AirPods 高级音频（ATT）", col, "att", false, foldState);
             return;
@@ -962,8 +1439,8 @@ public final class SettingsPage extends Page {
             final AppleAtt.TransparencySettings ts = attTransDraft;
             col.addView(Ui.divider(ctx));
             LinearLayout.LayoutParams slp = Ui.matchWrap();
-            slp.topMargin = Ui.dp(ctx, 8);
-            col.addView(Ui.text(ctx, "通透模式自定义（ATT 0x18）", 14, ctx.getColor(R.color.text), true), slp);
+            slp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+            col.addView(Ui.text(ctx, "通透模式自定义（ATT 0x18）", Tokens.SP_15, ctx.getColor(R.color.text), true), slp);
             View enRow = Ui.switchItem(ctx, "启用通透自定义参数", "关闭时使用耳机默认通透曲线",
                     ts.enabled, on -> { if (!binding) ts.enabled = on; });
             attTransEnabledSwitch = lastSwitch(enRow);
@@ -992,7 +1469,7 @@ public final class SettingsPage extends Page {
                 if (attTransDraft != null) rt.attSetTransparency(attTransDraft);
             });
             LinearLayout.LayoutParams atlp = Ui.wrap();
-            atlp.topMargin = Ui.dp(ctx, 8);
+            atlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
             col.addView(applyTrans, atlp);
         }
 
@@ -1000,9 +1477,9 @@ public final class SettingsPage extends Page {
             final AppleAtt.HearingAidSettings hs = attHearDraft;
             col.addView(Ui.divider(ctx));
             LinearLayout.LayoutParams hlp = Ui.matchWrap();
-            hlp.topMargin = Ui.dp(ctx, 8);
-            col.addView(Ui.text(ctx, "助听器微调（ATT 0x2A）", 14, ctx.getColor(R.color.text), true), hlp);
-            TextView hint = Ui.text(ctx, "需先在“助听与听力”中开启助听器模式；微调会保留设备原始 EQ 与曲线。", 12, ctx.getColor(R.color.text3), false);
+            hlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+            col.addView(Ui.text(ctx, "助听器微调（ATT 0x2A）", Tokens.SP_15, ctx.getColor(R.color.text), true), hlp);
+            TextView hint = Ui.text(ctx, "需先在“助听与听力”中开启助听器模式；微调会保留设备原始 EQ 与曲线。", Tokens.SP_12, ctx.getColor(R.color.text3), false);
             hint.setLineSpacing(0f, 1.2f);
             col.addView(hint);
             attHearNetSlider = Ui.slider(ctx, "整体增益（-100 ~ 100）", -100, 100,
@@ -1031,16 +1508,16 @@ public final class SettingsPage extends Page {
             // can enter/import a known audiogram here and apply it to the earbuds.
             col.addView(Ui.divider(ctx));
             LinearLayout.LayoutParams aglp = Ui.matchWrap();
-            aglp.topMargin = Ui.dp(ctx, 8);
-            col.addView(Ui.text(ctx, "听力图 / 听阈（8 段 250–8000 Hz，dB HL）", 14, ctx.getColor(R.color.text), true), aglp);
+            aglp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+            col.addView(Ui.text(ctx, "听力图 / 听阈（8 段 250–8000 Hz，dB HL）", Tokens.SP_15, ctx.getColor(R.color.text), true), aglp);
             TextView agHint = Ui.text(ctx, "对应 0x2A 载荷中左右耳各 8 个频段值（125/750 Hz 按苹果格式忽略）。本应用不执行苹果引导式听力测试，可手动填入或按已验证的听力图结果调整后应用。",
-                    12, ctx.getColor(R.color.text3), false);
+                    Tokens.SP_12, ctx.getColor(R.color.text3), false);
             agHint.setLineSpacing(0f, 1.2f);
             col.addView(agHint);
             for (int band = 0; band < 8; band++) {
                 LinearLayout row = Ui.row(ctx);
                 LinearLayout.LayoutParams rlp = Ui.matchWrap();
-                rlp.topMargin = Ui.dp(ctx, 2);
+                rlp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
                 for (int ear = 0; ear < 2; ear++) {
                     final int earF = ear;
                     final int bandF = band;
@@ -1053,7 +1530,7 @@ public final class SettingsPage extends Page {
                                 else hs.rightEq[bandF] = v;
                             });
                     LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                    if (ear == 0) slp.setMarginEnd(Ui.dp(ctx, 6));
+                    if (ear == 0) slp.setMarginEnd(Tokens.space(ctx, Tokens.SPACE_8));
                     row.addView(sl.view, slp);
                     attHearBands[ear][band] = sl;
                 }
@@ -1078,22 +1555,22 @@ public final class SettingsPage extends Page {
                 });
             });
             LinearLayout.LayoutParams stlp = Ui.wrap();
-            stlp.topMargin = Ui.dp(ctx, 8);
+            stlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
             col.addView(selfTestBtn, stlp);
             TextView applyHear = Ui.button(ctx, "应用助听器微调与听力图", true);
             Ui.clickable(applyHear, () -> {
                 if (attHearDraft != null) rt.attSetHearingAid(attHearDraft);
             });
             LinearLayout.LayoutParams ahlp = Ui.wrap();
-            ahlp.topMargin = Ui.dp(ctx, 8);
+            ahlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
             col.addView(applyHear, ahlp);
         }
 
-        attErrorView = Ui.text(ctx, "", 13, ctx.getColor(R.color.danger), false);
+        attErrorView = Ui.text(ctx, "", Tokens.SP_13, ctx.getColor(R.color.danger), false);
         attErrorView.setLineSpacing(0f, 1.2f);
         attErrorView.setVisibility(View.GONE);
         LinearLayout.LayoutParams elp = Ui.matchWrap();
-        elp.topMargin = Ui.dp(ctx, 8);
+        elp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
         col.addView(attErrorView, elp);
         lastAttValSig = attValueSignature(rt.attTransparency(), rt.attHearingAid());
         addCollapsibleCard("AirPods 高级音频（ATT）", col, "att", false, foldState);
@@ -1305,9 +1782,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.0.2" : v;
+            return v == null ? "2.1.0" : v;
         } catch (Throwable e) {
-            return "2.0.2";
+            return "2.1.0";
         }
     }
 
@@ -1324,18 +1801,37 @@ public final class SettingsPage extends Page {
         row.view.setEnabled(!ok);
     }
 
+    /**
+     * Phone/call permission row for head gestures: saved-on-but-ungranted shows
+     * "授权并开启" (mirrors the headphone subpage); no saved preference defaults off.
+     */
+    private void bindPhonePermRow() {
+        if (permPhone == null) return;
+        boolean granted = rt.phonePermissionGranted();
+        boolean pref = rt.headGesturesPref();
+        boolean effective = rt.headGesturesEffective();
+        if (permPhone.sub != null) permPhone.sub.setTextColor(ctx.getColor(effective ? R.color.green : R.color.sub));
+        if (permPhone.button != null) {
+            String label;
+            if (granted) label = pref ? "已开启" : "已授权";
+            else label = pref ? "授权并开启" : "授权";
+            Ui.styleButton(ctx, permPhone.button, label, false);
+            permPhone.button.setEnabled(!granted);
+            permPhone.button.setAlpha(granted ? 0.55f : 1f);
+        }
+        permPhone.view.setEnabled(!granted);
+    }
+
     // ---- bind (in place) ---------------------------------------------------
     @Override
     protected void bind(Session.State st, PodRuntime.Connection conn) {
-        boolean overlay = Settings.canDrawOverlays(ctx);
-        bindPermRow(permBluetooth, corePermOk(), "授权");
+        boolean overlay = Readiness.isOverlayGranted(ctx);
+        bindPermRow(permBluetooth, Readiness.isOk(ctx, Readiness.Item.BLUETOOTH_PERMISSION), "授权");
         bindPermRow(permOverlay, overlay, "去设置");
         bindPermRow(permNotification, hasNotificationAccess(), "去设置");
         bindPermRow(permNotify, notificationsEnabled(), "去设置");
         bindPermRow(permBattery, batteryIgnored(), "去设置");
-        boolean phoneOk = ctx.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
-                && ctx.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED;
-        bindPermRow(permPhone, phoneOk, "授权");
+        bindPhonePermRow();
 
         syncSwitch(swAutoConnect, rt.autoConnect());
         syncSwitch(swPopup, rt.popup());
@@ -1344,9 +1840,14 @@ public final class SettingsPage extends Page {
         syncSwitch(swClaim, rt.claimOwnership());
         syncSwitch(swAutoReconnect, rt.autoReconnect());
         syncSwitch(swIsland, rt.island());
+        syncSwitch(swHeadGestures, rt.headGesturesEffective());
+        if (headGestureAuthRow != null) {
+            boolean needAuth = rt.headGesturesPref() && !rt.phonePermissionGranted();
+            headGestureAuthRow.setVisibility(needAuth ? View.VISIBLE : View.GONE);
+        }
         if (appearanceSeg != null) appearanceSeg.select(Math.max(0, Math.min(2, rt.appearance())));
-        if (accentChoice != null) accentChoice.setSelected(Math.max(0, Math.min(5, rt.accent())));
-        if (bgChoice != null) bgChoice.setSelected(Math.max(0, Math.min(5, displayBgIndex(rt.backgroundStyle()))));
+        bindAccentDots();
+        bindBackgroundThumbs();
         if (lowBatterySlider != null) lowBatterySlider.bind(rt.lowBatteryThreshold());
         bindUpdateCard();
         syncSwitch(swDevMode, rt.developerMode());
@@ -1502,12 +2003,17 @@ public final class SettingsPage extends Page {
         return style;
     }
 
-    private static int blendColor(int from, int to, float t) {
-        float f = Math.max(0f, Math.min(1f, t));
-        int r = (int) (android.graphics.Color.red(from) + (android.graphics.Color.red(to) - android.graphics.Color.red(from)) * f);
-        int g = (int) (android.graphics.Color.green(from) + (android.graphics.Color.green(to) - android.graphics.Color.green(from)) * f);
-        int b = (int) (android.graphics.Color.blue(from) + (android.graphics.Color.blue(to) - android.graphics.Color.blue(from)) * f);
-        return android.graphics.Color.rgb(r, g, b);
+    /**
+     * Aurora is stored as style 5 and rendered by MainActivity.buildAppBackground, but the
+     * runtime setter clamps KEY_BG to 0..4. Persist 5 directly in the shared prefs file
+     * (the same one PodRuntime reads) and trigger a runtime broadcast through a no-op
+     * accent write, so the shell rebinds the background, glass cards and thumbnail
+     * selection together without touching the protected PodRuntime.
+     */
+    private void applyAuroraBackground() {
+        ctx.getSharedPreferences(PodRuntime.PREFS, Context.MODE_PRIVATE)
+                .edit().putInt(PodRuntime.KEY_BG, 5).apply();
+        rt.setAccent(rt.accent());
     }
 
     private void showGuideDialog() {
@@ -1546,12 +2052,11 @@ public final class SettingsPage extends Page {
     }
 
     private void showInfoDialog(String title, String body) {
-        TextView tv = Ui.text(ctx, body, 13, ctx.getColor(R.color.text), false);
+        TextView tv = Ui.text(ctx, body, Tokens.SP_13, ctx.getColor(R.color.text), false);
         tv.setLineSpacing(0f, 1.25f);
         tv.setTextIsSelectable(true);
         ScrollView sv = new ScrollView(ctx);
-        int pad = Ui.dp(ctx, 18);
-        sv.setPadding(pad, pad / 2, pad, 0);
+        Tokens.pad(sv, Tokens.SPACE_16, Tokens.SPACE_8, Tokens.SPACE_16, Tokens.SPACE_0);
         sv.addView(tv);
         AlertDialog dialog = new AlertDialog.Builder(ctx)
                 .setTitle(title)
@@ -1569,12 +2074,11 @@ public final class SettingsPage extends Page {
         StringBuilder sb = new StringBuilder(rt.diagReport()).append("\n--- 最近事件 ---\n");
         for (String e : rt.diagEvents()) sb.append(e).append('\n');
         final String text = sb.toString();
-        TextView tv = Ui.text(ctx, text, 11, ctx.getColor(R.color.sub), false);
+        TextView tv = Ui.text(ctx, text, Tokens.SP_12, ctx.getColor(R.color.sub), false);
         tv.setTypeface(Typeface.MONOSPACE);
         tv.setTextIsSelectable(true);
         ScrollView sv = new ScrollView(ctx);
-        int pad = Ui.dp(ctx, 18);
-        sv.setPadding(pad, pad / 2, pad, 0);
+        Tokens.pad(sv, Tokens.SPACE_16, Tokens.SPACE_8, Tokens.SPACE_16, Tokens.SPACE_0);
         sv.addView(tv);
         AlertDialog dialog = new AlertDialog.Builder(ctx)
                 .setTitle("开发者诊断")

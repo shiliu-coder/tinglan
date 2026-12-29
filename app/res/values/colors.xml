@@ -5,11 +5,11 @@
     <color name="card">#FFFFFF</color>
     <color name="text">#1C1C1E</color>
     <color name="sub">#5F636A</color>
-    <color name="text3">#6B6F76</color>
+    <color name="text3">#63676E</color>
     <color name="line">#1F3C3C43</color>
-    <color name="accent">#007AFF</color>
+    <color name="accent">#005FBE</color>
     <color name="onAccent">#FFFFFF</color>
-    <color name="accentSoft">#1F007AFF</color>
+    <color name="accentSoft">#1F005FBE</color>
     <color name="green">#196B2E</color>
     <color name="greenSoft">#1F34C759</color>
     <color name="greenFill">#34C759</color>

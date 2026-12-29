@@ -40,12 +40,17 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.podbridge.app.core.Bytes;
+import com.podbridge.app.core.CapabilityMatrix;
+import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Session;
 import com.podbridge.app.ui.ConnectPage;
 import com.podbridge.app.ui.DevicePage;
 import com.podbridge.app.ui.HomePage;
+import com.podbridge.app.ui.Motion;
 import com.podbridge.app.ui.Page;
+import com.podbridge.app.ui.Readiness;
 import com.podbridge.app.ui.SettingsPage;
+import com.podbridge.app.ui.Tokens;
 import com.podbridge.app.ui.Ui;
 
 import java.io.InputStream;
@@ -65,17 +70,21 @@ import java.util.Locale;
  */
 public final class MainActivity extends Activity implements PodRuntime.Listener, Page.Host {
     private static final int REQ_PERMISSIONS = 41;
+    private static final int REQ_HEAD_GESTURE_PERMISSIONS = 45;
     private static final String[] TAB_LABELS = {"首页", "控制", "设备", "设置"};
     private static final int[] TAB_ICONS = {R.drawable.ic_tab_home, R.drawable.ic_tab_device, R.drawable.ic_tab_connect, R.drawable.ic_tab_settings};
     public static final int TAB_HOME = 0;
     public static final int TAB_DEVICE = 1;
     public static final int TAB_CONNECT = 2;
     public static final int TAB_SETTINGS = 3;
-    private static final String[] REQUEST_PERMISSIONS = {
-            Manifest.permission.BLUETOOTH_CONNECT,
-            Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.POST_NOTIFICATIONS,
+    // Full semantic route key set (shared by cold-start pendingRoute and onNewIntent).
+    private static final String ROUTE_HOME = "home";
+    private static final String ROUTE_CONTROL = "control";
+    private static final String ROUTE_DEVICES = "devices";
+    private static final String ROUTE_DEVICES_SCAN = "devices/scan";
+    private static final String ROUTE_SETTINGS = "settings";
+    /** Phone/call permissions are requested only from the head-gesture settings path. */
+    private static final String[] HEAD_GESTURE_PERMISSIONS = {
             Manifest.permission.READ_PHONE_STATE,
             Manifest.permission.ANSWER_PHONE_CALLS,
     };
@@ -95,6 +104,8 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     private String pendingHrCsv;
     private boolean pendingHcSync;
     private boolean pendingBleHrPicker;
+    /** Cold-start route held until pages exist (resolved before setContentView). */
+    private String pendingRoute;
     private FrameLayout rootView;
     private FrameLayout pageHost;
     private Page[] pages;
@@ -136,13 +147,21 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         if (debuggable && intent != null && intent.getBooleanExtra("forceCrash", false)) {
             throw new IllegalStateException("TingLan debug startup crash test");
         }
+        applyDebugConfig(intent);
         // First launch shows the focused onboarding flow; debug previews / deep links skip it.
         SharedPreferences onboardingPrefs = getSharedPreferences(PodRuntime.PREFS, MODE_PRIVATE);
         boolean onboardingDone = onboardingPrefs.getBoolean("onboarding.done", false);
         boolean forceOnboarding = debuggable && intent != null && intent.getBooleanExtra("onboarding", false);
         boolean skipOnboarding = debuggable && intent != null
                 && (demoRequested || intent.hasExtra("preview") || intent.hasExtra("tab")
-                || intent.getStringExtra("updateFeed") != null || intent.hasExtra("debugFrame"));
+                || intent.hasExtra("route")
+                || intent.getStringExtra("updateFeed") != null || intent.hasExtra("debugFrame")
+                || intent.hasExtra("debugSystemConnected") || intent.hasExtra("debugSurfaces")
+                || intent.hasExtra("debugLowBattery") || intent.hasExtra("debugBatteryAgeMin")
+                || intent.hasExtra("debugBatteryUnknown") || intent.hasExtra("debugAdAgeMin")
+                || intent.hasExtra("debugAdUnknown") || intent.hasExtra("debugInjectXiaomiReadback")
+                || intent.hasExtra("debugInjectThirdPartyBattery")
+                || intent.hasExtra("homeClassic"));
         if (forceOnboarding || (!onboardingDone && !skipOnboarding)) {
             boolean replay = onboardingDone && !forceOnboarding;
             startActivity(new Intent(this, OnboardingActivity.class).putExtra("replay", replay));
@@ -153,38 +172,31 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             tab = intent.getIntExtra("tab", 0);
             if (tab < 0 || tab > 3) tab = 0;
         }
+        // Resolve the semantic route now, but apply it only after buildRoot/showTab so the
+        // pages already exist (cold-start routes must not be dropped silently).
+        pendingRoute = savedInstanceState == null ? resolveRoute(intent) : null;
+        // Widget / QS tile launches carry noAutoConnect so a cold open lands on home without
+        // starting a connection (previously this still ran autoConnectIfEnabled()).
+        boolean noAutoConnect = intent != null && intent.getBooleanExtra("noAutoConnect", false);
         if (demoRequested && debuggable) rt.enableDemoState();
-        if (debuggable && intent != null && "hr".equals(intent.getStringExtra("preview"))) {
-            if (rt.connection() != PodRuntime.Connection.CONNECTED) rt.enableDemoState();
-            rt.setHeartRateEnabled(true);
-            tab = TAB_DEVICE;
+        String preview = debuggable && intent != null ? intent.getStringExtra("preview") : null;
+        if (preview != null && !"widgets".equals(preview) && !"popup".equals(preview)) {
+            if (applyPreviewState(preview)) tab = TAB_DEVICE;
         }
-        if (debuggable && intent != null && "xiaomi".equals(intent.getStringExtra("preview"))) {
-            rt.enableXiaomiDemoState();
-            tab = TAB_DEVICE;
-        }
-        if (debuggable && intent != null && "blehr".equals(intent.getStringExtra("preview"))) {
-            rt.enablePowerbeatsDemoState();
-            rt.setHeartRateEnabled(true);
-            tab = TAB_DEVICE;
-        }
-        if (debuggable && intent != null && "thirdparty".equals(intent.getStringExtra("preview"))) {
-            rt.enableThirdPartyDemoState();
-            tab = TAB_DEVICE;
+        // Combined form: `--es preview widgets --es previewMode xiaomi|thirdparty|beats|...`.
+        if ("widgets".equals(preview)) {
+            String previewMode = intent.getStringExtra("previewMode");
+            if (previewMode != null && !previewMode.trim().isEmpty()) applyPreviewState(previewMode);
         }
         if (debuggable && intent != null && intent.hasExtra("debugFrame")) injectDebugFrame(intent);
-        if (debuggable && intent != null && "widgets".equals(intent.getStringExtra("preview"))) {
+        runDebugActions(intent);
+        if ("widgets".equals(preview)) {
             setContentView(buildWidgetPreview());
             applySystemBars();
             return;
         }
-        if (debuggable && intent != null && "popup".equals(intent.getStringExtra("preview"))) {
-            startActivity(new Intent(this, PopupActivity.class)
-                    .putExtra("name", "AirPods Pro")
-                    .putExtra("subtitle", "AirPods Pro (3rd generation)")
-                    .putExtra("left", 92).putExtra("right", 88)
-                    .putExtra("case", 45).putExtra("caseCharging", true)
-                    .putExtra("precise", true));
+        if ("popup".equals(preview)) {
+            startPopupPreview(intent);
             finish();
             return;
         }
@@ -198,11 +210,12 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         if (debuggable && intent != null && intent.getStringExtra("updateFeed") != null) {
             AppUpdater.get(this).checkNow(true);
         }
-        rt.autoConnectIfEnabled();
+        if (!noAutoConnect) rt.autoConnectIfEnabled();
         rt.onPermissionsChanged();
         refreshChrome();
         for (int i = 0; i < pages.length; i++) pages[i].view().setVisibility(i == tab ? View.VISIBLE : View.GONE);
         showTab(tab, false);
+        applyPendingRoute();
     }
 
     @Override
@@ -212,27 +225,24 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             setIntent(intent);
             if (intent == null) return;
             boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            applyDebugConfig(intent);
             if (intent.getBooleanExtra("demo", false) && debuggable) {
                 rt.enableDemoState();
                 refreshCurrent();
             }
-            if (debuggable && "hr".equals(intent.getStringExtra("preview"))) {
-                if (rt.connection() != PodRuntime.Connection.CONNECTED) rt.enableDemoState();
-                rt.setHeartRateEnabled(true);
-                showTab(TAB_DEVICE, true);
+            // Widget / QS tile launches carry noAutoConnect: onNewIntent never calls
+            // autoConnectIfEnabled(), so this path only applies route=home without connecting.
+            String preview = debuggable ? intent.getStringExtra("preview") : null;
+            if (preview != null && !"widgets".equals(preview) && !"popup".equals(preview)) {
+                if (applyPreviewState(preview)) showTab(TAB_DEVICE, true);
             }
-            if (debuggable && "xiaomi".equals(intent.getStringExtra("preview"))) {
-                rt.enableXiaomiDemoState();
-                showTab(TAB_DEVICE, true);
+            if ("widgets".equals(preview)) {
+                String previewMode = intent.getStringExtra("previewMode");
+                if (previewMode != null && !previewMode.trim().isEmpty()) applyPreviewState(previewMode);
             }
-            if (debuggable && "blehr".equals(intent.getStringExtra("preview"))) {
-                rt.enablePowerbeatsDemoState();
-                rt.setHeartRateEnabled(true);
-                showTab(TAB_DEVICE, true);
-            }
-            if (debuggable && "thirdparty".equals(intent.getStringExtra("preview"))) {
-                rt.enableThirdPartyDemoState();
-                showTab(TAB_DEVICE, true);
+            if ("popup".equals(preview)) {
+                startPopupPreview(intent);
+                return;
             }
             if (debuggable && intent.getStringExtra("updateFeed") != null) {
                 AppUpdater.setDebugFeedUrl(intent.getStringExtra("updateFeed"));
@@ -240,8 +250,19 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 AppUpdater.get(this).checkNow(true);
             }
             if (debuggable && intent.hasExtra("debugFrame")) injectDebugFrame(intent);
-            if (intent.hasExtra("tab")) {
-                showTab(intent.getIntExtra("tab", 0), true);
+            runDebugActions(intent);
+            if ("widgets".equals(preview)) {
+                setContentView(buildWidgetPreview());
+                applySystemBars();
+                return;
+            }
+            // Semantic route wins over the legacy tab extra; openRoute handles a not-yet-built UI.
+            if (intent.hasExtra("route")) {
+                openRoute(intent.getStringExtra("route"));
+            } else if (intent.hasExtra("tab")) {
+                int next = intent.getIntExtra("tab", 0);
+                if (next < 0 || next > 3) next = 0;
+                showTab(next, true);
             }
         } catch (Throwable t) {
             PodApp.report(this, "onNewIntent", t);
@@ -348,6 +369,18 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 if (hasBleScanPermissions()) chooseBleHeartRateDevice();
                 else toast("未授予蓝牙扫描/位置权限，无法选择 BLE 心率设备");
             }
+        } else if (requestCode == REQ_HEAD_GESTURE_PERMISSIONS) {
+            if (rt != null) {
+                rt.onPermissionsChanged();
+                if (pages != null && tab >= 0 && tab < pages.length) {
+                    try {
+                        pages[tab].onPermissionResult();
+                    } catch (Throwable t) {
+                        PodApp.report(this, "onPermissionResult", t);
+                    }
+                }
+            }
+            refreshCurrent();
         } else if (requestCode == REQ_HC_PERMS) {
             boolean granted = grantResults != null && grantResults.length > 0
                     && grantResults[0] == PackageManager.PERMISSION_GRANTED;
@@ -410,6 +443,106 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         }
     }
 
+    /** Debug builds only: configure runtime debug flags from intent extras (release ignores). */
+    private void applyDebugConfig(Intent intent) {
+        if (intent == null || rt == null) return;
+        boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        if (!debuggable) return;
+        try {
+            rt.setDebugSurfaces(intent.getBooleanExtra("debugSurfaces", false));
+            rt.setDebugLowBattery(intent.getBooleanExtra("debugLowBattery", false));
+            rt.setDebugSystemConnected(intent.getBooleanExtra("debugSystemConnected", false));
+            rt.setDebugBatteryUnknown(intent.getBooleanExtra("debugBatteryUnknown", false));
+            rt.setDebugBatteryAgeMin(intent.getIntExtra("debugBatteryAgeMin", -1));
+            // PH-4 classic home toggle (`--ez homeClassic true|false`), persisted in prefs.
+            if (intent.hasExtra("homeClassic")) {
+                rt.setHomeClassic(intent.getBooleanExtra("homeClassic", false));
+                refreshCurrent();
+            }
+        } catch (Throwable t) {
+            PodApp.report(this, "debugConfig", t);
+        }
+    }
+
+    /**
+     * Debug builds only: seeds the demo state for a preview mode (hr / xiaomi / blehr /
+     * thirdparty / beats / airpods4 / demo). Shared by `--es preview <mode>` and the
+     * combined `--es preview widgets --es previewMode <mode>` form. Returns false when
+     * the mode is unknown or the build is not debuggable.
+     */
+    private boolean applyPreviewState(String mode) {
+        if (mode == null || rt == null) return false;
+        boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        if (!debuggable) return false;
+        switch (mode.trim()) {
+            case "hr":
+                if (rt.connection() != PodRuntime.Connection.CONNECTED) rt.enableDemoState();
+                rt.setHeartRateEnabled(true);
+                return true;
+            case "xiaomi":
+                rt.enableXiaomiDemoState();
+                return true;
+            case "blehr":
+                rt.enablePowerbeatsDemoState();
+                rt.setHeartRateEnabled(true);
+                return true;
+            case "thirdparty":
+                rt.enableThirdPartyDemoState();
+                return true;
+            case "beats":
+                rt.enableBeatsDemoState();
+                return true;
+            case "airpods4":
+                rt.enableAirpods4DemoState();
+                return true;
+            case "demo":
+                rt.enableDemoState();
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** Debug-only popup preview with the full PopupActivity contract extras. */
+    private void startPopupPreview(Intent intent) {
+        boolean connected = !intent.hasExtra("connected") || intent.getBooleanExtra("connected", true);
+        boolean adUnknown = intent.getBooleanExtra("debugAdUnknown", false);
+        int ageMin = intent.getIntExtra("debugAdAgeMin", -1);
+        long adAt = adUnknown ? 0L : System.currentTimeMillis() - Math.max(0, ageMin) * 60_000L;
+        String adSource = intent.getStringExtra("adSource");
+        if (adSource == null || adSource.trim().isEmpty()) adSource = "ENC";
+        startActivity(new Intent(this, PopupActivity.class)
+                .putExtra("name", "AirPods Pro")
+                .putExtra("subtitle", "AirPods Pro (3rd generation)")
+                .putExtra("left", 92).putExtra("right", 88)
+                .putExtra("case", 45).putExtra("caseCharging", true)
+                .putExtra("precise", true)
+                .putExtra("family", "AIRPODS_PRO3")
+                .putExtra("connected", connected)
+                .putExtra("adAt", adAt)
+                .putExtra("adSource", adSource));
+    }
+
+    /** Debug builds only: run one-shot debug injections after demo/preview setup. */
+    private void runDebugActions(Intent intent) {
+        if (intent == null || rt == null) return;
+        boolean debuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        if (!debuggable) return;
+        try {
+            if (intent.hasExtra("debugInjectXiaomiReadback")) {
+                rt.debugInjectXiaomiReadback(intent.getBooleanExtra("debugInjectXiaomiReadback", false));
+            }
+            if (intent.hasExtra("debugInjectThirdPartyBattery")) {
+                rt.debugInjectThirdPartyBattery(intent.getIntExtra("debugInjectThirdPartyBattery", -1));
+            }
+            if (intent.getBooleanExtra("debugLowBattery", false)) {
+                rt.debugEvaluateLowBattery();
+            }
+        } catch (Throwable t) {
+            PodApp.report(this, "debugInject", t);
+        }
+    }
+
     /** Last-resort screen: never crash on launch; show the stack trace so it can be reported. */
     private void showCrashScreen(Throwable t) {
         String trace = android.util.Log.getStackTraceString(t);
@@ -425,13 +558,13 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             sv.setBackgroundColor(0xFFFFFFFF);
             LinearLayout col = Ui.column(this);
             col.setPadding(Ui.dp(this, 18), Ui.dp(this, 20), Ui.dp(this, 18), Ui.dp(this, 28));
-            TextView title = Ui.text(this, "TingLan 启动出错", 20, 0xFF1C1C1E, true);
+            TextView title = Ui.text(this, "TingLan 启动出错", 24, 0xFF1C1C1E, true);
             col.addView(title);
-            TextView info = Ui.text(this, header, 12, 0xFF6B6F76, false);
+            TextView info = Ui.text(this, header, 12, 0xFF63676E, false);
             LinearLayout.LayoutParams ilp = Ui.matchWrap();
             ilp.topMargin = Ui.dp(this, 8);
             col.addView(info, ilp);
-            TextView copy = Ui.text(this, "复制崩溃日志", 15, 0xFF007AFF, true);
+            TextView copy = Ui.text(this, "复制崩溃日志", 15, 0xFF005FBE, true);
             copy.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 8));
             copy.setOnClickListener(v -> {
                 try {
@@ -442,7 +575,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 }
             });
             col.addView(copy);
-            TextView body = Ui.text(this, trace, 10.5f, 0xFF1C1C1E, false);
+            TextView body = Ui.text(this, trace, 12, 0xFF1C1C1E, false);
             body.setTypeface(Typeface.MONOSPACE);
             body.setTextIsSelectable(true);
             col.addView(body);
@@ -508,7 +641,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         top.setOrientation(LinearLayout.VERTICAL);
         top.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
         FrameLayout topInner = new FrameLayout(this);
-        brandBadge = Ui.text(this, "◆ " + getString(R.string.app_name), 13.5f, Ui.accentColor(this), true);
+        brandBadge = Ui.text(this, "◆ " + getString(R.string.app_name), 13, Ui.accentColor(this), true);
         brandBadge.setLetterSpacing(0.06f);
         brandBadge.setPadding(Ui.dp(this, 10), Ui.dp(this, 5), Ui.dp(this, 10), Ui.dp(this, 5));
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL);
@@ -519,7 +652,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         topInner.addView(compactTitle, ctLp);
         LinearLayout rightGroup = Ui.row(this);
         rightGroup.setGravity(Gravity.CENTER_VERTICAL);
-        protocolPill = Ui.text(this, "—", 10, getColor(R.color.sub), false);
+        protocolPill = Ui.text(this, "—", 12, getColor(R.color.sub), false);
         protocolPill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         protocolPill.setLetterSpacing(0.05f);
         Ui.stylePill(protocolPill, getColor(R.color.sub), getColor(R.color.line));
@@ -532,7 +665,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         rightGroup.addView(statusPill, pillLp);
         FrameLayout.LayoutParams rgLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL);
         topInner.addView(rightGroup, rgLp);
-        top.addView(topInner, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 46)));
+        top.addView(topInner, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, Tokens.HEIGHT_TOP_BAR)));
         column.addView(top);
         topBar = top;
 
@@ -543,7 +676,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         navLine = line;
 
         // Geek telemetry strip: visible only in developer mode.
-        telemetryBar = Ui.text(this, "", 10.5f, getColor(R.color.sub), false);
+        telemetryBar = Ui.text(this, "", 12, getColor(R.color.sub), false);
         telemetryBar.setTypeface(Typeface.MONOSPACE);
         telemetryBar.setSingleLine(true);
         telemetryBar.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -572,7 +705,8 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         nav.setOrientation(LinearLayout.HORIZONTAL);
         nav.setBackgroundResource(R.drawable.shape_tab_bar);
         nav.setElevation(Ui.dp(this, 10));
-        nav.setPadding(Ui.dp(this, 6), Ui.dp(this, 5), Ui.dp(this, 6), Ui.dp(this, 5));
+        int navPad = Ui.dp(this, 6);
+        nav.setPadding(navPad, navPad, navPad, navPad);
         navItems = new TextView[4];
         navIcons = new ImageView[4];
         navBoxes = new LinearLayout[4];
@@ -581,17 +715,18 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             boolean selected = i == tab;
             int color = selected ? Ui.accentColor(this) : getColor(R.color.sub);
             LinearLayout item = Ui.column(this);
-            item.setGravity(Gravity.CENTER_HORIZONTAL);
-            item.setPadding(Ui.dp(this, 14), Ui.dp(this, 6), Ui.dp(this, 14), Ui.dp(this, 6));
-            item.setMinimumWidth(Ui.dp(this, 70));
+            item.setGravity(Gravity.CENTER);
+            Tokens.pad(item, Tokens.SPACE_12, Tokens.SPACE_0, Tokens.SPACE_12, Tokens.SPACE_0);
+            item.setMinimumWidth(Ui.dp(this, Tokens.WIDTH_TAB_ITEM));
+            item.setMinimumHeight(Ui.dp(this, Tokens.HEIGHT_TAB_ITEM));
             item.setBackgroundResource(R.drawable.ripple_tab);
-            ImageView icon = Ui.icon(this, TAB_ICONS[i], 22, color);
-            icon.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(this, 22), Ui.dp(this, 22)));
+            ImageView icon = Ui.icon(this, TAB_ICONS[i], 24, color);
+            icon.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(this, 24), Ui.dp(this, 24)));
             item.addView(icon);
-            TextView label = Ui.text(this, TAB_LABELS[i], 10.5f, color, selected);
+            TextView label = Ui.text(this, TAB_LABELS[i], 12, color, selected);
             label.setPadding(0, Ui.dp(this, 2), 0, 0);
             item.addView(label);
-            Ui.clickable(item, () -> showTab(index, index == tab));
+            bindTabItem(item, index);
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             ilp.setMarginStart(i == 0 ? 0 : Ui.dp(this, 2));
             ilp.setMarginEnd(i == 3 ? 0 : Ui.dp(this, 2));
@@ -601,14 +736,53 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             navBoxes[i] = item;
         }
         navBar = nav;
-        FrameLayout.LayoutParams navLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        FrameLayout.LayoutParams navLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, Tokens.HEIGHT_TAB_BAR), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         navLp.bottomMargin = Ui.dp(this, 10);
         root.addView(nav, navLp);
         return root;
     }
 
+    /**
+     * Binds one bottom-bar item. Re-tapping the active tab short-circuits (no haptic,
+     * no transition); other tabs haptic-click and switch without resetting scroll.
+     */
+    private void bindTabItem(View item, int index) {
+        item.setClickable(true);
+        item.setFocusable(true);
+        item.setOnClickListener(v -> {
+            if (index == tab) return;
+            v.performHapticFeedback(Tokens.HAPTIC_CLICK);
+            showTab(index, false);
+        });
+        item.setOnTouchListener((view, event) -> {
+            switch (event.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    if (!view.isEnabled() || !Motion.enabled(view.getContext())) break;
+                    view.animate().cancel();
+                    view.animate().scaleX(0.965f).scaleY(0.965f)
+                            .setDuration(Motion.DUR_PRESS).start();
+                    break;
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    if (view.getScaleX() == 1f && view.getScaleY() == 1f) break;
+                    view.animate().cancel();
+                    if (Motion.enabled(view.getContext())) {
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(Motion.DUR_RELEASE)
+                                .setInterpolator(Motion.pressInterpolator()).start();
+                    } else {
+                        view.setScaleX(1f);
+                        view.setScaleY(1f);
+                    }
+                    break;
+                default:
+                    break;
+            }
+            return false;
+        });
+    }
+
     private void updateHeader(int scrollY) {
-        float t = Math.max(0f, Math.min(1f, scrollY / 42f));
+        float t = Math.max(0f, Math.min(1f, scrollY / 48f));
         if (compactTitle != null) compactTitle.setAlpha(t);
         if (navLine != null) navLine.setAlpha(t);
     }
@@ -618,6 +792,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         if (index < 0 || index > 3) return;
         if (pages == null) return;
         try {
+            boolean sameTab = index == tab;
             tab = index;
             for (int i = 0; i < pages.length; i++) {
                 pages[i].view().setVisibility(i == index ? View.VISIBLE : View.GONE);
@@ -629,10 +804,17 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 pages[index].scrollView().scrollTo(0, 0);
             }
             View shown = pages[index].view();
-            shown.setAlpha(0f);
-            shown.setTranslationY(Ui.dp(this, 10));
-            shown.animate().alpha(1f).translationY(0f).setDuration(240)
-                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+            shown.animate().cancel();
+            if (sameTab || !Motion.enabled(this)) {
+                // Active tab re-tap or system animations removed: jump straight to the end state.
+                shown.setAlpha(1f);
+                shown.setTranslationY(0f);
+            } else {
+                shown.setAlpha(0f);
+                shown.setTranslationY(Tokens.space(this, Tokens.SPACE_8));
+                shown.animate().alpha(1f).translationY(0f).setDuration(Motion.DUR_TAB)
+                        .setInterpolator(Motion.interpolator()).start();
+            }
             updateHeader(pages[index].scrollView().getScrollY());
         } catch (Throwable t) {
             PodApp.report(this, "showTab", t);
@@ -654,7 +836,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         Drawable background = buildAppBackground(bg);
         if (background != null) {
             rootView.setBackground(background);
-            topBar.setBackgroundColor(0x00000000);
+            topBar.setBackground(Page.titleBoardBackground(this));
         } else {
             rootView.setBackgroundColor(bg);
             topBar.setBackgroundColor(bg);
@@ -662,7 +844,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         navLine.setBackgroundColor(getColor(R.color.line));
         GradientDrawable navBg = new GradientDrawable();
         navBg.setColor(getColor(R.color.tabBg));
-        navBg.setCornerRadius(Ui.dp(this, 32));
+        navBg.setCornerRadius(Ui.dp(this, Tokens.RADIUS_FULL));
         navBg.setStroke(Math.max(1, Ui.dp(this, 0.5f)), getColor(R.color.glassStroke));
         navBar.setBackground(navBg);
         fitSystemBarsColors();
@@ -670,21 +852,26 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
         String label = c == PodRuntime.Connection.CONNECTED ? "已连接"
                 : c == PodRuntime.Connection.CONNECTING ? "连接中…" : "未连接";
         if (c == PodRuntime.Connection.CONNECTED) {
-            int batt = -1;
-            try {
-                if (rt.thirdPartyMode()) {
-                    batt = rt.thirdParty().battery;
-                } else if (rt.xiaomiMode()) {
-                    PodRuntime.XiaomiState xs = rt.xiaomi();
-                    if (xs.left >= 0) batt = xs.left;
-                    if (xs.right >= 0) batt = batt < 0 ? xs.right : Math.min(batt, xs.right);
-                    if (xs.caseLevel >= 0) batt = batt < 0 ? xs.caseLevel : Math.min(batt, xs.caseLevel);
-                } else {
-                    batt = rt.state().headlineBattery();
+            // UNKNOWN / UNSUPPORTED / READ_ONLY never read out numbers on the top bar.
+            boolean allowReadout = CapabilityMatrix.readout(
+                    currentFamily(), CapabilityMatrix.Capability.BATTERY);
+            if (allowReadout) {
+                int batt = -1;
+                try {
+                    if (rt.thirdPartyMode()) {
+                        batt = rt.thirdParty().battery;
+                    } else if (rt.xiaomiMode()) {
+                        PodRuntime.XiaomiState xs = rt.xiaomi();
+                        if (xs.left >= 0) batt = xs.left;
+                        if (xs.right >= 0) batt = batt < 0 ? xs.right : Math.min(batt, xs.right);
+                        if (xs.caseLevel >= 0) batt = batt < 0 ? xs.caseLevel : Math.min(batt, xs.caseLevel);
+                    } else {
+                        batt = rt.state().headlineBattery();
+                    }
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable ignored) {
+                if (batt >= 0) label = "已连接 · " + batt + "%";
             }
-            if (batt >= 0) label = "已连接 · " + batt + "%";
         }
         if (!label.contentEquals(statusPill.getText())) statusPill.setText(label);
         if (c == PodRuntime.Connection.CONNECTED) {
@@ -702,7 +889,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             brandBadge.setTextColor(accent);
             GradientDrawable bb = new GradientDrawable();
             bb.setColor(accentSoft);
-            bb.setCornerRadius(Ui.dp(this, 12));
+            bb.setCornerRadius(Ui.dp(this, Tokens.RADIUS_12));
             bb.setStroke(Math.max(1, Ui.dp(this, 0.5f)), getColor(R.color.glassStroke));
             brandBadge.setBackground(bb);
         }
@@ -724,7 +911,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 telemetryBar.setTextColor(getColor(R.color.sub));
                 GradientDrawable tbg = new GradientDrawable();
                 tbg.setColor((getColor(R.color.card) & 0x00FFFFFF) | 0xCC000000);
-                tbg.setCornerRadius(Ui.dp(this, 10));
+                tbg.setCornerRadius(Ui.dp(this, Tokens.RADIUS_12));
                 tbg.setStroke(Math.max(1, Ui.dp(this, 0.5f)), getColor(R.color.glassStroke));
                 telemetryBar.setBackground(tbg);
             }
@@ -733,14 +920,10 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
             boolean sel = i == tab;
             int color = sel ? accent : getColor(R.color.sub);
             navItems[i].setTextColor(color);
-            navItems[i].setTypeface(Ui.font(sel ? 600 : 400));
+            navItems[i].setTypeface(Ui.font(sel ? Tokens.WEIGHT_SEMIBOLD : Tokens.WEIGHT_REGULAR));
             navIcons[i].setColorFilter(color);
             if (navBoxes != null && navBoxes[i] != null) {
                 navBoxes[i].setBackground(Ui.rippleCapsule(this, sel ? accentSoft : 0x00000000, getColor(R.color.ripple)));
-            }
-            if (navIcons != null && navIcons[i] != null) {
-                navIcons[i].animate().scaleX(sel ? 1.08f : 1f).scaleY(sel ? 1.08f : 1f)
-                        .setDuration(200).setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
             }
         }
     }
@@ -972,11 +1155,129 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     }
 
     @Override
+    public void openDeviceSection(String id) {
+        String section = id == null ? "" : id.trim();
+        if (pages == null || pages.length < 2) {
+            pendingRoute = normalizeRoute(ROUTE_CONTROL + "/" + (section.isEmpty() ? "common" : section));
+            return;
+        }
+        showTab(TAB_DEVICE, true);
+        if (pages[TAB_DEVICE] instanceof DevicePage) {
+            ((DevicePage) pages[TAB_DEVICE]).setDeviceSection(section);
+        }
+    }
+
+    @Override
     public void openSettingsSubpage(String id) {
         if (pages == null || pages.length < 4) return;
         showTab(TAB_SETTINGS, true);
         if (pages[TAB_SETTINGS] instanceof SettingsPage) {
             ((SettingsPage) pages[TAB_SETTINGS]).openSubpage(id);
+        }
+    }
+
+    /** Resolves a route extra, or null when the intent carries no route at all. */
+    private String resolveRoute(Intent intent) {
+        if (intent == null || !intent.hasExtra("route")) return null;
+        return normalizeRoute(intent.getStringExtra("route"));
+    }
+
+    /** Maps a semantic route to its canonical key; unknown values fall back to home. */
+    private static String normalizeRoute(String raw) {
+        if (raw == null) return ROUTE_HOME;
+        String r = raw.trim();
+        while (r.startsWith("/")) r = r.substring(1);
+        while (r.endsWith("/")) r = r.substring(0, r.length() - 1);
+        if (r.isEmpty()) return ROUTE_HOME;
+        if (ROUTE_HOME.equals(r) || ROUTE_CONTROL.equals(r) || ROUTE_DEVICES.equals(r)
+                || ROUTE_DEVICES_SCAN.equals(r) || ROUTE_SETTINGS.equals(r)) {
+            return r;
+        }
+        if (r.startsWith(ROUTE_CONTROL + "/")) {
+            String section = r.substring(ROUTE_CONTROL.length() + 1);
+            if (isSingleSegment(section)) return ROUTE_CONTROL + "/" + section;
+            return ROUTE_HOME;
+        }
+        if (r.startsWith(ROUTE_SETTINGS + "/")) {
+            String sub = r.substring(ROUTE_SETTINGS.length() + 1);
+            if (isSingleSegment(sub)) return ROUTE_SETTINGS + "/" + sub;
+            return ROUTE_HOME;
+        }
+        return ROUTE_HOME;
+    }
+
+    private static boolean isSingleSegment(String s) {
+        return s != null && !s.isEmpty() && s.indexOf('/') < 0;
+    }
+
+    private void applyPendingRoute() {
+        String route = pendingRoute;
+        pendingRoute = null;
+        if (route == null) return;
+        openRoute(route);
+    }
+
+    @Override
+    public void openRoute(String route) {
+        String r = normalizeRoute(route);
+        if (pages == null) {
+            pendingRoute = r;
+            return;
+        }
+        if (r.startsWith(ROUTE_CONTROL + "/")) {
+            openDeviceSection(r.substring(ROUTE_CONTROL.length() + 1));
+            return;
+        }
+        if (r.startsWith(ROUTE_SETTINGS + "/")) {
+            openSettingsSubpage(r.substring(ROUTE_SETTINGS.length() + 1));
+            return;
+        }
+        switch (r) {
+            case ROUTE_CONTROL:
+                openDeviceSection("common");
+                break;
+            case ROUTE_DEVICES_SCAN:
+                if (pages.length > TAB_CONNECT && pages[TAB_CONNECT] != null) {
+                    showTab(TAB_CONNECT, true);
+                    if (pages[TAB_CONNECT] instanceof ConnectPage) {
+                        ((ConnectPage) pages[TAB_CONNECT]).requestScanOnNextShow();
+                    }
+                    pages[TAB_CONNECT].refresh();
+                }
+                break;
+            case ROUTE_DEVICES:
+                if (pages.length > TAB_CONNECT) showTab(TAB_CONNECT, true);
+                break;
+            case ROUTE_SETTINGS:
+                if (pages.length > TAB_SETTINGS) {
+                    showTab(TAB_SETTINGS, true);
+                    if (pages[TAB_SETTINGS] instanceof SettingsPage) {
+                        // Return to the settings hub (closes any open subpage).
+                        ((SettingsPage) pages[TAB_SETTINGS]).openSubpage("hub");
+                    }
+                }
+                break;
+            case ROUTE_HOME:
+            default:
+                showTab(TAB_HOME, true);
+                break;
+        }
+    }
+
+    /** Family of the currently shown/connected device, used for top-bar readout gating. */
+    private CapabilityMatrix.Family currentFamily() {
+        try {
+            if (rt == null) return CapabilityMatrix.Family.UNKNOWN;
+            if (rt.thirdPartyMode()) return CapabilityMatrix.Family.THIRD_PARTY;
+            if (rt.xiaomiMode()) return CapabilityMatrix.Family.XIAOMI;
+            Session.State st = rt.state();
+            if (st == null) return CapabilityMatrix.Family.UNKNOWN;
+            Models.Model m = st.model();
+            String kind = m == null || m.kind == null ? "" : m.kind;
+            return CapabilityMatrix.Family.infer(st.name(), kind, st.modelNumber(),
+                    false, false, false);
+        } catch (Throwable ignored) {
+            return CapabilityMatrix.Family.UNKNOWN;
         }
     }
 
@@ -987,20 +1288,33 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
 
     @Override
     public void requestCorePermissions() {
-        List<String> missing = new ArrayList<>();
-        for (String p : REQUEST_PERMISSIONS) {
-            // POST_NOTIFICATIONS only exists on Android 13+; requesting it on 12/12L loops a denial.
-            if (Manifest.permission.POST_NOTIFICATIONS.equals(p) && Build.VERSION.SDK_INT < 33) continue;
-            if (!granted(p)) missing.add(p);
-        }
-        if (missing.isEmpty()) {
+        String[] missing = Readiness.missingCorePermissions(this);
+        if (missing.length == 0) {
             rt.onPermissionsChanged();
             refreshCurrent();
         } else {
             try {
-                requestPermissions(missing.toArray(new String[0]), REQ_PERMISSIONS);
+                requestPermissions(missing, REQ_PERMISSIONS);
             } catch (Throwable t) {
                 PodApp.report(this, "requestPermissions", t);
+            }
+        }
+    }
+
+    @Override
+    public void requestHeadGesturePermissions() {
+        List<String> missing = new ArrayList<>();
+        for (String p : HEAD_GESTURE_PERMISSIONS) {
+            if (!granted(p)) missing.add(p);
+        }
+        if (missing.isEmpty()) {
+            if (rt != null) rt.onPermissionsChanged();
+            refreshCurrent();
+        } else {
+            try {
+                requestPermissions(missing.toArray(new String[0]), REQ_HEAD_GESTURE_PERMISSIONS);
+            } catch (Throwable t) {
+                PodApp.report(this, "requestHeadGesturePermissions", t);
             }
         }
     }
@@ -1440,7 +1754,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                 sb.append(e.outgoing ? "→ " : "← ").append(e.hex).append('\n');
             }
             final String logText = sb.toString();
-            TextView tv = Ui.text(this, logText.isEmpty() ? "暂无日志" : logText, 11, getColor(R.color.sub), false);
+            TextView tv = Ui.text(this, logText.isEmpty() ? "暂无日志" : logText, 12, getColor(R.color.sub), false);
             tv.setTypeface(Typeface.MONOSPACE);
             tv.setTextIsSelectable(true);
             int pad = Ui.dp(this, 20);
