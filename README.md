@@ -26,7 +26,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 
 ## 2.2.1 体验打磨：听力自测视觉统一、数据分层与大字号可读性（仅 Android）
 
-> 版本 **2.2.1**（versionCode 221），2.2.0 的体验打磨版本；不改变协议与能力边界，2.2.0 及更早发布包继续保留。
+> 版本 **2.2.1**（versionCode 221），2.2.0 的体验打磨版本；不改变协议与能力边界，2.2.0 及更早发布包继续保留。已发布 [`v2.2.1`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.2.1)（release id `501694583`）。
 
 ### 本次打磨
 
@@ -38,7 +38,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 ### 验证记录（2.2.1 工作区）
 
 - Java 核心测试 **90 项** 通过；Rust 参考核心 **86+1 项** 通过；静态门禁通过（`Ui.text` 字号 / 圆角 / 动效 / 新界面禁用词检查）。
-- 在临时副本构建 `release` 与 `debug` APK 成功（2.2.1 / versionCode 221，签名证书与 2.1.0 一致）；已生成 `dist/TingLan-v2.2.1.apk`（471,075 B，SHA-256 `7d9a36ce6417182db6cd06e2202990daede1c958715c2e082d244613c27672d7`），`dist/TingLan-v2.2.0.apk` 及更早发布包保留未覆盖。
+- 在临时副本构建 `release` 与 `debug` APK 成功（2.2.1 / versionCode 221，签名证书与 2.1.0 一致）；已生成 `dist/TingLan-v2.2.1.apk`（471,075 B，SHA-256 `7d9a36ce6417182db6cd06e2202990daede1c958715c2e082d244613c27672d7`），`dist/TingLan-v2.2.0.apk` 及更早发布包保留未覆盖；已发布 GitHub Release [`v2.2.1`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.2.1)（tag `v2.2.1` 在远端提交 `900715c4…`，资产 `TingLan-v2.2.1.apk` 471,075 B，sha256 与上方一致）。
 - 模拟器（现有 `nwsim35`，API 35，debug 包）在 **1.3× 字号 + 深色模式** 下回归：新版听力自测对话框与完整自测结果页（自动保存、结果卡片、按钮区隐藏）、首页英雄卡 3 行副标题、电量详情过期时间提示（注入 15 分钟旧读数）、数据页离线/联网分层与演示电量历史清除到 0 条、设备页连接环境就绪缺项文案；`adb logcat` 无 `FATAL EXCEPTION`。
 
 ## 2.2.0 可信闭环：电量详情、连接环境、固件时间线与本机数据（PH-7，仅 Android）
