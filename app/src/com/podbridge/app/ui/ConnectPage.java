@@ -720,8 +720,8 @@ public final class ConnectPage extends Page {
                             + "OPPO / 华为 / vivo：系统音频 + 标准 BLE 0x180F/0x180A\n"
                             + "原生接入判定：unknown（无公开 API；以真机验证为准）");
             List<String> missing = Readiness.pendingLabels(ctx);
-            String readyText = missing.isEmpty() ? "就绪：" + Readiness.summary(ctx)
-                    : "就绪：" + Readiness.summary(ctx) + "\n缺项：" + join("、", missing.toArray(new String[0]));
+            String readyText = missing.isEmpty() ? Readiness.summary(ctx)
+                    : Readiness.summary(ctx) + "\n缺项：" + join("、", missing.toArray(new String[0]));
             LinearLayout readyBlock = Ui.column(ctx);
             TextView ready = Ui.text(ctx, readyText, Tokens.SP_13, ctx.getColor(R.color.sub), false);
             ready.setLineSpacing(0f, 1.25f);
@@ -1016,9 +1016,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.2.0" : v;
+            return v == null ? "2.2.1" : v;
         } catch (Throwable e) {
-            return "2.2.0";
+            return "2.2.1";
         }
     }
 

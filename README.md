@@ -5,7 +5,7 @@
 >
 > 「听澜」取“聆听声澜、见微知著”之意：在 Android 上把 AirPods 的原生体验、小米 RCSP 的深度配置，
 > 以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 能力，收进一个统一、克制、可审计的原生应用。
-> 仓库：`shiliu-coder/tinglan` · 版本 **2.2.0**（versionCode 220）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
+> 仓库：`shiliu-coder/tinglan` · 版本 **2.2.1**（versionCode 221）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
 
 免 root、免 Xposed。AirPods 通过经典 L2CAP（PSM `0x1001`）使用 AACP 协议，把 iPhone 上
 AirPods 的原生体验搬到安卓；Xiaomi / Redmi / POCO 通过 RCSP（RFCOMM / BLE GATT 回退）深度管理；
@@ -23,6 +23,23 @@ Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信�
 商标与非关联声明见 `TRADEMARKS.md`，隐私见 `PRIVACY.md`，安全见 `SECURITY.md`，
 AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
 爬虫、代理或云端通道读取本仓库或衍生内容。**
+
+## 2.2.1 体验打磨：听力自测视觉统一、数据分层与大字号可读性（仅 Android）
+
+> 版本 **2.2.1**（versionCode 221），2.2.0 的体验打磨版本；不改变协议与能力边界，2.2.0 及更早发布包继续保留。
+
+### 本次打磨
+
+- **听力自测对话框接入 Tide 设计系统**：由系统默认灰色方块按钮改为圆角主/次按钮（44dp 触控高度）、非医疗徽章、说明/进度/状态字阶、结果填充卡片与底部「关闭」；内容可滚动，1.3× 大字号与深色模式不裁切；结果页隐藏已禁用的应答行，仅保留结果与「填入听力图」；关闭时同时停止测试音并清理延时回调。
+- **电量详情过期信息更明确**：超过 10 分钟的旧读数在提示「可能已过期」时同时给出上次刷新时刻（来源 · 上次刷新 HH:mm（已 N 分钟未更新 · 可能已过期））。
+- **数据与联网分层**：「离线模式」拆为独立卡片（开关 + 说明 + 外部链接提示），「联网目的地」仅保留 3 类目的地，避免开关与说明列表混在一起；演示模式下的「清除电量历史」现在会真正清空演示样本并在页面显示 0 条。
+- **可读性细节**：听力记录「较上次变化」按左耳/右耳分两行展示；设备页连接环境去掉重复的「就绪：待开启…」前缀；首页英雄卡副标题在等宽字体缩放 ≥1.25× 时允许 3 行，1.3× 字号下不再截断「固件/充电」信息。
+
+### 验证记录（2.2.1 工作区）
+
+- Java 核心测试 **90 项** 通过；Rust 参考核心 **86+1 项** 通过；静态门禁通过（`Ui.text` 字号 / 圆角 / 动效 / 新界面禁用词检查）。
+- 在临时副本构建 `release` 与 `debug` APK 成功（2.2.1 / versionCode 221，签名证书与 2.1.0 一致）；已生成 `dist/TingLan-v2.2.1.apk`（471,075 B，SHA-256 `7d9a36ce6417182db6cd06e2202990daede1c958715c2e082d244613c27672d7`），`dist/TingLan-v2.2.0.apk` 及更早发布包保留未覆盖。
+- 模拟器（现有 `nwsim35`，API 35，debug 包）在 **1.3× 字号 + 深色模式** 下回归：新版听力自测对话框与完整自测结果页（自动保存、结果卡片、按钮区隐藏）、首页英雄卡 3 行副标题、电量详情过期时间提示（注入 15 分钟旧读数）、数据页离线/联网分层与演示电量历史清除到 0 条、设备页连接环境就绪缺项文案；`adb logcat` 无 `FATAL EXCEPTION`。
 
 ## 2.2.0 可信闭环：电量详情、连接环境、固件时间线与本机数据（PH-7，仅 Android）
 
@@ -876,7 +893,7 @@ podbridge/
 ├── LICENSE / LICENSE-APACHE-2.0.txt / NOTICE / LEGAL.md / AI_USAGE_POLICY.md
 ├── THIRD_PARTY_NOTICES.md / TRADEMARKS.md / PRIVACY.md / SECURITY.md / CONTRIBUTING.md
 ├── android/ shell/ web/          早期自写原型归档（不参与 1.0.0 构建）
-└── dist/                        发布产物目录（按版本命名；保留 2.0.0~2.1.0 历史 APK，含 2.2.0 APK）
+└── dist/                        发布产物目录（按版本命名；保留 2.0.0~2.1.0 历史 APK，含 2.2.0 / 2.2.1 APK）
 ```
 
 > 目录名 `podbridge/` 为历史本地路径；仓库已更名为 `shiliu-coder/tinglan`。

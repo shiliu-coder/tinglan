@@ -4338,7 +4338,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.2.0 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.2.1 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -4586,6 +4586,11 @@ public final class PodRuntime {
         notifyChanged();
     }
     public void clearBatteryHistory() {
+        if (demoMode) {
+            demoHistory = Collections.emptyList();
+            notifyChanged();
+            return;
+        }
         prefs.edit().remove(KEY_HISTORY).apply();
         cachedHistory = Collections.emptyList();
         historyVersion++;

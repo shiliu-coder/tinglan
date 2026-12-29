@@ -156,7 +156,7 @@ public final class BatteryDetailDialog {
                 String source = stamp.displaySource();
                 if (age >= STALE_MS) {
                     long mins = Math.max(1L, age / 60_000L);
-                    text = source + " · 已 " + mins + " 分钟未更新 · 可能已过期";
+                    text = source + " · 上次刷新 " + clock(stamp.at) + "（已 " + mins + " 分钟未更新 · 可能已过期）";
                     color = R.color.warn;
                 } else {
                     text = source + " · 上次刷新 " + clock(stamp.at) + "（" + ageLabel(age) + "）";
