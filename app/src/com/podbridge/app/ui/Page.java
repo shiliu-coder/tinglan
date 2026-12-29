@@ -58,6 +58,9 @@ public abstract class Page {
 
         void exportHearingCsv(String csv);
 
+        /** Open SAF to pick a local Xiaomi/Redmi firmware file and stage it for OTA. */
+        void pickXiaomiFirmwareFile();
+
         void syncHeartRateToHealthConnect();
 
         void chooseBleHeartRateDevice();

@@ -43,6 +43,7 @@ import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.CapabilityMatrix;
 import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Session;
+import com.podbridge.app.core.XiaomiOta;
 import com.podbridge.app.ui.ConnectPage;
 import com.podbridge.app.ui.DevicePage;
 import com.podbridge.app.ui.HomePage;
@@ -54,6 +55,8 @@ import com.podbridge.app.ui.Tokens;
 import com.podbridge.app.ui.Ui;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -105,6 +108,7 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     private static final int REQ_EXPORT_BACKUP = 46;
     private static final int REQ_IMPORT_BACKUP = 47;
     private static final int REQ_EXPORT_HEARING = 48;
+    private static final int REQ_PICK_XIAOMI_FIRMWARE = 49;
     private String pendingHrCsv;
     private String pendingBackupJson;
     private String pendingHearingCsv;
@@ -1599,6 +1603,24 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     }
 
     @Override
+    public void pickXiaomiFirmwareFile() {
+        try {
+            if (rt.xiaomiOtaBusy()) {
+                toast("固件任务进行中，请稍候");
+                return;
+            }
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(i, REQ_PICK_XIAOMI_FIRMWARE);
+        } catch (Throwable t) {
+            PodApp.report(this, "pickXiaomiFirmwareFile", t);
+            toast("无法打开文件选择器");
+        }
+    }
+
+    @Override
     public void syncHeartRateToHealthConnect() {
         try {
             if (Build.VERSION.SDK_INT < 34) {
@@ -1796,6 +1818,56 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                         final boolean done = ok;
                         runOnUiThread(() -> toast(done ? "听力记录 CSV 已导出" : "听力记录 CSV 导出失败"));
                     }, "hearing-export").start();
+                }
+            } else if (requestCode == REQ_PICK_XIAOMI_FIRMWARE) {
+                if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                    final Uri uri = data.getData();
+                    String seg = uri.getLastPathSegment();
+                    if (seg != null && seg.contains("/")) seg = seg.substring(seg.lastIndexOf('/') + 1);
+                    final String displayName = seg == null || seg.trim().isEmpty() ? "本机固件文件" : seg.trim();
+                    final File target = rt.newXiaomiManualFile();
+                    new Thread(() -> {
+                        boolean ok = false;
+                        String error = null;
+                        try (InputStream in = getContentResolver().openInputStream(uri);
+                             FileOutputStream out = new FileOutputStream(target)) {
+                            if (in == null) throw new java.io.IOException("无法读取文件");
+                            byte[] buf = new byte[16384];
+                            int n;
+                            long total = 0;
+                            while ((n = in.read(buf)) > 0) {
+                                total += n;
+                                if (total > XiaomiOta.MAX_FIRMWARE_BYTES) {
+                                    throw new java.io.IOException("固件文件超过 64 MB 上限");
+                                }
+                                out.write(buf, 0, n);
+                            }
+                            out.flush();
+                            if (total <= 0) throw new java.io.IOException("固件文件为空");
+                            ok = rt.stageXiaomiFirmware(target, displayName);
+                            if (!ok) error = rt.xiaomiOtaError();
+                        } catch (Throwable t) {
+                            error = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+                        }
+                        if (!ok && target.exists()) {
+                            // Self-created cache temp file on failed read/stage.
+                            //noinspection ResultOfMethodCallIgnored
+                            try { target.delete(); } catch (Throwable ignored) {
+                            }
+                        }
+                        final boolean done = ok;
+                        final String err = error;
+                        runOnUiThread(() -> {
+                            if (done) {
+                                toast(rt.xiaomiStagedVerified()
+                                        ? "固件已选择并通过目录 MD5 校验"
+                                        : "已选择固件文件（未匹配目录 MD5，请确认来源可信）");
+                            } else {
+                                toast("无法读取固件文件" + (err == null || err.isEmpty() ? "" : "：" + err));
+                            }
+                            refreshCurrent();
+                        });
+                    }, "xiaomi-firmware-pick").start();
                 }
             } else if (requestCode == REQ_PICK_BG) {
                 if (resultCode == RESULT_OK && data != null && data.getData() != null) {

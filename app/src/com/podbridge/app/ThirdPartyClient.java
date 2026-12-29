@@ -10,6 +10,7 @@ import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothProfile;
 import android.content.Context;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -83,6 +84,11 @@ final class ThirdPartyClient {
 
     @SuppressLint("MissingPermission")
     void open(BluetoothAdapter adapter, String address, Listener l) {
+        open(adapter, address, null, l);
+    }
+
+    @SuppressLint("MissingPermission")
+    void open(BluetoothAdapter adapter, String address, BluetoothDevice hintDevice, Listener l) {
         close();
         final long id = ++openId;
         closed = false;
@@ -96,7 +102,7 @@ final class ThirdPartyClient {
         battery = -1;
         listener = l;
         try {
-            BluetoothDevice device = adapter.getRemoteDevice(address);
+            BluetoothDevice device = hintDevice != null ? hintDevice : adapter.getRemoteDevice(address);
             BluetoothGattCallback cb = new BluetoothGattCallback() {
                 @Override
                 public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
@@ -156,8 +162,13 @@ final class ThirdPartyClient {
                             g.setCharacteristicNotification(batteryChar, true);
                             BluetoothGattDescriptor d = batteryChar.getDescriptor(CCCD);
                             if (d != null) {
-                                d.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-                                cccdWriteStarted = g.writeDescriptor(d);
+                                byte[] val = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE;
+                                if (Build.VERSION.SDK_INT >= 33) {
+                                    cccdWriteStarted = g.writeDescriptor(d, val) == 0;
+                                } else {
+                                    d.setValue(val);
+                                    cccdWriteStarted = g.writeDescriptor(d);
+                                }
                             }
                         } catch (Throwable ignored) {
                         }

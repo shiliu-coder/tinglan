@@ -336,7 +336,7 @@ public final class SettingsPage extends Page {
         app.addView(hubRow("权", "权限与保活", Readiness.hubSummary(ctx, PodRuntime.phoneOsLabel()), "permissions"));
         app.addView(Ui.divider(ctx));
         app.addView(hubRow("数", "数据与联网", rt.offline()
-                ? "离线模式已开启 · 备份与恢复" : "备份与恢复 · 3 个联网目的地 · 离线开关", "data"));
+                ? "离线模式已开启 · 备份与恢复" : "备份与恢复 · 4 个联网目的地 · 离线开关", "data"));
         app.addView(Ui.divider(ctx));
         app.addView(hubRow("更", "软件更新", updateHubSummary(), "update"));
         app.addView(Ui.divider(ctx));
@@ -1900,6 +1900,9 @@ public final class SettingsPage extends Page {
         net.addView(Ui.divider(ctx));
         addNetDestination(net, "3. 打开官方链接 / 官方 App",
                 "只有你主动打开固件指引、隐私说明或厂商官方 App 时才会离开听澜并联网；本应用不自动跳转。");
+        net.addView(Ui.divider(ctx));
+        addNetDestination(net, "4. 小米固件包下载（仅你主动点击）",
+                "仅当你点击「下载固件」时，从目录条目提供的 HTTPS 链接（通常 raw.githubusercontent.com/BurgerZ/MiBudsM8）下载固件文件到应用缓存并校验 MD5；上限 64 MB，离线模式下不会发起；不上传设备信息。");
         addCard("联网目的地", net);
     }
 
@@ -2231,9 +2234,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.3.0" : v;
+            return v == null ? "2.4.0" : v;
         } catch (Throwable e) {
-            return "2.3.0";
+            return "2.4.0";
         }
     }
 
@@ -2489,7 +2492,7 @@ public final class SettingsPage extends Page {
                 + "• 媒体控制需要开启通知使用权；耳机自带触控仍由系统处理。\n"
                 + "• 低电量提醒、开盖弹窗、灵动岛与桌面小组件可在“设置 → 使用偏好”中调整。\n\n"
                 + "固件与数据\n"
-                + "• 固件仅做版本对照与官方升级指引，不下载、不刷写；请使用对应品牌官方 App 完成升级。\n"
+                + "• 固件支持版本对照与升级指引；小米 / Redmi 可在设备页校验固件后尝试更新（实验性），其他品牌请使用官方 App。\n"
                 + "• 耳机数据只保存在本机；仅在检查固件或更新时联网，不上传数据。");
     }
 

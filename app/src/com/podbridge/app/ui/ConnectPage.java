@@ -5,6 +5,10 @@ import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -48,8 +52,10 @@ public final class ConnectPage extends Page {
         final boolean xiaomi;
         final boolean thirdParty;
         final Brands.Brand brand;
+        final boolean fromLe;
 
-        FoundDevice(BluetoothDevice device, String name, String address, int rssi, boolean airpods, boolean xiaomi) {
+        FoundDevice(BluetoothDevice device, String name, String address, int rssi, boolean airpods, boolean xiaomi,
+                    boolean fromLe) {
             this.device = device;
             this.name = name;
             this.address = address;
@@ -58,6 +64,7 @@ public final class ConnectPage extends Page {
             this.xiaomi = xiaomi;
             this.brand = Brands.detect(name);
             this.thirdParty = Brands.isThirdParty(brand);
+            this.fromLe = fromLe;
         }
     }
 
@@ -80,6 +87,9 @@ public final class ConnectPage extends Page {
     private String pairingError;
     private int pairRevision;
     private BroadcastReceiver btReceiver;
+    private BluetoothLeScanner leScanner;
+    private ScanCallback leCallback;
+    private boolean leScanning;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable scanTimeout = new Runnable() {
         @Override
@@ -87,6 +97,7 @@ public final class ConnectPage extends Page {
             try {
                 if (!scanning) return;
                 stopScanInternal(adapter());
+                stopLeScanInternal();
                 scanning = false;
                 pairRevision++;
                 refresh();
@@ -180,6 +191,7 @@ public final class ConnectPage extends Page {
             refresh();
         } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
             main.removeCallbacks(scanTimeout);
+            stopLeScanInternal();
             scanning = false;
             pairRevision++;
             refresh();
@@ -195,11 +207,18 @@ public final class ConnectPage extends Page {
                 return;
             }
             if (addr == null || addr.isEmpty()) return;
-            if (name == null || name.trim().isEmpty()) name = "未知设备";
+            name = cleanName(name);
+            if (name.isEmpty()) {
+                try { name = cleanName(intent.getStringExtra(BluetoothDevice.EXTRA_NAME)); } catch (Throwable ignored) {
+                }
+            }
+            if (name.isEmpty()) {
+                try { name = cleanName(d.getAlias()); } catch (Throwable ignored) {
+                }
+            }
+            if (name.isEmpty()) name = "未知设备";
             int rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE);
-            found.put(addr, new FoundDevice(d, name, addr, rssi, PodRuntime.isAirpods(name), com.podbridge.app.core.XiaomiProtocol.isXiaomiName(name)));
-            pairRevision++;
-            refresh();
+            recordFound(d, name, addr, rssi, false);
         } else if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(action)) {
             BluetoothDevice d = deviceExtra(intent);
             if (d == null) return;
@@ -240,6 +259,7 @@ public final class ConnectPage extends Page {
                 pairingAddress = null;
                 pairingName = null;
                 stopScanInternal(adapter());
+                stopLeScanInternal();
             }
             pairRevision++;
             refresh();
@@ -250,6 +270,99 @@ public final class ConnectPage extends Page {
         try {
             if (a != null && a.isDiscovering()) a.cancelDiscovery();
         } catch (Throwable ignored) {
+        }
+    }
+
+    private void stopLeScanInternal() {
+        BluetoothLeScanner sc = leScanner;
+        ScanCallback cb = leCallback;
+        leScanner = null;
+        leCallback = null;
+        leScanning = false;
+        if (sc != null && cb != null) {
+            try {
+                sc.stopScan(cb);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static String cleanName(String raw) {
+        if (raw == null) return "";
+        String t = raw.trim();
+        if (t.isEmpty() || "未知设备".equals(t) || "null".equalsIgnoreCase(t)) return "";
+        return t;
+    }
+
+    private void recordFound(BluetoothDevice d, String rawName, String addr, int rssi, boolean fromLe) {
+        if (addr == null || addr.isEmpty()) return;
+        String name = cleanName(rawName);
+        FoundDevice prev = found.get(addr);
+        if (name.isEmpty() && prev != null) name = prev.name;
+        if (name.isEmpty()) name = "未知设备";
+        boolean xiaomi = com.podbridge.app.core.XiaomiProtocol.isXiaomiName(name)
+                || (prev != null && prev.xiaomi);
+        Brands.Brand brand = Brands.detect(name);
+        boolean thirdParty = Brands.isThirdParty(brand) || (prev != null && prev.thirdParty);
+        if (prev != null && prev.rssi == rssi && prev.name.equals(name) && prev.fromLe == fromLe) return;
+        FoundDevice fd = new FoundDevice(d, name, addr, rssi, PodRuntime.isAirpods(name), xiaomi, fromLe);
+        found.put(addr, fd);
+        rt.rememberScanHint(addr, name, xiaomi, thirdParty, brand, d);
+        pairRevision++;
+        refresh();
+    }
+
+    private void startLeScan(BluetoothAdapter a) {
+        stopLeScanInternal();
+        try {
+            final BluetoothLeScanner sc = a.getBluetoothLeScanner();
+            if (sc == null) return;
+            final ScanCallback cb = new ScanCallback() {
+                @Override
+                public void onScanResult(int callbackType, ScanResult result) {
+                    if (result == null || result.getDevice() == null) return;
+                    final BluetoothDevice d = result.getDevice();
+                    final String addr;
+                    String name = null;
+                    try {
+                        addr = d.getAddress();
+                    } catch (Throwable t) {
+                        return;
+                    }
+                    try {
+                        if (result.getScanRecord() != null) name = result.getScanRecord().getDeviceName();
+                    } catch (Throwable ignored) {
+                    }
+                    if (cleanName(name).isEmpty()) {
+                        try { name = d.getName(); } catch (Throwable ignored) {
+                        }
+                    }
+                    if (cleanName(name).isEmpty()) {
+                        try { name = d.getAlias(); } catch (Throwable ignored) {
+                        }
+                    }
+                    final String finalName = name;
+                    final int rssi = result.getRssi();
+                    main.post(() -> {
+                        if (!scanning) return;
+                        recordFound(d, finalName, addr, rssi, true);
+                    });
+                }
+
+                @Override
+                public void onScanFailed(int errorCode) {
+                    // Classic discovery can still find dual-mode earbuds; keep scanning state.
+                }
+            };
+            ScanSettings settings = new ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                    .build();
+            leScanner = sc;
+            leCallback = cb;
+            leScanning = true;
+            sc.startScan(null, settings, cb);
+        } catch (Throwable t) {
+            stopLeScanInternal();
         }
     }
 
@@ -274,6 +387,7 @@ public final class ConnectPage extends Page {
         ensureReceiver();
         main.removeCallbacks(scanTimeout);
         stopScanInternal(a);
+        stopLeScanInternal();
         found.clear();
         pairingError = null;
         scanning = true;
@@ -286,10 +400,12 @@ public final class ConnectPage extends Page {
             } else {
                 main.removeCallbacks(scanTimeout);
                 main.postDelayed(scanTimeout, 25000);
+                startLeScan(a);
             }
         } catch (Throwable t) {
             scanning = false;
             pairingError = "扫描失败：" + t;
+            stopLeScanInternal();
         }
         refresh();
     }
@@ -304,18 +420,21 @@ public final class ConnectPage extends Page {
             return;
         }
         try {
+            rt.rememberScanHint(fd.address, fd.name, fd.xiaomi, fd.thirdParty, fd.brand, fd.device);
             int bond = fd.device.getBondState();
             if (bond == BluetoothDevice.BOND_BONDED) {
                 stopScanInternal(adapter());
+                stopLeScanInternal();
                 scanning = false;
                 pairRevision++;
-                rt.connect(fd.address);
+                rt.connectWithHint(fd.address, fd.name, fd.xiaomi, fd.thirdParty, fd.brand, fd.device);
                 host.switchTab(1);
                 return;
             }
             if (bond == BluetoothDevice.BOND_BONDING) return;
             ensureReceiver();
             stopScanInternal(adapter());
+            stopLeScanInternal();
             scanning = false;
             boolean ok = fd.device.createBond();
             if (ok) {
@@ -325,6 +444,13 @@ public final class ConnectPage extends Page {
                 pairingError = null;
                 main.removeCallbacks(pairingTimeout);
                 main.postDelayed(pairingTimeout, 60000);
+            } else if (fd.fromLe) {
+                // BLE-only peripherals can be addressed directly via GATT even when the
+                // system refuses a classic bond prompt; let the GATT fallback try.
+                pairRevision++;
+                rt.connectWithHint(fd.address, fd.name, fd.xiaomi, fd.thirdParty, fd.brand, fd.device);
+                host.switchTab(1);
+                return;
             } else {
                 pairing = false;
                 pairingError = "无法发起配对，请确认耳机处于配对模式并靠近手机";
@@ -350,6 +476,7 @@ public final class ConnectPage extends Page {
             main.removeCallbacks(pairingTimeout);
             main.removeCallbacks(scanTimeout);
             stopScanInternal(adapter());
+            stopLeScanInternal();
         } catch (Throwable ignored) {
         }
         if (btReceiver != null) {
@@ -546,7 +673,7 @@ public final class ConnectPage extends Page {
                     } else {
                         label = "连接";
                         primaryBtn = true;
-                        action = () -> rt.connect(d.address);
+                        action = () -> rt.connectWithHint(d.address, d.name, d.xiaomi, d.thirdParty, d.brand, null);
                         enabled = conn != PodRuntime.Connection.CONNECTING && bt;
                     }
                     View row = deviceRow(badgeFor(d), title, sub, label, primaryBtn, enabled, connectedThis, action);
@@ -583,6 +710,7 @@ public final class ConnectPage extends Page {
             Ui.clickable(stop, () -> {
                 main.removeCallbacks(scanTimeout);
                 stopScanInternal(adapter());
+                stopLeScanInternal();
                 scanning = false;
                 pairRevision++;
                 refresh();
@@ -814,7 +942,7 @@ public final class ConnectPage extends Page {
         LinearLayout col = Ui.column(ctx);
         Tokens.pad(col, Tokens.SPACE_4, Tokens.SPACE_4, Tokens.SPACE_4, Tokens.SPACE_4);
         TextView intro = Ui.text(ctx,
-                "能力矩阵是唯一事实源：真机验证 / 模拟器 / 待验证 / 未知 / 不支持 / 只读。未知与不支持不出可写控件和数字读数；只读固件仅作信息展示。",
+                "能力矩阵是唯一事实源：真机验证 / 模拟器 / 待验证 / 未知 / 不支持 / 只读。未知与不支持不出可写控件和数字读数；固件支持版本对照与（小米）MD5 校验后的实验性更新。",
                 Tokens.SP_12, ctx.getColor(R.color.sub), false);
         intro.setLineSpacing(0f, 1.25f);
         col.addView(intro);
@@ -1016,9 +1144,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.3.0" : v;
+            return v == null ? "2.4.0" : v;
         } catch (Throwable e) {
-            return "2.3.0";
+            return "2.4.0";
         }
     }
 

@@ -168,8 +168,7 @@ public final class HomePage extends Page {
 
     private boolean firmwareInfoAllowed() {
         CapabilityMatrix.Family fam = rt.family();
-        return CapabilityMatrix.shownAsReadOnly(fam, CapabilityMatrix.Capability.FIRMWARE)
-                || CapabilityMatrix.readout(fam, CapabilityMatrix.Capability.FIRMWARE);
+        return CapabilityMatrix.readout(fam, CapabilityMatrix.Capability.FIRMWARE);
     }
 
     private String errorText() {
@@ -664,7 +663,7 @@ public final class HomePage extends Page {
                 title = "固件有新版本";
                 String cur = r == null || r.current == null || r.current.isEmpty() ? "未上报" : r.current;
                 String latest = r == null || r.latest == null ? "" : r.latest;
-                detail = "当前 " + cur + (latest.isEmpty() ? "" : " · 目录 " + latest) + " · 仅只读对照与官方升级指引";
+                detail = "当前 " + cur + (latest.isEmpty() ? "" : " · 目录 " + latest) + " · 查看固件详情与更新方式";
                 btn = "查看";
                 action = () -> host.openRoute("control/info");
                 break;
@@ -1131,7 +1130,7 @@ public final class HomePage extends Page {
         if (rt.thirdPartyMode()) {
             PodRuntime.ThirdPartyState ts = rt.thirdParty();
             String fw = ts.firmware == null || ts.firmware.isEmpty() ? "未上报" : ts.firmware;
-            return "当前固件：" + fw + " · 仅只读查看与官方升级指引";
+            return "当前固件：" + fw + " · 官方 App 升级指引";
         }
         Firmware.Result r = rt.xiaomiMode() ? rt.xiaomiFirmwareResult() : rt.appleFirmwareResult();
         String cur = r.current == null || r.current.isEmpty() ? "未上报" : r.current;
@@ -1165,7 +1164,9 @@ public final class HomePage extends Page {
         text.addView(sub, topMargin(Tokens.space(ctx, Tokens.SPACE_4)));
         row.addView(text, Ui.weight());
         boolean pending = rt.firmwarePending() != null;
-        TextView action = Ui.text(ctx, pending ? "去确认 ›" : "查看 ›", Tokens.SP_13, Ui.accentColor(ctx), true);
+        boolean updatable = rt.xiaomiMode() && rt.xiaomiFirmwareResult().status == Firmware.Status.UPDATE_AVAILABLE;
+        TextView action = Ui.text(ctx, pending ? "去确认 ›" : (updatable ? "去更新 ›" : "查看 ›"),
+                Tokens.SP_13, Ui.accentColor(ctx), true);
         LinearLayout.LayoutParams alp = Ui.wrap();
         alp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_12));
         row.addView(action, alp);
@@ -1243,7 +1244,7 @@ public final class HomePage extends Page {
 
     private void buildNewInfo(Session.State st) {
         CapabilityMatrix.Family fam = rt.family();
-        boolean fwRow = CapabilityMatrix.shownAsReadOnly(fam, CapabilityMatrix.Capability.FIRMWARE);
+        boolean fwRow = CapabilityMatrix.readout(fam, CapabilityMatrix.Capability.FIRMWARE);
         List<String> others = otherEarbudNames();
         boolean showTrend = batteryReadoutAllowed() && recentHistory().size() >= 2;
         boolean showCharge = batteryReadoutAllowed() && anyCharging(st);

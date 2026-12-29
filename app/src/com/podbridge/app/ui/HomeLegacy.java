@@ -150,8 +150,7 @@ public final class HomeLegacy {
     /** Read-only firmware version may be shown; UNKNOWN/UNSUPPORTED families show no firmware info. */
     private boolean firmwareInfoAllowed() {
         CapabilityMatrix.Family fam = rt.family();
-        return CapabilityMatrix.shownAsReadOnly(fam, CapabilityMatrix.Capability.FIRMWARE)
-                || CapabilityMatrix.readout(fam, CapabilityMatrix.Capability.FIRMWARE);
+        return CapabilityMatrix.readout(fam, CapabilityMatrix.Capability.FIRMWARE);
     }
 
     private String connectingName() {
@@ -921,17 +920,17 @@ public final class HomeLegacy {
 
     // ---- firmware ----------------------------------------------------------
     private void buildFirmwareCard() {
-        // Firmware cells are READ_ONLY for AirPods / Xiaomi / third-party and UNKNOWN for
-        // Beats / unknown families: only show read-only version info, never for UNKNOWN.
-        if (!CapabilityMatrix.shownAsReadOnly(rt.family(), CapabilityMatrix.Capability.FIRMWARE)) return;
+        // Firmware is PENDING for AirPods / Xiaomi / third-party (official guidance or
+        // Xiaomi RCSP OTA) and stays hidden for UNKNOWN families such as Beats.
+        if (!CapabilityMatrix.readout(rt.family(), CapabilityMatrix.Capability.FIRMWARE)) return;
         LinearLayout col = Ui.column(ctx);
-        String title = "固件与升级（只读）";
+        String title = "固件与升级";
         if (rt.thirdPartyMode()) {
             PodRuntime.ThirdPartyState ts = rt.thirdParty();
             String fw = ts.firmware == null || ts.firmware.isEmpty() ? "未上报" : ts.firmware;
             fwStatus = Ui.text(ctx, "当前固件：" + fw, Tokens.SP_15, ctx.getColor(R.color.text), true);
             col.addView(fwStatus);
-            fwDetail = Ui.text(ctx, "仅提供版本查看与官方升级指引，不下载、不刷写固件。",
+            fwDetail = Ui.text(ctx, "版本对照与官方升级指引；未提供公开固件刷写通道。",
                     Tokens.SP_13, ctx.getColor(R.color.sub), false);
             fwDetail.setLineSpacing(0f, 1.2f);
             LinearLayout.LayoutParams dlp = Ui.matchWrap();

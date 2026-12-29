@@ -176,6 +176,7 @@ public final class DevicePage extends Page {
     private boolean fwIsXiaomi;
     private TextView fwStatus, fwDetail, fwMsg, fwButton, fwDetailsBtn, fwGuideBtn, fwOpenAppBtn;
     private TextView fwTimeline, fwPendingView, fwLogView, fwConfirmBtn, fwClearLogBtn;
+    private TextView fwOtaInfo, fwOtaStaged, fwOtaStatus, fwDownloadBtn, fwPickBtn, fwStartBtn, fwClearFileBtn;
 
     public DevicePage(Host host) {
         super(host);
@@ -211,8 +212,7 @@ public final class DevicePage extends Page {
     /** Read-only firmware info (AirPods / Xiaomi / third-party) may show; Beats/UNKNOWN may not. */
     private boolean firmwareInfoAllowed() {
         CapabilityMatrix.Family fam = rt.family();
-        return CapabilityMatrix.shownAsReadOnly(fam, CapabilityMatrix.Capability.FIRMWARE)
-                || CapabilityMatrix.readout(fam, CapabilityMatrix.Capability.FIRMWARE);
+        return CapabilityMatrix.readout(fam, CapabilityMatrix.Capability.FIRMWARE);
     }
 
     /** Health tab exists only when the heart-rate capability is displayable for this family + runtime. */
@@ -887,6 +887,7 @@ public final class DevicePage extends Page {
                 x.append('|').append(hasNotificationAccess() ? 'n' : '-');
                 x.append('|').append(recentHistoryValues().size() >= 2 ? 'h' : '-');
                 x.append('|').append(rt.firmwareTimelineSignature());
+                x.append('|').append(xiaomiOtaKey());
             }
             return x.toString();
         }
@@ -933,6 +934,14 @@ public final class DevicePage extends Page {
         k.append('|').append(hasNotificationAccess() ? 'n' : '-');
         k.append('|').append(rt.firmwareTimelineSignature());
         return k.toString();
+    }
+
+    private String xiaomiOtaKey() {
+        return (rt.xiaomiStagedFirmware() ? "S" : "-")
+                + (rt.xiaomiStagedVerified() ? "V" : "-")
+                + (rt.xiaomiOtaBusy() ? (rt.xiaomiOtaRunning() ? "R" : "D") : "-")
+                + (rt.offline() ? "O" : "-")
+                + (rt.isDemo() ? "M" : "-");
     }
 
     private String connectingName() {
@@ -1053,6 +1062,7 @@ public final class DevicePage extends Page {
         tpRefreshBtn = tpGuide = tpInfo = null;
         fwStatus = fwDetail = fwMsg = fwButton = fwDetailsBtn = fwGuideBtn = fwOpenAppBtn = null;
         fwTimeline = fwPendingView = fwLogView = fwConfirmBtn = fwClearLogBtn = null;
+        fwOtaInfo = fwOtaStaged = fwOtaStatus = fwDownloadBtn = fwPickBtn = fwStartBtn = fwClearFileBtn = null;
         deviceSeg = null;
 
         String ctxMode = rt.thirdPartyMode() ? "T" : rt.xiaomiMode() ? "X" : "A";
@@ -1876,7 +1886,7 @@ public final class DevicePage extends Page {
             addDeviceCard("官方 App", null, off);
         }
 
-        // ---- 信息：设备信息 → 电量历史 → 固件升级[只读指引] → 兼容说明 ----
+        // ---- 信息：设备信息 → 电量历史 → 固件升级指引 → 兼容说明 ----
         if (tpInfoTab) {
             LinearLayout info = Ui.column(ctx);
             tpInfo = Ui.text(ctx, "", Tokens.SP_15, ctx.getColor(R.color.text), false);
@@ -1910,10 +1920,10 @@ public final class DevicePage extends Page {
 
             addBatteryHistoryCard();
 
-            // firmware upgrade guidance (read-only; detailed checklist lives in the dialog)
+            // Firmware version comparison and official-app upgrade guidance.
             LinearLayout fw = Ui.column(ctx);
             tpGuide = Ui.text(ctx, "当前固件：" + emptyDash(ts.firmware)
-                    + "\n仅做版本对照与官方升级指引，不下载、不刷写固件。",
+                    + "\n版本对照与官方 App 升级指引；未提供公开固件刷写通道。",
                     Tokens.SP_13, ctx.getColor(R.color.sub), false);
             tpGuide.setLineSpacing(0f, 1.3f);
             fw.addView(tpGuide);
@@ -1999,12 +2009,12 @@ public final class DevicePage extends Page {
         return sb.toString();
     }
 
-    /** Read-only firmware assistant: checklist + official guidance; never flashes or downloads firmware. */
+    /** Firmware checklist + official guidance + Xiaomi experimental OTA notes. */
     private static String firmwareGuideBody(Brands.Brand brand, String currentFw) {
         StringBuilder sb = new StringBuilder();
         sb.append("当前固件：").append(emptyDash(currentFw)).append("\n\n");
-        sb.append("为什么不在应用内直接刷写固件？\n")
-                .append("耳机固件刷写依赖厂商私有 OTA 协议、签名校验与防回滚机制；第三方刷写工具多为非官方实现，跨区域或错误型号可能导致功能异常甚至永久损坏，且没有通用恢复手段。本应用只做版本识别、官方升级指引与官方 App 跳转，不下载、不刷写固件。\n\n");
+        sb.append("固件更新说明：\n")
+                .append("耳机固件写入依赖厂商协议、签名校验与防回滚机制；错误型号/区域或第三方固件可能导致功能异常甚至永久损坏，且通常没有通用恢复手段。AirPods 与第三方品牌不提供应用内刷写通道，请使用官方 App/系统升级；小米/Redmi 可优先使用官方 App，也可在本应用校验目录或本机固件后尝试 RCSP 更新（实验性，风险自负）。\n\n");
         sb.append("升级前检查清单：\n")
                 .append("1. 核对耳机具体型号与区域版本（CHINA / GLOBAL 等），不要混用其他区域固件。\n")
                 .append("2. 电量保持 50% 以上（最好充满），并把双耳放回充电盒、保持开盖/靠近手机。\n")
@@ -2019,9 +2029,10 @@ public final class DevicePage extends Page {
                     .append("• 可在“固件详情”打开 Apple 官方支持页核对最新版本。");
         } else if (brand == Brands.Brand.XIAOMI) {
             sb.append("小米 / Redmi / POCO：\n")
-                    .append("• 打开「小米耳机」官方 App → 选择设备 → 固件更新，按提示升级；本应用提供“打开小米耳机”快捷入口。\n")
-                    .append("• “固件详情”里的版本目录来自社区维护的 MiBudsM8 固件索引，仅用于版本对照，不保证官方性或完整性，本应用不提供固件下载链接。\n")
-                    .append("• 小米官方 App 不支持降级；跨区域刷写可能导致不可逆的区域变更，请以官方 App 识别结果为准。");
+                    .append("• 优先打开「小米耳机」官方 App → 选择设备 → 固件更新，按提示升级。\n")
+                    .append("• 本应用实验性更新：在设备页「下载固件」或「选择文件」，先校验 MD5，再确认写入；目录来自社区 MiBudsM8 索引，不保证官方签名或完整性。\n")
+                    .append("• 更新前确认型号/区域匹配、双耳电量≥30%（建议≥50%）、保持连接；更新中不要断开蓝牙或关闭应用。\n")
+                    .append("• 小米官方 App 不支持降级；跨区域或第三方固件可能导致不可逆变更或设备不可用，请谨慎决定。");
         } else if (brand == Brands.Brand.OPPO || brand == Brands.Brand.HUAWEI || brand == Brands.Brand.VIVO) {
             sb.append(Brands.officialAppName(brand)).append("：\n• ").append(Brands.firmwareGuide(brand)).append('\n')
                     .append("• 本应用不通过私有通道写入厂商固件；请通过官方 App 或系统蓝牙更新。\n")
@@ -2590,7 +2601,7 @@ public final class DevicePage extends Page {
             }
         }
 
-        // ---- 信息：固件[只读指引] → 设备信息[待验证] → 电量历史[待验证] ----
+        // ---- 信息：固件更新（小米 RCSP OTA / 官方指引）→ 设备信息 → 电量历史 ----
         if (tabInfo) {
             buildFirmwareCard(true);
             LinearLayout ic = Ui.column(ctx);
@@ -2600,7 +2611,7 @@ public final class DevicePage extends Page {
             addSeparated(ic, Ui.kv(ctx, "固件版本", xs.version == null || xs.version.isEmpty() ? "未上报" : xs.version));
             addSeparated(ic, Ui.kv(ctx, "序列号", xs.serial == null || xs.serial.isEmpty() ? "未上报" : xs.serial));
             addSeparated(ic, Ui.kv(ctx, "蓝牙地址", rt.address() == null ? "未知" : rt.address()));
-            TextView note = Ui.text(ctx, "耳机数据只保存在本机；固件升级仅提供官方 App 指引。", Tokens.SP_12, ctx.getColor(R.color.text3), false);
+            TextView note = Ui.text(ctx, "耳机数据只保存在本机；固件可下载/选择并校验后尝试更新（实验性），也可使用官方 App。", Tokens.SP_12, ctx.getColor(R.color.text3), false);
             note.setLineSpacing(0f, 1.2f);
             LinearLayout.LayoutParams nlp = Ui.matchWrap();
             nlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
@@ -2886,12 +2897,63 @@ public final class DevicePage extends Page {
         LinearLayout.LayoutParams dlp = Ui.matchWrap();
         dlp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
         col.addView(fwDetail, dlp);
-        TextView roNote = Ui.text(ctx, "仅做版本对照与官方升级指引，不下载、不刷写固件。",
+        TextView fwNote = Ui.text(ctx, xiaomi
+                        ? "版本对照 + 固件下载/本机文件校验 + RCSP 更新（实验性，需真机验证；也可使用官方 App）。"
+                        : "版本对照与 Apple 官方升级指引；Android 无公开刷写通道，请在 iPhone/iPad/Mac 或官方 App 完成升级。",
                 Tokens.SP_12, ctx.getColor(R.color.text3), false);
-        roNote.setLineSpacing(0f, 1.2f);
+        fwNote.setLineSpacing(0f, 1.2f);
         LinearLayout.LayoutParams rnlp = Ui.matchWrap();
         rnlp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
-        col.addView(roNote, rnlp);
+        col.addView(fwNote, rnlp);
+        if (xiaomi) {
+            fwOtaInfo = Ui.text(ctx, "", Tokens.SP_12, ctx.getColor(R.color.text3), false);
+            fwOtaInfo.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams oilp = Ui.matchWrap();
+            oilp.topMargin = Tokens.space(ctx, Tokens.SPACE_12);
+            col.addView(fwOtaInfo, oilp);
+            fwOtaStaged = Ui.text(ctx, "", Tokens.SP_12, ctx.getColor(R.color.sub), false);
+            fwOtaStaged.setLineSpacing(0f, 1.2f);
+            fwOtaStaged.setVisibility(View.GONE);
+            LinearLayout.LayoutParams oslp = Ui.matchWrap();
+            oslp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+            col.addView(fwOtaStaged, oslp);
+            fwOtaStatus = Ui.text(ctx, "", Tokens.SP_12, ctx.getColor(R.color.text3), false);
+            fwOtaStatus.setLineSpacing(0f, 1.2f);
+            fwOtaStatus.setVisibility(View.GONE);
+            LinearLayout.LayoutParams ostlp = Ui.matchWrap();
+            ostlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+            col.addView(fwOtaStatus, ostlp);
+            LinearLayout otaRow1 = Ui.row(ctx);
+            LinearLayout.LayoutParams or1 = Ui.matchWrap();
+            or1.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+            fwDownloadBtn = Ui.button(ctx, "下载固件", false);
+            Ui.clickable(fwDownloadBtn, this::confirmDownloadXiaomiFirmware);
+            otaRow1.addView(fwDownloadBtn);
+            fwPickBtn = Ui.button(ctx, "选择文件", false);
+            Ui.clickable(fwPickBtn, this::pickXiaomiFirmwareFile);
+            LinearLayout.LayoutParams pklp = Ui.wrap();
+            pklp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
+            otaRow1.addView(fwPickBtn, pklp);
+            col.addView(otaRow1, or1);
+            LinearLayout otaRow2 = Ui.row(ctx);
+            LinearLayout.LayoutParams or2 = Ui.matchWrap();
+            or2.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+            fwStartBtn = Ui.button(ctx, "开始更新", true);
+            fwStartBtn.setVisibility(View.GONE);
+            Ui.clickable(fwStartBtn, this::confirmStartXiaomiOta);
+            otaRow2.addView(fwStartBtn);
+            fwClearFileBtn = Ui.button(ctx, "移除固件", false);
+            fwClearFileBtn.setVisibility(View.GONE);
+            Ui.clickable(fwClearFileBtn, () -> {
+                rt.clearXiaomiStagedFirmware();
+                host.toast("已移除已选固件");
+                refresh();
+            });
+            LinearLayout.LayoutParams cflp = Ui.wrap();
+            cflp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
+            otaRow2.addView(fwClearFileBtn, cflp);
+            col.addView(otaRow2, or2);
+        }
         addFirmwareTimelineViews(col);
         LinearLayout row = Ui.row(ctx);
         row.setPadding(0, Tokens.space(ctx, Tokens.SPACE_8), 0, 0);
@@ -2914,14 +2976,14 @@ public final class DevicePage extends Page {
         LinearLayout.LayoutParams glp = Ui.wrap();
         glp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
         row2.addView(fwGuideBtn, glp);
+        col.addView(row2);
         if (xiaomi) {
             fwOpenAppBtn = Ui.button(ctx, "打开小米耳机", false);
             Ui.clickable(fwOpenAppBtn, () -> openVendorApp(Brands.Brand.XIAOMI));
             LinearLayout.LayoutParams olp = Ui.wrap();
-            olp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
-            row2.addView(fwOpenAppBtn, olp);
+            olp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+            col.addView(fwOpenAppBtn, olp);
         }
-        col.addView(row2);
         addDeviceCard("固件更新", statusOf(CapabilityMatrix.Capability.FIRMWARE), col);
     }
 
@@ -2943,11 +3005,11 @@ public final class DevicePage extends Page {
                     if (e.region != null && !e.region.isEmpty()) sb.append(" · 区域 ").append(e.region);
                 }
             }
-            sb.append("\n\n说明：以上目录来自社区维护的 MiBudsM8 固件版本索引，仅用于版本对照；社区索引与 MD5 不能证明固件经过厂商签名或授权，本应用不提供固件下载、不解压也不刷写。请打开「小米耳机」官方 App 完成升级。");
+            sb.append("\n\n说明：以上目录来自社区维护的 MiBudsM8 固件版本索引；带 HTTPS 链接与 MD5 的条目可在设备页「下载固件」并校验后尝试 RCSP 更新（实验性，需真机验证），也可手动选择本机固件文件；也可打开「小米耳机」官方 App 完成升级。第三方固件存在风险，请自行确认来源并承担后果。");
             showFirmwareDialog("小米固件详情", sb.toString(), "", "", "", Brands.Brand.XIAOMI);
         } else {
             sb.append("\n官方支持页：").append(Firmware.APPLE_FW_PAGE);
-            sb.append("\n\n升级方式：AirPods / Beats 固件由 iOS / iPadOS / macOS 或 Android 系统在后台自动推送（连接并充电时）。安卓上没有官方手动刷写通道，本应用只检查目录版本并提示，不执行刷写。若长时间未更新，可参考 Apple 官方支持页。");
+            sb.append("\n\n升级方式：AirPods / Beats 固件由 iOS / iPadOS / macOS 或 Android 系统在后台自动推送（连接并充电时）。Android 暂无公开的 AACP/UARP 刷写通道，本应用提供版本对照与 Apple 官方升级指引，不执行 AirPods 刷写。若长时间未更新，可参考 Apple 官方支持页。");
             showFirmwareDialog("AirPods 固件详情", sb.toString(), Firmware.APPLE_FW_PAGE, "复制支持页链接", "打开官方支持页", null);
         }
     }
@@ -3075,7 +3137,134 @@ public final class DevicePage extends Page {
         String msg = rt.firmwareMessage();
         if (msg == null) msg = "";
         syncText(fwMsg, msg);
+        if (fwIsXiaomi) bindXiaomiFirmwareUpdate();
         bindFirmwareTimeline();
+    }
+
+    private void bindXiaomiFirmwareUpdate() {
+        if (fwOtaInfo == null) return;
+        Firmware.XiaomiEntry pkg = rt.xiaomiFirmwarePackage();
+        boolean busy = rt.xiaomiOtaBusy();
+        boolean staged = rt.xiaomiStagedFirmware();
+        boolean offline = rt.offline();
+        StringBuilder info = new StringBuilder();
+        if (pkg != null) {
+            info.append("目录固件包：").append(pkg.model).append(' ').append(pkg.version);
+            if (pkg.region != null && !pkg.region.isEmpty()) info.append(" · ").append(pkg.region);
+            info.append("\nMD5：").append(pkg.md5).append(" · 来源：MiBudsM8 在线目录");
+        } else {
+            info.append("目录暂无带 HTTPS 链接与 MD5 的固件包；可点「检查固件更新」刷新在线目录，或点「选择文件」使用本机固件。");
+        }
+        syncText(fwOtaInfo, info.toString());
+        if (fwOtaStaged != null) {
+            if (staged) {
+                fwOtaStaged.setVisibility(View.VISIBLE);
+                syncText(fwOtaStaged, "已选固件：" + rt.xiaomiStagedLabel()
+                        + "\nMD5：" + rt.xiaomiStagedMd5()
+                        + (rt.xiaomiStagedVerified() ? "（已匹配目录 MD5）" : "（未匹配目录 MD5，请谨慎确认来源）"));
+                fwOtaStaged.setTextColor(ctx.getColor(rt.xiaomiStagedVerified() ? R.color.sub : R.color.warn));
+            } else {
+                fwOtaStaged.setVisibility(View.GONE);
+            }
+        }
+        if (fwOtaStatus != null) {
+            String err = rt.xiaomiOtaError();
+            String msg = rt.xiaomiOtaMessage();
+            String text;
+            int color;
+            if (err != null && !err.isEmpty()) {
+                text = err;
+                color = R.color.danger;
+            } else if (rt.xiaomiOtaRunning()) {
+                text = "正在更新：" + (msg == null ? "" : msg);
+                color = R.color.accent;
+            } else if (rt.xiaomiOtaDownloading()) {
+                text = "正在下载：" + (msg == null ? "" : msg);
+                color = R.color.accent;
+            } else if (msg != null && !msg.isEmpty()) {
+                text = msg;
+                color = R.color.sub;
+            } else {
+                text = "";
+                color = R.color.text3;
+            }
+            fwOtaStatus.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+            syncText(fwOtaStatus, text);
+            fwOtaStatus.setTextColor(ctx.getColor(color));
+        }
+        boolean connected = rt.connection() == PodRuntime.Connection.CONNECTED;
+        boolean canDownload = !busy && pkg != null && !offline && connected;
+        if (fwDownloadBtn != null) {
+            fwDownloadBtn.setEnabled(canDownload);
+            fwDownloadBtn.setAlpha(canDownload ? 1f : 0.45f);
+            Ui.styleButton(ctx, fwDownloadBtn, rt.xiaomiOtaDownloading() ? "下载中…" : "下载固件", false);
+        }
+        if (fwPickBtn != null) {
+            boolean en = !busy;
+            fwPickBtn.setEnabled(en);
+            fwPickBtn.setAlpha(en ? 1f : 0.45f);
+        }
+        if (fwStartBtn != null) {
+            boolean show = staged && !busy;
+            fwStartBtn.setVisibility(show ? View.VISIBLE : View.GONE);
+            boolean en = show && connected && !rt.isDemo();
+            fwStartBtn.setEnabled(en);
+            fwStartBtn.setAlpha(en ? 1f : 0.45f);
+        }
+        if (fwClearFileBtn != null) {
+            boolean show = staged && !busy;
+            fwClearFileBtn.setVisibility(show ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void confirmDownloadXiaomiFirmware() {
+        Firmware.XiaomiEntry pkg = rt.xiaomiFirmwarePackage();
+        if (pkg == null) {
+            host.toast("目录暂无可用固件包，请先检查固件更新或选择本机文件");
+            return;
+        }
+        new AlertDialog.Builder(ctx)
+                .setTitle("下载固件")
+                .setMessage("将从在线目录下载 " + pkg.model + " " + pkg.version
+                        + (pkg.region == null || pkg.region.isEmpty() ? "" : "（" + pkg.region + "）")
+                        + "，校验 MD5 后保存到应用缓存，不会立即写入耳机。\n\n来源为社区维护的 MiBudsM8 索引，第三方固件存在风险，请确认型号/区域匹配。")
+                .setPositiveButton("下载并校验", (d, w) -> rt.downloadXiaomiFirmware())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void pickXiaomiFirmwareFile() {
+        if (rt.xiaomiOtaBusy()) {
+            host.toast("固件任务进行中，请稍候");
+            return;
+        }
+        host.pickXiaomiFirmwareFile();
+    }
+
+    private void confirmStartXiaomiOta() {
+        if (!rt.xiaomiStagedFirmware()) {
+            host.toast("请先下载或选择固件文件");
+            return;
+        }
+        final String label = rt.xiaomiStagedLabel();
+        final boolean verified = rt.xiaomiStagedVerified();
+        PodRuntime.XiaomiState xs = rt.xiaomi();
+        String battery = xs == null ? "未知" : (xs.left + "/" + xs.right + "%"
+                + (xs.leftCharging || xs.rightCharging ? "（充电中）" : ""));
+        String msg = "即将写入固件：" + label
+                + "\n当前版本：" + (rt.xiaomi().version == null || rt.xiaomi().version.isEmpty() ? "未上报" : rt.xiaomi().version)
+                + "\n双耳电量：" + battery
+                + "\nMD5：" + (verified ? "已匹配目录" : "未匹配目录（来源未经校验）")
+                + "\n\n更新期间请保持耳机与手机连接、不要关闭应用或蓝牙；固件写入失败或第三方固件可能导致耳机无法使用且通常无法回滚。确认开始更新？";
+        new AlertDialog.Builder(ctx)
+                .setTitle("确认固件更新")
+                .setMessage(msg)
+                .setPositiveButton("开始更新", (d, w) -> {
+                    rt.startXiaomiOta();
+                    refresh();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void addFirmwareTimelineViews(LinearLayout parent) {
@@ -3093,7 +3282,7 @@ public final class DevicePage extends Page {
         fwConfirmBtn.setVisibility(View.GONE);
         Ui.clickable(fwConfirmBtn, () -> {
             rt.confirmFirmwareChange();
-            host.toast("已确认版本变化并写入只读时间线");
+            host.toast("已确认版本变化并写入固件时间线");
         });
         LinearLayout.LayoutParams clp = Ui.wrap();
         clp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
@@ -3121,8 +3310,8 @@ public final class DevicePage extends Page {
         FirmwareTimeline.Seen seen = rt.firmwareSeen();
         String cur = rt.currentFirmwareVersion();
         StringBuilder sb = new StringBuilder();
-        sb.append("只读时间线：升级前核对 → 官方 App 升级 → 升级后重连比对\n");
-        sb.append("升级前检查：电量≥50% · 双耳在盒/开盖 · 官方 App 保持前台\n");
+        sb.append("升级时间线：更新前核对 → 写入固件/官方 App 升级 → 重连确认版本\n");
+        sb.append("升级前检查：电量≥30%（建议≥50%）· 双耳在盒/开盖 · 保持连接与前台\n");
         if (pending != null) {
             sb.append("待确认：版本曾记录为 ").append(pending.from).append("，当前为 ").append(pending.to);
         } else if (cur.isEmpty()) {

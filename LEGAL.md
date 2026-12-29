@@ -2,7 +2,7 @@
 
 > 本文是项目自查与整改记录，不构成律师法律意见。正式公开分发/商业化前，建议就具体司法辖区咨询知识产权律师。
 >
-> **范围确认（2026-12-28）**：用户明确接受两项功能边界：① 固件更新仅做只读升级助手（不下载/不刷写）；② OPPO/华为/vivo 仅标准 BLE + 系统音频管理，不做私有 ANC/EQ/多点协议。
+> **范围变更（2026-12-29，用户明确要求）**：① 取消固件只读限制：小米 / Redmi / POCO 提供实验性 RCSP OTA（用户主动下载或选择固件、MD5 校验、二次风险确认后写入；不内置固件二进制，不绕过厂商签名）；AirPods / Beats / OPPO / 华为 / vivo 仍不提供应用内刷写；② OPPO/华为/vivo 仅标准 BLE + 系统音频管理，不做私有 ANC/EQ/多点协议。
 
 ## 1. 版权与代码来源
 
@@ -38,13 +38,13 @@
 
 - AirPods AACP/L2CAP/ATT 与小米 RCSP 等互操作研究基于公开资料与协议事实；未绕过付费功能、DRM 或账号认证。部分厂商 EULA 可能限制逆向工程，专利/商业秘密风险因司法辖区而异；个人自用/学习风险较低，公开分发需评估。
 - **OPPO/华为/vivo 私有协议未实现**：调研显示其控制协议（RFCOMM/BLE 私有帧、认证 token、加密 VIPC 等）主要来自反编译/抓包，参考项目多为 GPL-3.0/AGPL-3.0/无许可证，且涉及厂商 EULA 与 DMCA §1201 认证绕过风险。1.0.0 明确只通过系统音频 profile + 标准 BLE `0x180F`/`0x180A` 读取电量与设备信息，不写私有 ANC/EQ，不实现认证绕过。
-- **固件刷写未实现**：只展示版本/索引/官方指引，不执行 OTA 写入，降低变砖与厂商协议风险。App 内更新只下载并校验本应用自身 APK，经系统安装器由用户确认。
+- **固件更新范围**：2026-12-29 起按用户要求为小米增加实验性 RCSP OTA；固件包仅在用户主动点击后从公开索引链接下载或由用户选择本机文件，校验 MD5 并二次确认；不内置/重新分发固件二进制，不绕过认证或签名，不保证官方授权；错误固件/区域或中断可能导致设备不可用且不可回滚，风险由用户确认承担。其他品牌仍不提供应用内刷写。App 内自更新只下载并校验本应用自身 APK，经系统安装器由用户确认。
 - 健康相关功能（心率、听力筛查）标注“非医疗用途/非 Apple 官方测试”，不诊断、不治疗；Health Connect 仅在用户主动操作并授权后写入。
 
 ## 5. 隐私与安全合规
 
 - 无账号、无广告、无统计 SDK、无后台上传；所有耳机/心率/崩溃/诊断数据保存在本机。
-- 网络仅限：GitHub Releases（自更新，可关闭）、Apple 固件支持页与 MiBudsM8 README（仅用户点击检查固件时）。生产版本禁用明文 HTTP（`network_security_config.xml` + `usesCleartextTraffic=false`），仅 debug 测试允许本机回环明文。
+- 网络仅限：GitHub Releases（自更新，可关闭）、Apple 固件支持页与 MiBudsM8 README（仅用户点击检查固件时）、MiBudsM8 目录条目的 HTTPS 固件包链接（仅用户点击「下载固件」时，离线模式阻断）。生产版本禁用明文 HTTP（`network_security_config.xml` + `usesCleartextTraffic=false`），仅 debug 测试允许本机回环明文。
 - 权限逐项在 `PRIVACY.md` 说明；`REQUEST_INSTALL_PACKAGES` 仅用于自更新且校验 SHA-256、包名、versionCode 与签名证书一致后才拉起系统安装器。
 - 导出诊断日志自动脱敏蓝牙地址/序列号，不含 IRK/ENC 密钥/签名密钥/token。
 - 组件导出面已审查：仅系统必须绑定的服务/接收器导出并受平台权限或系统广播保护；`PopupActivity`、`PodService` 不导出；`allowBackup=false`。
@@ -54,7 +54,7 @@
 1. 重命名产品/仓库为 听澜 / TingLan，版本 1.0.0（versionCode 100）。
 2. 新增 `LICENSE`（Apache-2.0 + Anthropic/Claude 禁止条款）、`NOTICE`、`THIRD_PARTY_NOTICES.md`、`TRADEMARKS.md`、`AI_USAGE_POLICY.md`、`LEGAL.md`、`SECURITY.md`、`PRIVACY.md`。
 3. 清理 README 中旧品牌/过时描述并补充 1.0.0 功能、多端与合规说明；保留协议来源与原创声明。
-4. 未引入任何 GPL/AGPL/无许可证代码；未实现认证绕过与固件刷写。
+4. 未引入任何 GPL/AGPL/无许可证代码；未实现认证绕过；小米 OTA 基于公开 JieLi RCSP 协议事实独立实现（实验性，需真机验证），不内置第三方固件。
 5. 生产网络仅 HTTPS + 域名白名单；自更新增加哈希与签名证书校验。
 6. 最小化导出组件与权限；诊断日志脱敏。
 7. 新增 GitHub 私有漏洞报告流程与安全清单。

@@ -18,8 +18,9 @@ import java.util.Map;
  *
  * <p>Product rules (决议 A): unsupported/unknown capabilities never render a writable
  * control or data readout; conditional / simulator capabilities only appear when the
- * runtime condition holds and the UI visibly labels them; read-only firmware only shows
- * read-only information and never writes.</p>
+ * runtime condition holds and the UI visibly labels them. Firmware is no longer a
+ * read-only cell: Xiaomi exposes a user-confirmed MD5-gated RCSP OTA flow (experimental),
+ * while AirPods/third-party keep firmware metadata pending official-app upgrades.</p>
  *
  * <p>Product rule (决议 B): popup defaults stay enabled for every ROM until verified
  * real-device evidence exists; {@link #DEVICE_VERIFIED} is the intentionally empty
@@ -103,7 +104,8 @@ public final class CapabilityMatrix {
         NEEDS_ATT_DID("需系统 Apple DID 支持"),
         NEEDS_RT_BUDDY_HR("需运行时发现 Pro 3 RTBuddy 心率服务"),
         PB2_BLE_HR_0x180D("仅 Powerbeats Pro 2 标准 BLE 0x180D 心率"),
-        READONLY_FIRMWARE("只读：仅版本比对与官方升级指引"),
+        XIAOMI_OTA("小米 RCSP OTA：MD5 校验后可更新（实验性）"),
+        OFFICIAL_UPGRADE("官方 App / 系统升级（应用内不刷写）"),
         SPECIFIC_MODEL("仅特定型号"),
         DEVICE_PROFILE_WATCH("手表 / 手环设备中枢预留");
 
@@ -184,7 +186,7 @@ public final class CapabilityMatrix {
                 c(Status.UNSUPPORTED, Requirement.NONE, "小米 RCSP 专属；AirPods 请使用 iPhone 系统设置"),
                 c(Status.UNSUPPORTED, Requirement.NONE, "AirPods Pro 3 无贴合度测试接口；请使用 iPhone 系统设置"),
                 c(Status.UNSUPPORTED, Requirement.NONE, "AirPods 无响铃接口；请使用系统「查找」播放声音"),
-                c(Status.READ_ONLY, Requirement.READONLY_FIRMWARE, "仅版本比对与 iOS/系统更新指引，不刷写固件"),
+                c(Status.PENDING, Requirement.OFFICIAL_UPGRADE, "版本对照与 Apple 官方升级指引；Android 无公开刷写通道，需 iPhone/系统完成升级"),
                 c(Status.PENDING, Requirement.NONE, "设备信息与重命名待验证"));
 
         row(Family.AIRPODS_OTHER,
@@ -203,7 +205,7 @@ public final class CapabilityMatrix {
                 c(Status.UNSUPPORTED, Requirement.NONE, "小米 RCSP 专属；AirPods 请使用 iPhone 系统设置"),
                 c(Status.UNSUPPORTED, Requirement.NONE, "AirPods 无贴合度测试接口；请使用 iPhone 系统设置"),
                 c(Status.UNSUPPORTED, Requirement.NONE, "AirPods 无响铃接口；请使用系统「查找」播放声音"),
-                c(Status.READ_ONLY, Requirement.READONLY_FIRMWARE, "仅版本比对与 iOS/系统更新指引，不刷写固件"),
+                c(Status.PENDING, Requirement.OFFICIAL_UPGRADE, "版本对照与 Apple 官方升级指引；Android 无公开刷写通道，需 iPhone/系统完成升级"),
                 c(Status.PENDING, Requirement.NONE, "设备信息与重命名待验证"));
 
         row(Family.BEATS_POWERBEATS_PRO2,
@@ -262,7 +264,7 @@ public final class CapabilityMatrix {
                 c(Status.PENDING, Requirement.NONE, "小米 RCSP 触控自定义待真机验证"),
                 c(Status.PENDING, Requirement.NONE, "耳塞贴合度测试待真机验证"),
                 c(Status.PENDING, Requirement.NONE, "响铃复用查找（config 9）待真机验证"),
-                c(Status.READ_ONLY, Requirement.READONLY_FIRMWARE, "仅版本比对与小米耳机官方 App 升级指引，不刷写固件"),
+                c(Status.PENDING, Requirement.XIAOMI_OTA, "RCSP OTA：目录或本机固件经 MD5 校验后可更新（实验性，需真机验证）"),
                 c(Status.PENDING, Requirement.NONE, "重命名/设备信息待真机验证"));
 
         row(Family.THIRD_PARTY,
@@ -281,7 +283,7 @@ public final class CapabilityMatrix {
                 c(Status.UNSUPPORTED, Requirement.NONE, "通用 GATT 路径无触控自定义；请使用厂商官方 App"),
                 c(Status.UNSUPPORTED, Requirement.NONE, "通用 GATT 路径无贴合度测试；请使用厂商官方 App"),
                 c(Status.UNSUPPORTED, Requirement.NONE, "通用 GATT 路径无响铃；请使用厂商官方 App"),
-                c(Status.READ_ONLY, Requirement.READONLY_FIRMWARE, "仅版本比对与厂商官方 App 升级指引，不刷写固件"),
+                c(Status.PENDING, Requirement.OFFICIAL_UPGRADE, "版本对照与厂商官方 App 升级指引；未提供公开固件刷写通道"),
                 c(Status.PENDING, Requirement.NONE, "设备信息（DIS）与重命名待真机验证"));
 
         Cell[] watch = new Cell[Capability.values().length];
@@ -450,6 +452,8 @@ public final class CapabilityMatrix {
             case VERIFIED:
             case SIMULATOR:
             case PENDING:
+                if (cell.requirement == Requirement.XIAOMI_OTA
+                        || cell.requirement == Requirement.OFFICIAL_UPGRADE) return true;
                 return cell.requirement == Requirement.NONE || runtime;
             default:
                 return false;

@@ -10,15 +10,19 @@ import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothSocket;
 import android.content.Context;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
 import com.podbridge.app.core.XiaomiAuth;
+import com.podbridge.app.core.XiaomiOta;
 import com.podbridge.app.core.XiaomiProtocol;
 
+import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.MessageDigest;
@@ -51,6 +55,10 @@ final class XiaomiClient {
         void onClosed(String reason);
     }
 
+    interface OtaListener {
+        void onProgress(int percent, String phase);
+    }
+
     private static final String TAG = "TingLan";
     private static final UUID[] SERVICE_UUIDS = {
             UUID.fromString("0000fd2d-0000-1000-8000-00805f9b34fb"),
@@ -69,6 +77,9 @@ final class XiaomiClient {
 
     private final Object writeLock = new Object();
     private final LinkedBlockingQueue<XiaomiProtocol.Frame> inbox = new LinkedBlockingQueue<>();
+    private final java.util.ArrayDeque<XiaomiProtocol.Frame> deferredCommands = new java.util.ArrayDeque<>();
+    /** Per-open connection trace (transport fallbacks, RCSP phases) for diagnostics. */
+    private final ArrayDeque<String> trace = new ArrayDeque<>();
     private final SecureRandom random = new SecureRandom();
 
     private volatile BluetoothSocket socket;
@@ -90,87 +101,86 @@ final class XiaomiClient {
      * authenticated and the initial target info + config snapshot were read.
      */
     void open(Context ctx, BluetoothAdapter adapter, String address, Listener listener) throws IOException {
+        open(ctx, adapter, address, null, listener);
+    }
+
+    /**
+     * Open with an optional scan-result BluetoothDevice hint. BLE-only devices found via
+     * LE scan may carry a random address type that adapter.getRemoteDevice(address) would
+     * lose; reusing the scanned device object preserves the correct address type for GATT.
+     */
+    void open(Context ctx, BluetoothAdapter adapter, String address, BluetoothDevice hintDevice,
+              Listener listener) throws IOException {
         close();
         final long id = ++openId;
         closed = false;
         ready = false;
         announced = false;
         inbox.clear();
+        deferredCommands.clear();
+        synchronized (trace) {
+            trace.clear();
+        }
         IOException lastError = null;
         BluetoothDevice device;
         try {
-            device = adapter.getRemoteDevice(address);
+            device = hintDevice != null ? hintDevice : adapter.getRemoteDevice(address);
         } catch (Throwable t) {
             throw new IOException("无效的蓝牙地址：" + address);
         }
+        trace("device", hintDevice != null ? "扫描提示对象" : "适配器地址");
 
         // 1) Classic RFCOMM (preferred; works for dual-mode models).
         boolean usingGatt = false;
-        for (UUID uuid : SERVICE_UUIDS) {
+        final String[] rfLabels = {"rfcomm-fd2d", "rfcomm-xiaoai", "rfcomm-spp"};
+        for (int i = 0; i < SERVICE_UUIDS.length; i++) {
             if (closed || openId != id) throw new IOException("连接已取消");
-            BluetoothSocket s = null;
-            Thread watchdog = null;
-            final Object attemptLock = new Object();
-            final boolean[] settled = {false};
-            final boolean[] timedOut = {false};
             try {
-                s = device.createRfcommSocketToServiceRecord(uuid);
-                connectingSocket = s;
-                final BluetoothSocket connecting = s;
-                watchdog = new Thread(() -> {
-                    try {
-                        Thread.sleep(CONNECT_WATCHDOG_MS);
-                    } catch (InterruptedException e) {
-                        return;
-                    }
-                    synchronized (attemptLock) {
-                        // Only close while connect() is still in flight; never race a completed connect.
-                        if (!settled[0] && openId == id && socket == null && !closed) {
-                            timedOut[0] = true;
-                            closeQuietly(connecting);
-                        }
-                    }
-                }, "xiaomi-connect-watchdog");
-                watchdog.setDaemon(true);
-                watchdog.start();
-                s.connect();
-                synchronized (attemptLock) {
-                    settled[0] = true;
-                }
-                watchdog.interrupt();
-                if (timedOut[0]) {
-                    lastError = new IOException("RFCOMM 连接超时");
-                    connectingSocket = null;
-                    closeQuietly(s);
-                    if (closed || openId != id) throw new IOException("连接已取消");
-                    continue;
-                }
-                connectingSocket = null;
-                if (closed || openId != id) {
-                    closeQuietly(s);
-                    throw new IOException("连接已取消");
-                }
-                socket = s;
-                output = s.getOutputStream();
-                startReader(s, id, listener);
+                BluetoothSocket s = device.createRfcommSocketToServiceRecord(SERVICE_UUIDS[i]);
+                BluetoothSocket connected = connectSocketWithWatchdog(s, id);
+                socket = connected;
+                output = connected.getOutputStream();
+                startReader(connected, id, listener);
+                trace(rfLabels[i], "成功");
                 break;
             } catch (IOException e) {
+                trace(rfLabels[i], "失败：" + shortErr(e));
                 lastError = e;
-                synchronized (attemptLock) {
-                    settled[0] = true;
-                }
-                if (watchdog != null) watchdog.interrupt();
-                if (connectingSocket == s) connectingSocket = null;
-                closeQuietly(s);
                 if (closed || openId != id) throw new IOException("连接已取消");
+            }
+        }
+        // 1b) Insecure SPP fallback for ROMs/devices where authenticated SDP is refused.
+        if (socket == null) {
+            try {
+                BluetoothSocket s = device.createInsecureRfcommSocketToServiceRecord(SERVICE_UUIDS[2]);
+                BluetoothSocket connected = connectSocketWithWatchdog(s, id);
+                socket = connected;
+                output = connected.getOutputStream();
+                startReader(connected, id, listener);
+                trace("rfcomm-insecure", "成功");
+            } catch (IOException e) {
+                trace("rfcomm-insecure", "失败：" + shortErr(e));
+                lastError = e;
+                if (closed || openId != id) throw new IOException("连接已取消");
+            }
+        }
+        // 1c) Fixed RFCOMM channel 1 fallback (JieLi / Xiaomi buds often expose channel 1
+        //     even when SDP records are missing or hidden behind a vendor UUID).
+        if (socket == null) {
+            try {
+                HiddenApi.prepare();
+                java.lang.reflect.Method m = BluetoothDevice.class.getMethod("createRfcommSocket", int.class);
+                Object raw = m.invoke(device, 1);
+                if (!(raw instanceof BluetoothSocket)) throw new IOException("createRfcommSocket 返回空");
+                BluetoothSocket connected = connectSocketWithWatchdog((BluetoothSocket) raw, id);
+                socket = connected;
+                output = connected.getOutputStream();
+                startReader(connected, id, listener);
+                trace("rfcomm-ch1", "成功");
             } catch (Throwable t) {
-                lastError = new IOException("RFCOMM 连接失败：" + t.getMessage());
-                synchronized (attemptLock) {
-                    settled[0] = true;
-                }
-                if (watchdog != null) watchdog.interrupt();
-                if (connectingSocket == s) connectingSocket = null;
-                closeQuietly(s);
+                String msg = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+                trace("rfcomm-ch1", "失败：" + shortErr(t));
+                lastError = new IOException("RFCOMM 通道 1：" + msg);
                 if (closed || openId != id) throw new IOException("连接已取消");
             }
         }
@@ -180,13 +190,16 @@ final class XiaomiClient {
             try {
                 openGatt(ctx, device, id, listener);
                 usingGatt = true;
+                trace("gatt-af00", "成功");
             } catch (IOException e) {
+                trace("gatt-af00", "失败：" + shortErr(e));
                 closeSocketOnly();
                 String rf = lastError != null && lastError.getMessage() != null ? lastError.getMessage() : "无可用串口服务";
-                throw new IOException("无法建立小米/Redmi 控制通道（已尝试 RFCOMM FD2D/XiaoAI/SPP 与 BLE GATT AF00；RFCOMM："
+                throw new IOException("无法建立小米/Redmi 控制通道（已尝试 RFCOMM FD2D/XiaoAI/SPP/非加密 SPP/通道1 与 BLE GATT AF00；RFCOMM："
                         + rf + "；GATT：" + (e.getMessage() == null ? "未知错误" : e.getMessage()) + "）");
             }
         }
+        trace("transport", usingGatt ? "BLE GATT" : "RFCOMM");
 
         // 3) Protocol setup. If an RFCOMM socket connected but stayed silent
         //    (e.g. a non-RCSP SPP channel), close it and try the BLE GATT path once.
@@ -194,9 +207,13 @@ final class XiaomiClient {
         Map<Integer, byte[]> config;
         try {
             authenticate();
+            trace("auth", "成功");
             info = getTargetInfo();
+            trace("target-info", "成功");
             config = getInitialConfig();
+            trace("config", "成功");
         } catch (IOException e) {
+            trace("rcsp", "失败：" + shortErr(e));
             if (usingGatt) {
                 closeSocketOnly();
                 throw e;
@@ -205,10 +222,15 @@ final class XiaomiClient {
             try {
                 openGatt(ctx, device, id, listener);
                 usingGatt = true;
+                trace("gatt-retry", "成功");
                 authenticate();
+                trace("auth-gatt", "成功");
                 info = getTargetInfo();
+                trace("target-info-gatt", "成功");
                 config = getInitialConfig();
+                trace("config-gatt", "成功");
             } catch (IOException g) {
+                trace("rcsp-gatt", "失败：" + shortErr(g));
                 closeSocketOnly();
                 throw new IOException("RCSP 会话建立失败（RFCOMM：" + e.getMessage()
                         + "；BLE GATT：" + g.getMessage() + "）");
@@ -221,6 +243,65 @@ final class XiaomiClient {
         ready = true;
         announced = true;
         listener.onReady(info, config);
+    }
+
+    private BluetoothSocket connectSocketWithWatchdog(final BluetoothSocket s, final long id) throws IOException {
+        final Object attemptLock = new Object();
+        final boolean[] settled = {false};
+        final boolean[] timedOut = {false};
+        connectingSocket = s;
+        Thread watchdog = new Thread(() -> {
+            try {
+                Thread.sleep(CONNECT_WATCHDOG_MS);
+            } catch (InterruptedException e) {
+                return;
+            }
+            synchronized (attemptLock) {
+                // Only close while connect() is still in flight; never race a completed connect.
+                if (!settled[0] && openId == id && socket == null && !closed) {
+                    timedOut[0] = true;
+                    closeQuietly(s);
+                }
+            }
+        }, "xiaomi-connect-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
+        try {
+            s.connect();
+            synchronized (attemptLock) {
+                settled[0] = true;
+            }
+            watchdog.interrupt();
+            if (timedOut[0]) {
+                connectingSocket = null;
+                closeQuietly(s);
+                throw new IOException("RFCOMM 连接超时");
+            }
+            connectingSocket = null;
+            if (closed || openId != id) {
+                closeQuietly(s);
+                throw new IOException("连接已取消");
+            }
+            return s;
+        } catch (IOException e) {
+            synchronized (attemptLock) {
+                settled[0] = true;
+            }
+            watchdog.interrupt();
+            if (connectingSocket == s) connectingSocket = null;
+            closeQuietly(s);
+            if (closed || openId != id) throw new IOException("连接已取消");
+            throw e;
+        } catch (Throwable t) {
+            synchronized (attemptLock) {
+                settled[0] = true;
+            }
+            watchdog.interrupt();
+            if (connectingSocket == s) connectingSocket = null;
+            closeQuietly(s);
+            if (closed || openId != id) throw new IOException("连接已取消");
+            throw new IOException("RFCOMM 连接失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
+        }
     }
 
     private Map<Integer, byte[]> getInitialConfig() throws IOException {
@@ -273,6 +354,33 @@ final class XiaomiClient {
         closeQuietly(s);
         if (g != null) g.closeQuietly();
         ready = false;
+    }
+
+    /** Records one connection step for the diagnostics trace; bounded to the last 32 entries. */
+    private void trace(String step, String result) {
+        synchronized (trace) {
+            if (trace.size() >= 32) trace.removeFirst();
+            trace.addLast(step + "=" + result);
+        }
+    }
+
+    /** Joins the current trace into one displayable line (empty before/after a fresh open). */
+    String traceText() {
+        synchronized (trace) {
+            StringBuilder sb = new StringBuilder();
+            for (String t : trace) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append(t);
+            }
+            return sb.toString();
+        }
+    }
+
+    private static String shortErr(Throwable t) {
+        String m = t == null ? "?" : (t.getMessage() == null || t.getMessage().trim().isEmpty()
+                ? t.getClass().getSimpleName() : t.getMessage());
+        m = m.replace('\n', ' ').replace('\r', ' ').trim();
+        return m.length() > 90 ? m.substring(0, 90) : m;
     }
 
     private void startReader(final BluetoothSocket s, final long id, final Listener listener) {
@@ -400,7 +508,13 @@ final class XiaomiClient {
                 throw new IOException("等待响应被中断");
             }
             if (f == null) continue;
-            if (f.isCommand()) continue;
+            if (f.isCommand()) {
+                // Preserve device-initiated commands for OTA transfer instead of dropping them.
+                synchronized (deferredCommands) {
+                    if (deferredCommands.size() < 64) deferredCommands.addLast(f);
+                }
+                continue;
+            }
             if (f.sequence() == sn && f.opcode == opcode) return f;
         }
     }
@@ -461,6 +575,163 @@ final class XiaomiClient {
     XiaomiProtocol.Frame setNoiseMode(int mode) throws IOException {
         return request(XiaomiProtocol.OP_SET_TARGET_INFO, XiaomiProtocol.noiseSwitchParams(mode),
                 XiaomiProtocol.APP_SETTINGS, REQUEST_TIMEOUT_MS);
+    }
+
+    /**
+     * Best-effort exit from update mode (0xE4) after a failed OTA. Never throws.
+     */
+    void otaExitBestEffort() {
+        try {
+            if (closed || (socket == null && gattLink == null)) return;
+            request(XiaomiOta.OP_EXIT_UPDATE_MODE, new byte[0], XiaomiProtocol.APP_SETTINGS, 2000);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Device-driven JieLi RCSP OTA: the device pulls firmware windows with 0xE5 after
+     * 0xE3; the host only answers the requested windows and then verifies/reboots. Runs
+     * synchronously on the caller's xiaomi worker thread. Experimental: requires a real
+     * device to validate the Xiaomi OTA variant.
+     */
+    void otaUpdate(File file, OtaListener cb) throws IOException {
+        if (!ready || closed) throw new IOException("控制通道未连接");
+        if (file == null || !file.exists() || !file.isFile()) throw new IOException("固件文件不存在");
+        final long size = file.length();
+        if (size <= 0 || size > XiaomiOta.MAX_FIRMWARE_BYTES) {
+            throw new IOException("固件文件大小无效（需小于 64 MB）");
+        }
+        final int app = XiaomiProtocol.APP_SETTINGS;
+        otaProgress(cb, 1, "读取设备升级信息");
+        XiaomiProtocol.Frame r1 = request(XiaomiOta.OP_GET_FILE_OFFSET, new byte[0], app, 8000);
+        if (r1.status() != XiaomiProtocol.STATUS_OK) {
+            throw new IOException("设备不支持固件更新（" + XiaomiProtocol.statusName(r1.status()) + "）");
+        }
+        XiaomiOta.FileFlag flag = XiaomiOta.parseFileFlag(r1.body());
+        if (flag == null) throw new IOException("设备返回的升级文件标识无效");
+        if (flag.offset + flag.length > size) throw new IOException("升级文件标识超出固件文件范围");
+        byte[] flagBytes;
+        if (flag.offset == 0 && flag.length == 0) {
+            flagBytes = new byte[]{0x00};
+        } else {
+            flagBytes = new byte[flag.length];
+            try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+                raf.seek(flag.offset);
+                raf.readFully(flagBytes);
+            }
+        }
+        otaProgress(cb, 3, "询问设备是否允许更新");
+        XiaomiProtocol.Frame r2 = request(XiaomiOta.OP_INQUIRE_UPDATE, flagBytes, app, 10000);
+        if (r2.status() != XiaomiProtocol.STATUS_OK) {
+            throw new IOException("设备不允许更新：" + XiaomiProtocol.statusName(r2.status()));
+        }
+        byte[] b2 = r2.body();
+        int can = b2.length > 0 ? (b2[0] & 0xFF) : -1;
+        if (can != 0) throw new IOException("设备不允许更新：" + XiaomiOta.canUpdateReason(can));
+        otaProgress(cb, 5, "进入升级模式");
+        XiaomiProtocol.Frame r3 = request(XiaomiOta.OP_ENTER_UPDATE_MODE, new byte[0], app, 10000);
+        if (r3.status() != XiaomiProtocol.STATUS_OK) {
+            throw new IOException("无法进入升级模式：" + XiaomiProtocol.statusName(r3.status()));
+        }
+        byte[] b3 = r3.body();
+        int enter = b3.length > 0 ? (b3[0] & 0xFF) : 0;
+        if (enter != 0) throw new IOException("设备拒绝进入升级模式：" + XiaomiOta.canUpdateReason(enter));
+
+        long total = size;
+        long sent = 0;
+        int lastPct = 5;
+        boolean complete = false;
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            while (!complete) {
+                XiaomiProtocol.Frame cmd = nextOtaCommand(30000);
+                if (cmd.opcode == XiaomiOta.OP_CONTENT_SIZE) {
+                    long sz = XiaomiOta.parseContentSize(cmd.body());
+                    if (sz > 0) total = sz;
+                    writeFrame(XiaomiProtocol.Frame.answer(cmd, null, XiaomiProtocol.STATUS_OK));
+                } else if (cmd.opcode == XiaomiOta.OP_SEND_BLOCK) {
+                    XiaomiOta.BlockRequest req = XiaomiOta.parseBlockRequest(cmd.body());
+                    if (req == null) {
+                        try {
+                            writeFrame(XiaomiProtocol.Frame.answer(cmd, null, XiaomiProtocol.STATUS_PARAM_ERROR));
+                        } catch (Throwable ignored) {
+                        }
+                        throw new IOException("设备请求的固件块无效");
+                    }
+                    if (req.offset == 0 && req.length == 0) {
+                        writeFrame(XiaomiProtocol.Frame.answer(cmd, null, XiaomiProtocol.STATUS_OK));
+                        complete = true;
+                        break;
+                    }
+                    if (req.offset + req.length > size) {
+                        try {
+                            writeFrame(XiaomiProtocol.Frame.answer(cmd, null, XiaomiProtocol.STATUS_PARAM_ERROR));
+                        } catch (Throwable ignored) {
+                        }
+                        throw new IOException("设备请求的固件块越界");
+                    }
+                    byte[] data = new byte[req.length];
+                    raf.seek(req.offset);
+                    raf.readFully(data);
+                    writeFrame(XiaomiProtocol.Frame.answer(cmd, data, XiaomiProtocol.STATUS_OK));
+                    sent = Math.max(sent, req.offset + req.length);
+                    int pct = 5 + (int) Math.min(90L, sent * 90L / Math.max(1L, total));
+                    if (pct > lastPct) {
+                        lastPct = pct;
+                        otaProgress(cb, pct, "正在写入固件");
+                    }
+                } else {
+                    try {
+                        writeFrame(XiaomiProtocol.Frame.answer(cmd, null, XiaomiProtocol.STATUS_UNKNOWN_CMD));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        otaProgress(cb, 96, "设备正在校验固件");
+        XiaomiProtocol.Frame r6 = request(XiaomiOta.OP_QUERY_STATUS, new byte[0], app, 45000);
+        int q = r6.status() != XiaomiProtocol.STATUS_OK ? r6.status()
+                : (r6.body().length > 0 ? (r6.body()[0] & 0xFF) : 0);
+        if (q != 0) throw new IOException("固件校验失败：" + XiaomiOta.statusReason(q));
+        otaProgress(cb, 99, "校验通过，重启耳机");
+        try {
+            request(XiaomiOta.OP_REBOOT, new byte[]{0x00}, app, 4000);
+        } catch (Throwable ignored) {
+            // The earbuds often disconnect before answering the reboot command.
+        }
+        otaProgress(cb, 100, "固件更新完成");
+    }
+
+    private static void otaProgress(OtaListener cb, int percent, String phase) {
+        if (cb == null) return;
+        try {
+            cb.onProgress(Math.max(0, Math.min(100, percent)), phase);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private XiaomiProtocol.Frame nextOtaCommand(long timeoutMs) throws IOException {
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        while (true) {
+            if (!ready || closed) throw new IOException("控制通道已断开");
+            XiaomiProtocol.Frame f;
+            synchronized (deferredCommands) {
+                f = deferredCommands.pollFirst();
+            }
+            if (f == null) {
+                long rem = deadline - SystemClock.elapsedRealtime();
+                if (rem <= 0) throw new IOException("等待设备升级指令超时");
+                try {
+                    f = inbox.poll(rem, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("等待升级指令被中断");
+                }
+            }
+            if (f == null) continue;
+            if (!f.isCommand()) continue;
+            if (f.opcode == XiaomiProtocol.OP_AUTH_CHECK) continue;
+            return f;
+        }
     }
 
     private void openGatt(Context ctx, BluetoothDevice device, long id, Listener listener) throws IOException {
@@ -634,8 +905,19 @@ final class XiaomiClient {
                     fail("AF06 缺少通知描述符");
                     return;
                 }
-                d.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-                if (!g.writeDescriptor(d)) {
+                boolean indicateOnly = (nc.getProperties() & BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
+                        && (nc.getProperties() & BluetoothGattCharacteristic.PROPERTY_NOTIFY) == 0;
+                byte[] cccdValue = indicateOnly
+                        ? BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                        : BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE;
+                boolean written;
+                if (Build.VERSION.SDK_INT >= 33) {
+                    written = g.writeDescriptor(d, cccdValue) == 0;
+                } else {
+                    d.setValue(cccdValue);
+                    written = g.writeDescriptor(d);
+                }
+                if (!written) {
                     fail("写入 AF06 通知描述符失败");
                 }
             } catch (Throwable t) {

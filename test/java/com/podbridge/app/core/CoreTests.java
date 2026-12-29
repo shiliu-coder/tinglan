@@ -80,6 +80,7 @@ public final class CoreTests {
         testBackup();
         testFirmwareTimeline();
         testHearingLog();
+        testXiaomiOta();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -1863,7 +1864,7 @@ public final class CoreTests {
         check("capability matrix is complete 8x17 and honors conditional invariant", () -> {
             eq(Family.values().length, 8, "family count");
             eq(Capability.values().length, 17, "capability count");
-            eq(Requirement.values().length, 8, "requirement count");
+            eq(Requirement.values().length, 9, "requirement count");
             eq(Status.values().length, 6, "status count");
             for (Family f : Family.values()) {
                 for (Capability c : Capability.values()) {
@@ -1873,6 +1874,8 @@ public final class CoreTests {
                     ok(cell.requirement != null, "requirement non-null " + f + "/" + c);
                     ok(cell.note != null && !cell.note.trim().isEmpty(), "note non-empty " + f + "/" + c);
                     if (cell.requirement != Requirement.NONE
+                            && cell.requirement != Requirement.XIAOMI_OTA
+                            && cell.requirement != Requirement.OFFICIAL_UPGRADE
                             && (cell.status == Status.VERIFIED || cell.status == Status.SIMULATOR
                             || cell.status == Status.PENDING)) {
                         ok(!display(f, c, false), "conditional hidden without runtime " + f + "/" + c);
@@ -1921,7 +1924,7 @@ public final class CoreTests {
             eq(cell(Family.AIRPODS_PRO3, Capability.CONVERSATION).status, Status.PENDING, "conversation");
             eq(cell(Family.AIRPODS_PRO3, Capability.EQ).status, Status.PENDING, "eq");
             eq(cell(Family.AIRPODS_PRO3, Capability.RENAME_INFO).status, Status.PENDING, "rename");
-            eq(cell(Family.AIRPODS_PRO3, Capability.FIRMWARE).status, Status.READ_ONLY, "firmware");
+            eq(cell(Family.AIRPODS_PRO3, Capability.FIRMWARE).status, Status.PENDING, "firmware");
             for (Capability c : new Capability[]{Capability.TOUCH, Capability.FIT, Capability.RING}) {
                 eq(cell(Family.AIRPODS_PRO3, c).status, Status.UNSUPPORTED, "unsupported " + c);
             }
@@ -1949,7 +1952,7 @@ public final class CoreTests {
             eq(cell(Family.AIRPODS_OTHER, Capability.MEDIA).status, Status.SIMULATOR, "media");
             eq(cell(Family.AIRPODS_OTHER, Capability.EQ).status, Status.PENDING, "eq");
             eq(cell(Family.AIRPODS_OTHER, Capability.RENAME_INFO).status, Status.PENDING, "rename");
-            eq(cell(Family.AIRPODS_OTHER, Capability.FIRMWARE).status, Status.READ_ONLY, "firmware");
+            eq(cell(Family.AIRPODS_OTHER, Capability.FIRMWARE).status, Status.PENDING, "firmware");
             for (Capability c : new Capability[]{Capability.TOUCH, Capability.FIT, Capability.RING}) {
                 eq(cell(Family.AIRPODS_OTHER, c).status, Status.UNSUPPORTED, "unsupported " + c);
             }
@@ -1989,7 +1992,7 @@ public final class CoreTests {
             }
             eq(cell(Family.XIAOMI, Capability.MEDIA).status, Status.SIMULATOR, "xiaomi media");
             eq(cell(Family.XIAOMI, Capability.POPUP).status, Status.UNSUPPORTED, "xiaomi popup");
-            eq(cell(Family.XIAOMI, Capability.FIRMWARE).status, Status.READ_ONLY, "xiaomi firmware");
+            eq(cell(Family.XIAOMI, Capability.FIRMWARE).status, Status.PENDING, "xiaomi firmware");
             eq(cell(Family.XIAOMI, Capability.RING).status, Status.PENDING, "xiaomi ring=find");
             for (Capability c : new Capability[]{Capability.HEART_RATE, Capability.HEARING_TEST,
                     Capability.ATT, Capability.HEARING_PROTECTION, Capability.CONVERSATION}) {
@@ -2000,7 +2003,7 @@ public final class CoreTests {
                     Capability.RENAME_INFO, Capability.MEDIA}) {
                 eq(cell(Family.THIRD_PARTY, c).status, Status.PENDING, "third-party pending " + c);
             }
-            eq(cell(Family.THIRD_PARTY, Capability.FIRMWARE).status, Status.READ_ONLY, "third-party firmware");
+            eq(cell(Family.THIRD_PARTY, Capability.FIRMWARE).status, Status.PENDING, "third-party firmware");
             for (Capability c : Capability.values()) {
                 if (c == Capability.CONNECTION || c == Capability.BATTERY || c == Capability.RENAME_INFO
                         || c == Capability.MEDIA || c == Capability.FIRMWARE) continue;
@@ -2018,17 +2021,25 @@ public final class CoreTests {
             }
         });
 
-        check("firmware is read-only info and fit is only Xiaomi pending", () -> {
+        check("firmware is pending (official upgrade or Xiaomi OTA) and fit is only Xiaomi pending", () -> {
             for (Family f : new Family[]{Family.AIRPODS_PRO3, Family.AIRPODS_OTHER,
-                    Family.XIAOMI, Family.THIRD_PARTY}) {
-                eq(cell(f, Capability.FIRMWARE).status, Status.READ_ONLY, f + " firmware");
-                eq(cell(f, Capability.FIRMWARE).requirement, Requirement.READONLY_FIRMWARE, f + " firmware req");
-                ok(!display(f, Capability.FIRMWARE, false), f + " firmware display false");
-                ok(!display(f, Capability.FIRMWARE, true), f + " firmware display false with runtime");
-                ok(shownAsReadOnly(f, Capability.FIRMWARE), f + " firmware shown as read-only");
-                ok(!readout(f, Capability.FIRMWARE), f + " firmware no readout");
+                    Family.THIRD_PARTY}) {
+                eq(cell(f, Capability.FIRMWARE).status, Status.PENDING, f + " firmware");
+                eq(cell(f, Capability.FIRMWARE).requirement, Requirement.OFFICIAL_UPGRADE, f + " firmware req");
+                ok(display(f, Capability.FIRMWARE, false), f + " firmware display");
+                ok(display(f, Capability.FIRMWARE, true), f + " firmware display with runtime");
+                ok(!shownAsReadOnly(f, Capability.FIRMWARE), f + " firmware no longer read-only");
+                ok(readout(f, Capability.FIRMWARE), f + " firmware readout");
             }
+            eq(cell(Family.XIAOMI, Capability.FIRMWARE).status, Status.PENDING, "xiaomi firmware");
+            eq(cell(Family.XIAOMI, Capability.FIRMWARE).requirement, Requirement.XIAOMI_OTA, "xiaomi firmware req");
+            ok(display(Family.XIAOMI, Capability.FIRMWARE, false), "xiaomi firmware display");
+            ok(display(Family.XIAOMI, Capability.FIRMWARE, true), "xiaomi firmware display with runtime");
+            ok(!shownAsReadOnly(Family.XIAOMI, Capability.FIRMWARE), "xiaomi firmware no longer read-only");
+            ok(readout(Family.XIAOMI, Capability.FIRMWARE), "xiaomi firmware readout");
+            eq(cell(Family.BEATS_POWERBEATS_PRO2, Capability.FIRMWARE).status, Status.UNKNOWN, "beats firmware unknown");
             ok(!shownAsReadOnly(Family.BEATS_POWERBEATS_PRO2, Capability.FIRMWARE), "beats firmware not read-only");
+            ok(!readout(Family.BEATS_POWERBEATS_PRO2, Capability.FIRMWARE), "beats firmware no readout");
             for (Family f : Family.values()) {
                 Cell matrixCell = cell(f, Capability.FIT);
                 if (f == Family.XIAOMI) {
@@ -2192,7 +2203,7 @@ public final class CoreTests {
                     | 触控（小米 RCSP） | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | PENDING | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
                     | 贴合度 | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | PENDING | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
                     | 响铃 | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | PENDING | UNSUPPORTED | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
-                    | 固件 | READ_ONLY (READONLY_FIRMWARE) | READ_ONLY (READONLY_FIRMWARE) | UNKNOWN | UNKNOWN | READ_ONLY (READONLY_FIRMWARE) | READ_ONLY (READONLY_FIRMWARE) | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
+                    | 固件 | PENDING (OFFICIAL_UPGRADE) | PENDING (OFFICIAL_UPGRADE) | UNKNOWN | UNKNOWN | PENDING (XIAOMI_OTA) | PENDING (OFFICIAL_UPGRADE) | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
                     | 重命名/设备信息 | PENDING | PENDING | UNKNOWN | UNKNOWN | PENDING | PENDING | UNSUPPORTED (DEVICE_PROFILE_WATCH) | UNKNOWN |
                     """;
             eq(renderMarkdown(), expected, "renderMarkdown golden");
@@ -2522,4 +2533,36 @@ public final class CoreTests {
             eq(HearingLog.removeAt(null, 0).size(), 0, "null safe");
         });
     }
+
+    static void testXiaomiOta() {
+        check("Xiaomi OTA helpers: file flag, block request, content size, reasons, md5", () -> {
+            XiaomiOta.FileFlag f = XiaomiOta.parseFileFlag(hex("00020000 0010"));
+            ok(f != null, "flag parsed");
+            eq(f.offset, 0x20000L, "flag offset");
+            eq(f.length, 16, "flag length");
+            ok(XiaomiOta.parseFileFlag(hex("0000")) == null, "short flag rejected");
+            ok(XiaomiOta.parseFileFlag(hex("FFFFFFFF FFFF")) == null, "overflow flag rejected");
+            ok(XiaomiOta.parseFileFlag(hex("00000000 4001")) == null, "oversized flag rejected");
+
+            XiaomiOta.BlockRequest b = XiaomiOta.parseBlockRequest(hex("00000100 0020"));
+            ok(b != null, "block parsed");
+            eq(b.offset, 256L, "block offset");
+            eq(b.length, 32, "block length");
+            XiaomiOta.BlockRequest done = XiaomiOta.parseBlockRequest(hex("00000000 0000"));
+            ok(done != null && done.offset == 0 && done.length == 0, "completion marker valid");
+            ok(XiaomiOta.parseBlockRequest(hex("00000000 4001")) == null, "oversized block rejected");
+            ok(XiaomiOta.parseBlockRequest(hex("FFFFFFFFFF 0010")) == null, "block offset overflow rejected");
+
+            eq(XiaomiOta.parseContentSize(hex("00100000")), 1048576L, "content size");
+            eq(XiaomiOta.parseContentSize(hex("00000000")), -1L, "zero content size rejected");
+            eq(XiaomiOta.parseContentSize(hex("00")), -1L, "short content size rejected");
+            eq(XiaomiOta.md5Hex("abc"), "900150983cd24fb0d6963f7d28e17f72", "md5 hex");
+            ok(XiaomiOta.canUpdateReason(1).contains("电量"), "low battery reason");
+            ok(XiaomiOta.canUpdateReason(3).contains("相同"), "same version reason");
+            ok(XiaomiOta.canUpdateReason(99).contains("99"), "unknown reason code");
+            ok(XiaomiOta.statusReason(3).contains("密钥"), "key mismatch reason");
+            ok(XiaomiOta.statusReason(99).contains("99"), "unknown status code");
+        });
+    }
+
 }

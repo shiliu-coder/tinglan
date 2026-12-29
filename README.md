@@ -1,11 +1,11 @@
 # 听澜 TingLan — 安卓耳机全能管理（AirPods / 小米 / OPPO / 华为 / vivo）
 
-> **范围确认（2026-12-28，用户明确接受）**：固件更新采用「只读升级助手」（版本对照 + 升级检查清单 + 官方 App 跳转 + 升级后复检；不下载/不刷写第三方固件）；
+> **范围确认（2026-12-29 更新）**：固件更新不再只读——小米 / Redmi / POCO 支持「目录或本机固件 MD5 校验 → 用户二次确认 → 实验性 RCSP OTA」；AirPods / Beats 与 OPPO / 华为 / vivo 仍以版本对照与官方 App 升级指引为主（Android 无公开刷写通道）。第三方固件存在变砖/不可回滚风险，需用户明确确认；
 > OPPO / 华为 / vivo 配套耳机采用「标准 BLE + 系统音频」管理边界（电量/设备信息/厂商型号固件/重命名/通用 BLE 心率 + 官方 App 跳转；不实现私有 ANC/EQ/多点协议）。
 >
 > 「听澜」取“聆听声澜、见微知著”之意：在 Android 上把 AirPods 的原生体验、小米 RCSP 的深度配置，
 > 以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 能力，收进一个统一、克制、可审计的原生应用。
-> 仓库：`shiliu-coder/tinglan` · 版本 **2.3.0**（versionCode 230）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
+> 仓库：`shiliu-coder/tinglan` · 版本 **2.4.0**（versionCode 240）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
 
 免 root、免 Xposed。AirPods 通过经典 L2CAP（PSM `0x1001`）使用 AACP 协议，把 iPhone 上
 AirPods 的原生体验搬到安卓；Xiaomi / Redmi / POCO 通过 RCSP（RFCOMM / BLE GATT 回退）深度管理；
@@ -23,6 +23,34 @@ Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信�
 商标与非关联声明见 `TRADEMARKS.md`，隐私见 `PRIVACY.md`，安全见 `SECURITY.md`，
 AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
 爬虫、代理或云端通道读取本仓库或衍生内容。**
+
+## 2.4.0 小米连接加固与实验性固件更新（仅 Android）
+
+> 版本 **2.4.0**（versionCode 240）。用户明确要求取消固件只读限制并修复小米连接问题：本轮新增小米实验性 RCSP 固件更新链路与多项小米连接/扫描修复；**真机 OTA 与小米连接仍需实体硬件回归，不能视为已验证**。
+
+### 小米连接加固（针对“连接不上”）
+
+- **发现阶段**：设备页扫描同时启动经典蓝牙发现与 BLE LE 扫描（25 秒窗口/手动停止同步收尾）；名称读取增加 `EXTRA_NAME` / `getAlias()` 兜底；扫描结果按地址去重并记住分类提示（名称/品牌/是否为小米或第三方/原始 `BluetoothDevice`）。
+- **路由提示**：新增 `PodRuntime.rememberScanHint` / `connectWithHint`，`resolveXiaomi` / `resolveThirdPartyBrand` / `connectAfterBond` 均参考扫描提示；解决扫描时名称缺失或配对后 `getName()` 为空导致误走 AirPods AACP 的问题。扫描得到的 `BluetoothDevice` 直接传给 `XiaomiClient` / `ThirdPartyClient`，保留 BLE-only 随机地址类型；BLE-only 设备在系统拒绝经典配对时直接尝试 GATT。
+- **传输层回退**：RFCOMM 在 FD2D / XiaoAI / SPP 之后新增非加密 SPP 与固定 RFCOMM 通道 1 回退（小米/杰理耳机常见通道），再回退 BLE GATT AF00；错误信息列出所有尝试路径。
+- **BLE GATT 兼容**：Android 13+ 使用 `writeDescriptor(descriptor, value)` 新 API；仅支持 Indicate 的 AF06 使用 `ENABLE_INDICATION_VALUE`；保留 MTU 512 与无响应写节流。
+- **链路追踪**：`XiaomiClient` 记录本次连接每一步的结果（设备来源、`rfcomm-fd2d`/`rfcomm-xiaoai`/`rfcomm-spp`/`rfcomm-insecure`/`rfcomm-ch1`/`gatt-af00` 各回退、最终 `transport`、`auth`/`target-info`/`config` 与 GATT 重试路径），最多保留 32 条；连接成功或失败时写入诊断事件，诊断报告新增 `小米链路:` 行（≤600 字）。失败原因不再只有一句汇总文案，可直接看出卡在哪一步。
+- **验证范围**：以上路径通过编译、静态检查与模拟器界面回归；因无实体小米耳机，**真实连接是否恢复仍取决于具体型号/ROM/耳机状态，请连接后导出诊断日志反馈**（诊断新增 `数据` 行与 `小米链路` 行）。
+
+### 固件更新（取消只读，小米实验性 RCSP OTA）
+
+- **能力矩阵**：固件不再标记 `READ_ONLY`：小米为 `PENDING / XIAOMI_OTA`，AirPods 与第三方为 `PENDING / OFFICIAL_UPGRADE`；`READ_ONLY` 枚举保留但不再用于固件。首页 / 控制页 / 设备页 / 旧版首页 / 设置帮助中的「只读 / 不下载 / 不刷写」文案同步更新。
+- **核心协议**：新增 `core/XiaomiOta`（0xE1 文件标识偏移、0xE2 资格询问、0xE3 进入升级、0xE8 内容大小、0xE5 设备拉取分块、0xE6 校验状态、0xE7 重启），设备驱动式流程（设备拉块、主机按请求窗口回传原始固件字节），带 64 MB 文件上限、30+ 秒空闲/校验超时、E4 失败回退与结果码中文映射。
+- **双路径准备固件**：设备页「下载固件」从在线目录条目的 HTTPS 链接下载（64 MB 上限、进度/离线中止、流式 MD5 校验）；「选择文件」通过 SAF 读取本机固件（64 MB 上限、复制到应用缓存、MD5 与当前型号目录条目比对，未匹配时明确警示）。无链接/无 MD5 的离线基线不允许直接下载，但可手动选文件。
+- **安全门禁**：仅在小米已连接、非演示模式、双耳电量 ≥30%（或充电中）且已选固件时允许开始；开始前二次确认列出固件名、当前版本、双耳电量、MD5 匹配状态及变砖/不可回滚风险；更新期间禁止切换设备/断开；成功后等待耳机重启并自动重连，由既有固件时间线检测版本变化并待确认；失败时显示原因并尽力发送 E4 退出升级模式。
+- **其他品牌**：AirPods / Beats 与 OPPO / 华为 / vivo 仍无公开 rootless 刷写通道，保留版本对照 + 官方 App/系统升级指引与「打开官方 App」入口；不伪造刷写成功。
+- **隐私**：`PRIVACY.md` 与「数据与联网」新增第 4 个联网目的地：仅用户主动点击「下载固件」时访问目录条目的 HTTPS 链接，离线模式阻断。
+
+### 验证记录（2.4.0 工作区）
+
+- Java 核心测试 **92 项** 通过（新增 XiaomiOta 解析/MD5/错误码测试）；Rust 参考核心 **86+1 项** 通过；静态门禁通过。
+- 临时副本构建 `release` 与 `debug` APK 成功（2.4.0 / versionCode 240，签名证书不变）；`dist/TingLan-v2.4.0.apk` 为本次产物，旧版本 APK 保留不覆盖。
+- 模拟器（nwsim35，API 35，debug）验证：小米设备页新固件卡（目录包提示、下载/选择文件、已选固件信息、开始更新/移除按钮、演示模式拒绝写入提示）、本机固件 SAF 选择与未匹配 MD5 警示、已有配置/页面无崩溃；真实小米连接与 OTA 写入因无实体设备**未验证**。
 
 ## 2.3.0 听力记录回看与单条管理、诊断补全（仅 Android）
 
@@ -909,7 +937,7 @@ podbridge/
 ├── LICENSE / LICENSE-APACHE-2.0.txt / NOTICE / LEGAL.md / AI_USAGE_POLICY.md
 ├── THIRD_PARTY_NOTICES.md / TRADEMARKS.md / PRIVACY.md / SECURITY.md / CONTRIBUTING.md
 ├── android/ shell/ web/          早期自写原型归档（不参与 1.0.0 构建）
-└── dist/                        发布产物目录（按版本命名；保留 2.0.0~2.1.0 历史 APK，含 2.2.0 / 2.2.1 / 2.3.0 APK）
+└── dist/                        发布产物目录（按版本命名；保留 2.0.0~2.1.0 历史 APK，含 2.2.0 / 2.2.1 / 2.3.0 / 2.4.0 APK）
 ```
 
 > 目录名 `podbridge/` 为历史本地路径；仓库已更名为 `shiliu-coder/tinglan`。

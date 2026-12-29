@@ -41,16 +41,21 @@ import com.podbridge.app.core.Policy;
 import com.podbridge.app.core.Proximity;
 import com.podbridge.app.core.Session;
 import com.podbridge.app.core.XiaomiProtocol;
+import com.podbridge.app.core.XiaomiOta;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -426,6 +431,23 @@ public final class PodRuntime {
         }
     }
 
+    /** Short-lived classification from scan results (name / brand / scanned BluetoothDevice). */
+    private static final class ConnectHint {
+        final String name;
+        final boolean xiaomi;
+        final boolean thirdParty;
+        final Brands.Brand brand;
+        final BluetoothDevice device;
+
+        ConnectHint(String name, boolean xiaomi, boolean thirdParty, Brands.Brand brand, BluetoothDevice device) {
+            this.name = name;
+            this.xiaomi = xiaomi;
+            this.thirdParty = thirdParty;
+            this.brand = brand;
+            this.device = device;
+        }
+    }
+
     private static PodRuntime instance;
 
     public static synchronized PodRuntime get(Context context) {
@@ -457,6 +479,11 @@ public final class PodRuntime {
     });
     private final ExecutorService firmwareExec = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "pod-firmware");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ExecutorService otaExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "pod-xiaomi-ota");
         t.setDaemon(true);
         return t;
     });
@@ -570,6 +597,7 @@ public final class PodRuntime {
     private ScheduledFuture<?> xiaomiPoll;
     private volatile boolean xiaomiBatteryAlerted;
     private volatile boolean tpBatteryAlerted;
+    private final java.util.Map<String, ConnectHint> connectHints = new java.util.HashMap<>();
 
     // ---- third-party earbuds (OPPO/HUAWEI/vivo, standard BLE GATT) ---------
     private volatile boolean thirdPartyMode;
@@ -600,6 +628,13 @@ public final class PodRuntime {
     // ---- firmware update identification ------------------------------------
     private volatile boolean firmwareBusy;
     private volatile String firmwareMessage = "";
+    // Xiaomi firmware update pipeline (download -> MD5 verify -> user confirm -> RCSP OTA)
+    private volatile boolean xiaomiOtaDownloading, xiaomiOtaRunning, xiaomiOtaRebooted;
+    private volatile int xiaomiOtaProgress;
+    private volatile String xiaomiOtaMessage = "", xiaomiOtaError = "";
+    private volatile File xiaomiFirmwareFile;
+    private volatile String xiaomiFirmwareLabel = "", xiaomiFirmwareMd5 = "";
+    private volatile boolean xiaomiFirmwareVerified;
     private volatile long firmwareCheckedAt;
     private volatile Map<String, String> appleCatalog;
     private volatile List<Firmware.XiaomiEntry> xiaomiCatalog;
@@ -2941,9 +2976,45 @@ public final class PodRuntime {
         }
     }
 
+    /** Remember how a scan result was classified so later GATT/connect calls keep the route. */
+    public void rememberScanHint(String address, String name, boolean xiaomi, boolean thirdParty,
+                                 Brands.Brand brand, BluetoothDevice device) {
+        if (address == null || address.trim().isEmpty()) return;
+        String clean = name == null ? "" : name.trim();
+        if ("未知设备".equals(clean)) clean = "";
+        synchronized (connectHints) {
+            ConnectHint old = connectHints.get(address.toUpperCase(Locale.ROOT));
+            if (old != null) {
+                if (clean.isEmpty()) clean = old.name;
+                if (!xiaomi) xiaomi = old.xiaomi;
+                if (!thirdParty) thirdParty = old.thirdParty;
+                if (brand == null) brand = old.brand;
+                if (device == null) device = old.device;
+            }
+            connectHints.put(address.toUpperCase(Locale.ROOT),
+                    new ConnectHint(clean, xiaomi, thirdParty, brand, device));
+        }
+    }
+
+    private ConnectHint hintFor(String target) {
+        if (target == null || target.isEmpty()) return null;
+        synchronized (connectHints) {
+            return connectHints.get(target.toUpperCase(Locale.ROOT));
+        }
+    }
+
+    /** Connect using scan-result classification hints (does not change legacy callers). */
+    public void connectWithHint(String target, String name, boolean xiaomi, boolean thirdParty,
+                                Brands.Brand brand, BluetoothDevice device) {
+        rememberScanHint(target, name, xiaomi, thirdParty, brand, device);
+        connect(target);
+    }
+
     private boolean resolveXiaomi(String target) {
         if (target == null || target.isEmpty()) return false;
         if (isWatchTarget(target)) return false;
+        ConnectHint hint = hintFor(target);
+        if (hint != null && (hint.xiaomi || XiaomiProtocol.isXiaomiName(hint.name))) return true;
         if (xiaomiMode && target.equalsIgnoreCase(address)) return true;
         String prefAddr = prefStr(KEY_ADDRESS, null);
         if (prefAddr != null && prefAddr.equalsIgnoreCase(target)
@@ -2984,9 +3055,13 @@ public final class PodRuntime {
         xiaomiClient.close();
         postSession(this::teardownSession);
         state = new Session.State(); // drop any previous AACP model before the CONNECTING snapshot
+        ConnectHint connectHint = hintFor(target);
         synchronized (xiaomiLock) {
             xError = null;
             String customName = customXiaomiName(target);
+            if ((customName == null || customName.isEmpty()) && connectHint != null && !connectHint.name.isEmpty()) {
+                customName = connectHint.name;
+            }
             xName = (customName != null && !customName.isEmpty()) ? customName : prefStr(KEY_NAME, "小米耳机");
             xRinging = false;
             xNoise = -1;
@@ -3010,7 +3085,8 @@ public final class PodRuntime {
         xiaomiExec.execute(() -> {
             if (gen != connectGeneration || !xiaomiMode) return;
             try {
-                xiaomiClient.open(app, adapter, target, new XiaomiClient.Listener() {
+                xiaomiClient.open(app, adapter, target, connectHint == null ? null : connectHint.device,
+                        new XiaomiClient.Listener() {
                     @Override public void onReady(XiaomiProtocol.TargetInfo info, Map<Integer, byte[]> config) {
                         xiaomiExec.execute(() -> handleXiaomiReady(gen, info, config));
                     }
@@ -3052,9 +3128,14 @@ public final class PodRuntime {
     private void handleXiaomiReady(long gen, XiaomiProtocol.TargetInfo info, Map<Integer, byte[]> config) {
         if (gen != connectGeneration || !xiaomiMode) return;
         diag("xiaomi ready name=" + (info == null ? "?" : info.name) + " version=" + (info == null ? "?" : info.version));
+        diag("xiaomi trace: " + xiaomiClient.traceText());
         connection = Connection.CONNECTED;
         error = null;
         reconnectAttempt = 0;
+        if (xiaomiOtaRebooted) {
+            xiaomiOtaRebooted = false;
+            xiaomiOtaMessage = "已重新连接，请确认固件版本";
+        }
         recordConnectAttempt(true);
         String customName = customXiaomiName(address);
         synchronized (xiaomiLock) {
@@ -3283,10 +3364,26 @@ public final class PodRuntime {
     private void handleXiaomiClosed(long gen, String reason) {
         if (gen != connectGeneration) return;
         diag("xiaomi closed: " + reason);
+        String xiaomiTrace = xiaomiClient.traceText();
+        if (!xiaomiTrace.isEmpty()) diag("xiaomi trace: " + xiaomiTrace);
         cancelXiaomiPoll();
         cancelFitTimers();
         xFitRunning = false;
         xiaomiClient.close();
+        if (xiaomiOtaRebooted && !userDisconnected) {
+            xiaomiOtaRebooted = false;
+            connection = Connection.DISCONNECTED;
+            error = null;
+            reconnectAttempt = 0;
+            xiaomiOtaMessage = "固件更新完成，耳机重启中，正在自动重连…";
+            diag("xiaomi post-ota reboot disconnect; scheduling reconnect");
+            scheduleReconnect();
+            error = xiaomiOtaMessage;
+            updateNotification();
+            persistWidgetSnapshot();
+            notifyChanged();
+            return;
+        }
         boolean wasConnected = connection == Connection.CONNECTED;
         boolean wasConnecting = connection == Connection.CONNECTING;
         if ((wasConnected || wasConnecting) && !userDisconnected) recordConnectAttempt(false);
@@ -3370,6 +3467,11 @@ public final class PodRuntime {
     private Brands.Brand resolveThirdPartyBrand(String target) {
         if (target == null || target.isEmpty()) return null;
         if (isWatchTarget(target)) return null;
+        ConnectHint hint = hintFor(target);
+        if (hint != null) {
+            if (hint.thirdParty && hint.brand != null && Brands.isThirdParty(hint.brand)) return hint.brand;
+            if (XiaomiProtocol.isXiaomiName(hint.name)) return null;
+        }
         if (thirdPartyMode && target.equalsIgnoreCase(address)) {
             Brands.Brand cur = Brands.fromKey(thirdPartyBrand);
             if (Brands.isThirdParty(cur)) return cur;
@@ -3424,14 +3526,20 @@ public final class PodRuntime {
         postSession(this::teardownSession);
         state = new Session.State(); // drop any previous AACP model before the CONNECTING snapshot
         updateScan();
+        ConnectHint tpConnectHint = hintFor(target);
         String resolvedName = profileName(target);
         if (resolvedName == null || resolvedName.isEmpty()) {
             String prefAddr = prefStr(KEY_ADDRESS, null);
             if (prefAddr != null && prefAddr.equalsIgnoreCase(target)) resolvedName = prefStr(KEY_NAME, null);
         }
+        if ((resolvedName == null || resolvedName.isEmpty()) && tpConnectHint != null && !tpConnectHint.name.isEmpty()) {
+            resolvedName = tpConnectHint.name;
+        }
         if (resolvedName == null || resolvedName.isEmpty()) {
             try {
-                resolvedName = adapter.getRemoteDevice(target).getName();
+                BluetoothDevice rd = tpConnectHint != null && tpConnectHint.device != null
+                        ? tpConnectHint.device : adapter.getRemoteDevice(target);
+                resolvedName = rd.getName();
             } catch (Throwable ignored) {
             }
         }
@@ -3454,12 +3562,14 @@ public final class PodRuntime {
         persistWidgetSnapshot();
         notifyChanged();
         final long gen = ++connectGeneration;
+        BluetoothDevice tpDevice = tpConnectHint != null && tpConnectHint.device != null
+                ? tpConnectHint.device : null;
         try {
-            HiddenApi.connectProfiles(app, adapter.getRemoteDevice(target));
+            HiddenApi.connectProfiles(app, tpDevice != null ? tpDevice : adapter.getRemoteDevice(target));
         } catch (Throwable ignored) {
         }
         try {
-            thirdPartyClient.open(adapter, target, new ThirdPartyClient.Listener() {
+            thirdPartyClient.open(adapter, target, tpDevice, new ThirdPartyClient.Listener() {
                 @Override
                 public void onBattery(final int percent) {
                     main.post(() -> handleThirdPartyBattery(gen, percent));
@@ -4339,7 +4449,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.3.0 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.4.0 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -4357,6 +4467,389 @@ public final class PodRuntime {
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    // ---- Xiaomi firmware download / staged file / RCSP OTA ----------------
+    private static final String XIAOMI_OTA_DIR = "xiaomi-ota";
+
+    private static File xiaomiOtaDir(Context ctx) {
+        File dir = new File(ctx.getCacheDir(), XIAOMI_OTA_DIR);
+        if (!dir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    public File newXiaomiManualFile() {
+        return new File(xiaomiOtaDir(app), "manual-" + System.currentTimeMillis() + ".bin");
+    }
+
+    private boolean isXiaomiCacheFile(File f) {
+        try {
+            return f != null && f.getCanonicalPath().startsWith(xiaomiOtaDir(app).getCanonicalPath());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public boolean xiaomiOtaDownloading() {
+        return xiaomiOtaDownloading;
+    }
+
+    public boolean xiaomiOtaRunning() {
+        return xiaomiOtaRunning;
+    }
+
+    public boolean xiaomiOtaBusy() {
+        return xiaomiOtaDownloading || xiaomiOtaRunning;
+    }
+
+    public int xiaomiOtaProgress() {
+        return xiaomiOtaProgress;
+    }
+
+    public String xiaomiOtaMessage() {
+        return xiaomiOtaMessage;
+    }
+
+    public String xiaomiOtaError() {
+        return xiaomiOtaError;
+    }
+
+    public boolean xiaomiStagedFirmware() {
+        File f = xiaomiFirmwareFile;
+        return f != null && f.exists() && f.length() > 0;
+    }
+
+    public String xiaomiStagedLabel() {
+        return xiaomiFirmwareLabel;
+    }
+
+    public String xiaomiStagedMd5() {
+        return xiaomiFirmwareMd5;
+    }
+
+    public boolean xiaomiStagedVerified() {
+        return xiaomiFirmwareVerified;
+    }
+
+    /**
+     * Best matching catalog package with a downloadable HTTPS link and MD5 for the
+     * connected Xiaomi device. Requires an online catalog refresh (baseline has no links).
+     */
+    public Firmware.XiaomiEntry xiaomiFirmwarePackage() {
+        if (!xiaomiMode) return null;
+        List<Firmware.XiaomiEntry> entries = xiaomiFirmwareEntries();
+        Firmware.XiaomiEntry best = null;
+        for (Firmware.XiaomiEntry e : entries) {
+            if (e == null || e.link == null || e.md5 == null) continue;
+            if (!e.link.toLowerCase(Locale.ROOT).startsWith("https://")) continue;
+            if (e.md5.trim().length() != 32) continue;
+            if (best == null || Firmware.compareVersions(e.version, best.version) > 0) best = e;
+        }
+        return best;
+    }
+
+    public void downloadXiaomiFirmware() {
+        if (xiaomiOtaDownloading || xiaomiOtaRunning) return;
+        if (offline()) {
+            xiaomiOtaError = "离线模式已开启，未发起联网";
+            xiaomiOtaMessage = "";
+            notifyChanged();
+            return;
+        }
+        if (!xiaomiMode || connection != Connection.CONNECTED) {
+            xiaomiOtaError = "请先连接小米 / Redmi 耳机";
+            xiaomiOtaMessage = "";
+            notifyChanged();
+            return;
+        }
+        final Firmware.XiaomiEntry entry = xiaomiFirmwarePackage();
+        if (entry == null) {
+            xiaomiOtaError = "目录暂无带 HTTPS 链接与 MD5 的固件包；请先点击「检查固件更新」刷新在线目录，或手动选择本机固件文件";
+            xiaomiOtaMessage = "";
+            notifyChanged();
+            return;
+        }
+        String cur = xiaomiSnap == null ? "" : xiaomiSnap.version;
+        if (cur != null && !cur.isEmpty()
+                && Firmware.compareVersions(cur, entry.version) >= 0) {
+            xiaomiOtaError = "当前版本 " + cur + " 已不低于目录固件 " + entry.version + "；如需重刷请手动选择固件文件";
+            xiaomiOtaMessage = "";
+            notifyChanged();
+            return;
+        }
+        xiaomiOtaDownloading = true;
+        xiaomiOtaProgress = 0;
+        xiaomiOtaError = "";
+        xiaomiOtaMessage = "正在下载 " + entry.model + " " + entry.version + "…";
+        notifyChanged();
+        final String label = entry.model + " " + entry.version
+                + (entry.region == null || entry.region.isEmpty() ? "" : " · " + entry.region);
+        otaExec.execute(() -> downloadXiaomiFirmwareWorker(entry, label));
+    }
+
+    private void downloadXiaomiFirmwareWorker(Firmware.XiaomiEntry entry, String label) {
+        File dir = xiaomiOtaDir(app);
+        File part = new File(dir, "download.part");
+        File target = new File(dir, "firmware-download.bin");
+        HttpURLConnection conn = null;
+        try {
+            if (offline()) throw new IOException("离线模式已开启，未发起联网");
+            URL url = new URL(entry.link);
+            if (!"https".equalsIgnoreCase(url.getProtocol())) throw new IOException("固件链接不是 HTTPS");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(12000);
+            conn.setReadTimeout(30000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "TingLan/2.4.0 (Android)");
+            conn.setRequestProperty("Accept", "application/octet-stream,*/*");
+            int code = conn.getResponseCode();
+            if (code != HttpURLConnection.HTTP_OK) throw new IOException("下载失败：HTTP " + code);
+            long total = conn.getContentLengthLong();
+            if (total > XiaomiOta.MAX_FIRMWARE_BYTES) throw new IOException("固件文件超过 64 MB 上限");
+            MessageDigest md = MessageDigest.getInstance("MD5");
+            long done = 0;
+            long lastPublish = 0;
+            try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(part)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    if (offline()) throw new IOException("离线模式已开启，已停止下载");
+                    out.write(buf, 0, n);
+                    md.update(buf, 0, n);
+                    done += n;
+                    if (done > XiaomiOta.MAX_FIRMWARE_BYTES) throw new IOException("固件文件超过 64 MB 上限");
+                    long now = SystemClock.uptimeMillis();
+                    if (now - lastPublish > 200) {
+                        lastPublish = now;
+                        long denom = total > 0 ? total : done;
+                        xiaomiOtaProgress = (int) Math.min(95, done * 95 / Math.max(1, denom));
+                        xiaomiOtaMessage = "正在下载固件 " + xiaomiOtaProgress + "%";
+                        notifyChanged();
+                    }
+                }
+                out.flush();
+            }
+            if (done <= 0) throw new IOException("固件文件为空");
+            String actual = Bytes.hex(md.digest()).toLowerCase(Locale.ROOT);
+            String expect = entry.md5 == null ? "" : entry.md5.trim().toLowerCase(Locale.ROOT);
+            if (expect.isEmpty()) throw new IOException("目录缺少 MD5，无法校验固件");
+            if (!expect.equals(actual)) {
+                throw new IOException("固件 MD5 校验失败（期望 " + expect.substring(0, 8)
+                        + "…，实际 " + actual.substring(0, 8) + "…）");
+            }
+            File old = xiaomiFirmwareFile;
+            if (old != null && isXiaomiCacheFile(old) && !old.equals(target) && old.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                old.delete();
+            }
+            if (target.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            }
+            if (!part.renameTo(target)) throw new IOException("无法保存固件文件");
+            part = null;
+            xiaomiFirmwareFile = target;
+            xiaomiFirmwareLabel = label;
+            xiaomiFirmwareMd5 = actual;
+            xiaomiFirmwareVerified = true;
+            xiaomiOtaProgress = 100;
+            xiaomiOtaMessage = "固件已下载并通过 MD5 校验";
+            xiaomiOtaError = "";
+            diag("xiaomi firmware downloaded " + entry.version + " md5=" + actual);
+        } catch (Throwable t) {
+            if (part != null && part.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                part.delete();
+            }
+            xiaomiOtaProgress = 0;
+            xiaomiOtaMessage = "";
+            xiaomiOtaError = "固件下载失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            diag("xiaomi firmware download failed: " + xiaomiOtaError);
+        } finally {
+            xiaomiOtaDownloading = false;
+            if (conn != null) conn.disconnect();
+            notifyChanged();
+        }
+    }
+
+    private static String md5File(File file) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("MD5");
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+        }
+        return Bytes.hex(md.digest()).toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Stage a local firmware file (copied by the SAF picker). If its MD5 matches a
+     * catalog entry for the connected model it is marked verified; otherwise it is still
+     * staged but the UI must show an explicit unverified warning before flashing.
+     */
+    public boolean stageXiaomiFirmware(File file, String displayName) {
+        if (xiaomiOtaDownloading || xiaomiOtaRunning) {
+            xiaomiOtaError = "固件任务进行中，请稍候";
+            notifyChanged();
+            return false;
+        }
+        if (file == null || !file.exists() || !file.isFile()) {
+            xiaomiOtaError = "固件文件不存在";
+            notifyChanged();
+            return false;
+        }
+        long len = file.length();
+        if (len <= 0 || len > XiaomiOta.MAX_FIRMWARE_BYTES) {
+            xiaomiOtaError = "固件文件大小无效（需小于 64 MB）";
+            notifyChanged();
+            return false;
+        }
+        try {
+            String md5 = md5File(file);
+            boolean matched = false;
+            String label = displayName == null || displayName.trim().isEmpty() ? "本机固件文件" : displayName.trim();
+            if (xiaomiMode) {
+                for (Firmware.XiaomiEntry e : xiaomiFirmwareEntries()) {
+                    if (e.md5 != null && !e.md5.isEmpty() && e.md5.equalsIgnoreCase(md5)) {
+                        matched = true;
+                        label = e.model + " " + e.version
+                                + (e.region == null || e.region.isEmpty() ? "" : " · " + e.region);
+                        break;
+                    }
+                }
+            }
+            File old = xiaomiFirmwareFile;
+            if (old != null && isXiaomiCacheFile(old) && !old.equals(file) && old.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                old.delete();
+            }
+            xiaomiFirmwareFile = file;
+            xiaomiFirmwareLabel = label;
+            xiaomiFirmwareMd5 = md5;
+            xiaomiFirmwareVerified = matched;
+            xiaomiOtaProgress = 0;
+            xiaomiOtaError = "";
+            xiaomiOtaMessage = matched ? "固件文件已通过目录 MD5 校验" : "已选择固件文件（未匹配目录 MD5）";
+            notifyChanged();
+            return true;
+        } catch (Throwable t) {
+            xiaomiOtaError = "无法读取固件文件：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            notifyChanged();
+            return false;
+        }
+    }
+
+    public void clearXiaomiStagedFirmware() {
+        if (xiaomiOtaBusy()) return;
+        File f = xiaomiFirmwareFile;
+        if (f != null && isXiaomiCacheFile(f) && f.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        }
+        xiaomiFirmwareFile = null;
+        xiaomiFirmwareLabel = "";
+        xiaomiFirmwareMd5 = "";
+        xiaomiFirmwareVerified = false;
+        xiaomiOtaProgress = 0;
+        xiaomiOtaMessage = "";
+        xiaomiOtaError = "";
+        notifyChanged();
+    }
+
+    /** Start the confirmed RCSP OTA update on the staged firmware file. */
+    public void startXiaomiOta() {
+        if (xiaomiOtaDownloading || xiaomiOtaRunning) return;
+        xiaomiOtaError = "";
+        if (demoMode) {
+            xiaomiOtaError = "演示模式不执行真实固件写入";
+            notifyChanged();
+            return;
+        }
+        if (!xiaomiMode || connection != Connection.CONNECTED) {
+            xiaomiOtaError = "请先连接小米 / Redmi 耳机";
+            notifyChanged();
+            return;
+        }
+        final File file = xiaomiFirmwareFile;
+        if (file == null || !file.exists() || file.length() <= 0) {
+            xiaomiOtaError = "请先下载目录固件或选择本机固件文件";
+            notifyChanged();
+            return;
+        }
+        XiaomiState xs = xiaomiSnap;
+        boolean charging = xs != null && (xs.leftCharging || xs.rightCharging);
+        if (xs == null || xs.left < 0 || xs.right < 0) {
+            xiaomiOtaError = "未读取到双耳电量，无法确认电量充足，已取消更新";
+            notifyChanged();
+            return;
+        }
+        if (Math.min(xs.left, xs.right) < XiaomiOta.MIN_BATTERY_PERCENT && !charging) {
+            xiaomiOtaError = "双耳电量低于 " + XiaomiOta.MIN_BATTERY_PERCENT + "%（当前 "
+                    + xs.left + "/" + xs.right + "%），请先充电后再更新";
+            notifyChanged();
+            return;
+        }
+        final long gen = connectGeneration;
+        final String label = xiaomiFirmwareLabel;
+        final String md5 = xiaomiFirmwareMd5;
+        final boolean verified = xiaomiFirmwareVerified;
+        xiaomiOtaRunning = true;
+        xiaomiOtaRebooted = false;
+        xiaomiOtaProgress = 0;
+        xiaomiOtaMessage = "准备更新固件…";
+        cancelXiaomiPoll();
+        diag("xiaomi ota start label=" + label + " md5=" + md5 + " verified=" + verified);
+        notifyChanged();
+        xiaomiExec.execute(() -> {
+            final long[] lastNotify = {0};
+            try {
+                xiaomiClient.otaUpdate(file, (percent, phase) -> {
+                    long now = SystemClock.uptimeMillis();
+                    if (percent < 100 && now - lastNotify[0] < 220) return;
+                    lastNotify[0] = now;
+                    xiaomiOtaProgress = Math.max(0, Math.min(100, percent));
+                    xiaomiOtaMessage = phase + " " + xiaomiOtaProgress + "%";
+                    notifyChanged();
+                });
+                if (gen != connectGeneration || !xiaomiMode) {
+                    xiaomiOtaRunning = false;
+                    xiaomiOtaError = "连接状态已变化，固件更新结果未知，请重新连接确认版本";
+                    notifyChanged();
+                    return;
+                }
+                xiaomiOtaRunning = false;
+                xiaomiOtaProgress = 100;
+                xiaomiOtaMessage = "固件更新完成，耳机正在重启；重连后请确认版本";
+                xiaomiOtaError = "";
+                xiaomiOtaRebooted = true;
+                if (isXiaomiCacheFile(file) && file.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+                }
+                xiaomiFirmwareFile = null;
+                xiaomiFirmwareLabel = "";
+                xiaomiFirmwareMd5 = "";
+                xiaomiFirmwareVerified = false;
+                diag("xiaomi ota success");
+                notifyChanged();
+            } catch (Throwable t) {
+                xiaomiOtaRunning = false;
+                xiaomiOtaMessage = "固件更新失败";
+                xiaomiOtaError = "固件更新失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+                diag("xiaomi ota failed: " + xiaomiOtaError);
+                try {
+                    xiaomiClient.otaExitBestEffort();
+                } catch (Throwable ignored) {
+                }
+                if (gen == connectGeneration && xiaomiMode && connection == Connection.CONNECTED) {
+                    startXiaomiPoll(gen);
+                }
+                notifyChanged();
+            }
+        });
     }
 
     // ---- settings ----------------------------------------------------------
@@ -4740,6 +5233,11 @@ public final class PodRuntime {
                     .append(" eq=").append(xs.eqPreset).append(" inEar=").append(xs.inEarRaw)
                     .append(" touch=").append(xs.touchRaw == null ? "none" : Bytes.hex(xs.touchRaw))
                     .append(" error=").append(xs.error).append('\n');
+            String xTrace = xiaomiClient.traceText();
+            if (!xTrace.isEmpty()) {
+                if (xTrace.length() > 600) xTrace = xTrace.substring(xTrace.length() - 600);
+                sb.append("小米链路: ").append(xTrace).append('\n');
+            }
             XiaomiAdvanced adv = xs.adv;
             sb.append("小米高级: adaptiveSound=").append(adv.adaptiveSound).append(" promptSounds=").append(adv.promptSounds)
                     .append(" personalizedNoise=").append(adv.personalizedNoise).append(" smartNoise=").append(adv.smartNoise)
@@ -4928,10 +5426,18 @@ public final class PodRuntime {
     public void connectAfterBond(String addr, android.bluetooth.BluetoothDevice device) {
         if (addr == null || addr.isEmpty()) return;
         try {
+            ConnectHint h = hintFor(addr);
             String n = device == null ? null : device.getName();
-            if (XiaomiProtocol.isXiaomiName(n) || Brands.isThirdParty(Brands.detect(n))) {
-                prefs.edit().putString(KEY_NAME, n).apply();
-                rememberProfile(addr, n, null, null);
+            if (n == null || n.trim().isEmpty() || "未知设备".equals(n.trim())) {
+                if (h != null && !h.name.isEmpty()) n = h.name;
+            }
+            if (n != null && !n.trim().isEmpty()) {
+                rememberScanHint(addr, n, XiaomiProtocol.isXiaomiName(n),
+                        Brands.isThirdParty(Brands.detect(n)), Brands.detect(n), device);
+                if (XiaomiProtocol.isXiaomiName(n) || Brands.isThirdParty(Brands.detect(n))) {
+                    prefs.edit().putString(KEY_NAME, n).apply();
+                    rememberProfile(addr, n, null, null);
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -5225,6 +5731,11 @@ public final class PodRuntime {
     }
 
     public void connect(String target) {
+        if (xiaomiOtaRunning) {
+            error = "固件更新进行中，请等待完成后再切换或重连设备";
+            notifyChanged();
+            return;
+        }
         if (demoMode) clearDemo();
         diag("connect target=" + Diag.maskAddress(target));
         if (target == null || target.isEmpty() || connection == Connection.CONNECTING) return;
@@ -5310,6 +5821,11 @@ public final class PodRuntime {
 
     /** User-initiated disconnect: cancels reconnects and stops the service. */
     public void disconnect() {
+        if (xiaomiOtaRunning) {
+            error = "固件更新进行中，请等待完成后再断开连接";
+            notifyChanged();
+            return;
+        }
         diag("disconnect");
         stopThirdPartyPoll();
         if (demoMode) {

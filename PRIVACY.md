@@ -12,9 +12,12 @@ from your device.
   and source), Xiaomi/Redmi device settings snapshots, AirPods profile data,
   heart-rate session samples (up to the last hour persisted), hearing screening
   records (max 10, local only; non-medical), firmware timeline metadata (short
-  device hash + version + time, max 10), and optional CSV/JSON exports/backups
-  you explicitly create. Backup JSON excludes IRK/ENC keys, Bluetooth addresses
-  and update/widget tokens, and is not encrypted — store it securely.
+  device hash + version + time, max 10), Xiaomi firmware files you explicitly
+  download or pick (kept in app cache for the update, verified by MD5 when the
+  catalog has one, removed after a successful update or manual removal), and
+  optional CSV/JSON exports/backups you explicitly create. Backup JSON excludes
+  IRK/ENC keys, Bluetooth addresses and update/widget tokens, and is not encrypted
+  — store it securely.
 - Crash stack traces (`crash.txt` in app internal storage and app external files
   dir) for diagnosing startup/runtime errors.
 - In-memory developer diagnostic ring buffer (last 240 events) and packet log
@@ -26,7 +29,7 @@ The app only connects to the internet for user-facing features:
 
 1. **App updates (GitHub Releases)** — `https://api.github.com/repos/shiliu-coder/tinglan/releases/latest`
    and the release APK asset URL on `github.com` / `*.githubusercontent.com`.
-   GitHub may see your IP address and user agent (`TingLan/2.3.0`). No account
+   GitHub may see your IP address and user agent (`TingLan/2.4.0`). No account
    token is embedded in the app. You can disable auto-check and auto-download in
    Settings, and the **Offline mode** switch in Settings → Data & network blocks
    update checks/downloads (pausing an active download) and firmware-catalog
@@ -36,7 +39,13 @@ The app only connects to the internet for user-facing features:
    `https://support.apple.com/en-us/106340` (Apple) and
    `https://raw.githubusercontent.com/BurgerZ/MiBudsM8/master/firmwares/README.md`
    (MiBudsM8). No device identifiers are sent.
-3. **Opening official links / vendor apps** — only when you choose to open a
+3. **Xiaomi firmware package download (experimental)** — only when you explicitly
+   tap “下载固件” on the Xiaomi device page: the HTTPS link from the catalog entry
+   (typically under `raw.githubusercontent.com/BurgerZ/MiBudsM8`) is fetched into
+   app cache (64 MB cap), MD5-checked when available, and never uploaded anywhere.
+   Offline mode blocks this request. A locally picked firmware file is read only
+   from the URI you choose.
+4. **Opening official links / vendor apps** — only when you choose to open a
    firmware guide, privacy link or official App; TingLan shows a note that you
    are leaving the app and going online.
 
