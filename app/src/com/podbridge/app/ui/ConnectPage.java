@@ -33,6 +33,7 @@ import com.podbridge.app.core.Brands;
 import com.podbridge.app.core.CapabilityMatrix;
 import com.podbridge.app.core.CheckupCard;
 import com.podbridge.app.core.DeviceProfiles;
+import com.podbridge.app.core.FastPair;
 import com.podbridge.app.core.Session;
 
 import java.util.ArrayList;
@@ -53,9 +54,11 @@ public final class ConnectPage extends Page {
         final boolean thirdParty;
         final Brands.Brand brand;
         final boolean fromLe;
+        /** Fast Pair 0xFE2C broadcast battery label, sticky once seen, "" when absent. */
+        final String fastPair;
 
         FoundDevice(BluetoothDevice device, String name, String address, int rssi, boolean airpods, boolean xiaomi,
-                    boolean fromLe) {
+                    boolean fromLe, String fastPair) {
             this.device = device;
             this.name = name;
             this.address = address;
@@ -65,6 +68,7 @@ public final class ConnectPage extends Page {
             this.brand = Brands.detect(name);
             this.thirdParty = Brands.isThirdParty(brand);
             this.fromLe = fromLe;
+            this.fastPair = fastPair == null ? "" : fastPair;
         }
     }
 
@@ -218,7 +222,7 @@ public final class ConnectPage extends Page {
             }
             if (name.isEmpty()) name = "未知设备";
             int rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE);
-            recordFound(d, name, addr, rssi, false);
+            recordFound(d, name, addr, rssi, false, null);
         } else if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(action)) {
             BluetoothDevice d = deviceExtra(intent);
             if (d == null) return;
@@ -294,7 +298,8 @@ public final class ConnectPage extends Page {
         return t;
     }
 
-    private void recordFound(BluetoothDevice d, String rawName, String addr, int rssi, boolean fromLe) {
+    private void recordFound(BluetoothDevice d, String rawName, String addr, int rssi, boolean fromLe,
+                             String fastPair) {
         if (addr == null || addr.isEmpty()) return;
         String name = cleanName(rawName);
         FoundDevice prev = found.get(addr);
@@ -304,12 +309,27 @@ public final class ConnectPage extends Page {
                 || (prev != null && prev.xiaomi);
         Brands.Brand brand = Brands.detect(name);
         boolean thirdParty = Brands.isThirdParty(brand) || (prev != null && prev.thirdParty);
-        if (prev != null && prev.rssi == rssi && prev.name.equals(name) && prev.fromLe == fromLe) return;
-        FoundDevice fd = new FoundDevice(d, name, addr, rssi, PodRuntime.isAirpods(name), xiaomi, fromLe);
+        // Fast Pair labels are sticky: a classic-discovery hit keeps the last LE-seen label.
+        String fp = fastPair != null ? fastPair : (prev != null ? prev.fastPair : "");
+        if (prev != null && prev.rssi == rssi && prev.name.equals(name) && prev.fromLe == fromLe
+                && prev.fastPair.equals(fp)) return;
+        FoundDevice fd = new FoundDevice(d, name, addr, rssi, PodRuntime.isAirpods(name), xiaomi, fromLe, fp);
         found.put(addr, fd);
         rt.rememberScanHint(addr, name, xiaomi, thirdParty, brand, d);
         pairRevision++;
         refresh();
+    }
+
+    /** Parse a Fast Pair 0xFE2C service-data payload (UUID bytes removed); null when none/malformed. */
+    private static String fastPairLabel(byte[] serviceData) {
+        try {
+            FastPair.Battery b = FastPair.parse(serviceData);
+            if (b == null) return null;
+            String label = FastPair.describe(b);
+            return label.isEmpty() ? null : label;
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private void startLeScan(BluetoothAdapter a) {
@@ -329,10 +349,20 @@ public final class ConnectPage extends Page {
                     } catch (Throwable t) {
                         return;
                     }
+                    String fastPair = null;
                     try {
                         if (result.getScanRecord() != null) name = result.getScanRecord().getDeviceName();
+                        byte[] fpData = result.getScanRecord() == null ? null
+                                : result.getScanRecord().getServiceData(
+                                        android.os.ParcelUuid.fromString("0000fe2c-0000-1000-8000-00805f9b34fb"));
+                        String label = fastPairLabel(fpData);
+                        if (label != null) {
+                            fastPair = label;
+                            rt.rememberFastPair(addr, fpData);
+                        }
                     } catch (Throwable ignored) {
                     }
+                    final String fp = fastPair;
                     if (cleanName(name).isEmpty()) {
                         try { name = d.getName(); } catch (Throwable ignored) {
                         }
@@ -345,7 +375,7 @@ public final class ConnectPage extends Page {
                     final int rssi = result.getRssi();
                     main.post(() -> {
                         if (!scanning) return;
-                        recordFound(d, finalName, addr, rssi, true);
+                        recordFound(d, finalName, addr, rssi, true, fp);
                     });
                 }
 
@@ -764,6 +794,7 @@ public final class ConnectPage extends Page {
                 String brandLabel = fd.airpods ? "AirPods / Beats" : fd.xiaomi ? "小米 / Redmi"
                         : fd.thirdParty ? Brands.shortLabel(fd.brand) : "";
                 String sub = join(" · ", brandLabel, signalText(fd.rssi),
+                        fd.fastPair.isEmpty() ? null : fd.fastPair,
                         bondState == BluetoothDevice.BOND_BONDED ? "已配对" : null);
                 String label = isPairing ? "配对中…" : reserved ? "预留" : bondState == BluetoothDevice.BOND_BONDED ? "连接" : "配对";
                 boolean enabled = !isPairing && !reserved;
@@ -1144,9 +1175,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.4.1" : v;
+            return v == null ? "2.4.2" : v;
         } catch (Throwable e) {
-            return "2.4.1";
+            return "2.4.2";
         }
     }
 

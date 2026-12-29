@@ -82,6 +82,7 @@ public final class CoreTests {
         testHearingLog();
         testXiaomiOta();
         testXiaomiConnectGuide();
+        testFastPair();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -2584,6 +2585,50 @@ public final class CoreTests {
                     .contains("另一台手机"), "held-by-other-phone hint");
             ok(XiaomiConnectGuide.suggest("", "连接超时：无响应").contains("开机"), "timeout hint");
             eq(XiaomiConnectGuide.suggest("bond=已配对 · transport=RFCOMM", "地址无效"), "", "no rule matches");
+        });
+    }
+
+    // ---- Fast Pair -----------------------------------------------------------
+    static void testFastPair() {
+        check("Fast Pair: real capture decodes left/right/case levels", () -> {
+            // Real advertisement: version 0, account-key field, salt, battery show field.
+            FastPair.Battery b = FastPair.parse(
+                    hex("00 40 00 08 69 80 21 ce 7a 33 ff 55 5a"));
+            ok(b != null, "capture parses");
+            ok(b.shown, "T=3 shows UI");
+            eq(b.levels.length, 3, "three positions");
+            eq(b.levels[0], -1, "0x7F reports unknown");
+            eq(b.levels[1], 85, "right 85");
+            eq(b.levels[2], 90, "case 90");
+            ok(b.hasKnownLevel(), "known level present");
+            eq(FastPair.describe(b), "左耳 未知 · 右耳 85% · 充电盒 90%", "label");
+        });
+        check("Fast Pair: charging flag and charging label", () -> {
+            FastPair.Battery b = FastPair.parse(hex("00 33 d5 55 5a"));
+            ok(b != null, "parses");
+            eq(b.levels[0], 85, "level 85");
+            ok(b.charging[0], "charging bit set");
+            ok(!b.charging[1], "not charging");
+            eq(FastPair.describe(b), "左耳 85% 充电中 · 右耳 85% · 充电盒 90%", "charging label");
+        });
+        check("Fast Pair: pairing-mode model id and malformed payloads rejected", () -> {
+            eq(FastPair.parse(hex("7a 33 ff")), null, "3-byte model id");
+            eq(FastPair.parse(null), null, "null");
+            eq(FastPair.parse(new byte[0]), null, "empty");
+            eq(FastPair.parse(hex("f0 30 85 55 5a")), null, "unknown version");
+            eq(FastPair.parse(hex("00 40 00 08 69")), null, "truncated field");
+            eq(FastPair.parse(hex("00 20 aa bb")), null, "no battery field");
+        });
+        check("Fast Pair: hide-UI field type parses but never shows a label", () -> {
+            FastPair.Battery b = FastPair.parse(hex("00 34 ff 55 5a"));
+            ok(b != null, "T=4 parses");
+            ok(!b.shown, "T=4 hides UI");
+            eq(FastPair.describe(b), "", "no label when hidden");
+        });
+        check("Fast Pair: two-position device labels left/right", () -> {
+            FastPair.Battery b = FastPair.parse(hex("00 23 64 64"));
+            ok(b != null, "parses");
+            eq(FastPair.describe(b), "左耳 100% · 右耳 100%", "two-position label");
         });
     }
 

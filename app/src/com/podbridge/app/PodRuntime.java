@@ -27,6 +27,7 @@ import com.podbridge.app.core.BleHeartRate;
 import com.podbridge.app.core.Brands;
 import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.CapabilityMatrix;
+import com.podbridge.app.core.FastPair;
 import com.podbridge.app.core.FirmwareTimeline;
 import com.podbridge.app.core.Controls;
 import com.podbridge.app.core.DeviceProfiles;
@@ -599,6 +600,8 @@ public final class PodRuntime {
     private volatile boolean xiaomiBatteryAlerted;
     private volatile boolean tpBatteryAlerted;
     private final java.util.Map<String, ConnectHint> connectHints = new java.util.HashMap<>();
+    /** Latest Fast Pair (0xFE2C) battery advertisement per address: battery + uptime millis. */
+    private final java.util.Map<String, Object[]> fastPairBatts = new java.util.HashMap<>();
 
     // ---- third-party earbuds (OPPO/HUAWEI/vivo, standard BLE GATT) ---------
     private volatile boolean thirdPartyMode;
@@ -2997,6 +3000,37 @@ public final class PodRuntime {
         }
     }
 
+    /**
+     * Remember the newest Fast Pair 0xFE2C battery advertisement for one address,
+     * parsed on the calling (scan) thread. Only shown-with-known-level payloads are kept.
+     */
+    public void rememberFastPair(String address, byte[] serviceData) {
+        if (address == null || address.trim().isEmpty() || serviceData == null) return;
+        FastPair.Battery b;
+        try {
+            b = FastPair.parse(serviceData);
+        } catch (Throwable t) {
+            return;
+        }
+        if (b == null || !b.shown || !b.hasKnownLevel()) return;
+        synchronized (fastPairBatts) {
+            fastPairBatts.put(address.toUpperCase(Locale.ROOT),
+                    new Object[]{b, SystemClock.uptimeMillis()});
+        }
+    }
+
+    /** Recent Fast Pair battery label for one address (≤10 min old), or "". */
+    public String fastPairLabel(String target) {
+        if (target == null || target.isEmpty()) return "";
+        synchronized (fastPairBatts) {
+            Object[] hit = fastPairBatts.get(target.toUpperCase(Locale.ROOT));
+            if (hit == null) return "";
+            long age = SystemClock.uptimeMillis() - (Long) hit[1];
+            if (age > 10 * 60 * 1000L) return "";
+            return FastPair.describe((FastPair.Battery) hit[0]);
+        }
+    }
+
     private ConnectHint hintFor(String target) {
         if (target == null || target.isEmpty()) return null;
         synchronized (connectHints) {
@@ -4458,7 +4492,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.4.1 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.4.2 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -4612,7 +4646,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.4.1 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.4.2 (Android)");
             conn.setRequestProperty("Accept", "application/octet-stream,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IOException("下载失败：HTTP " + code);
@@ -5212,6 +5246,10 @@ public final class PodRuntime {
                 .append(" reconnectAttempt=").append(reconnectAttempt)
                 .append(" userDisconnected=").append(userDisconnected)
                 .append(" developerMode=").append(developerMode()).append('\n');
+        String fpLabel = fastPairLabel(address);
+        if (!fpLabel.isEmpty()) {
+            sb.append("Fast Pair 广播电量: ").append(fpLabel).append('\n');
+        }
         int hearingCount = 0;
         try {
             hearingCount = HearingLog.decode(prefStr("hearing.records", "")).size();

@@ -490,7 +490,7 @@ public final class AppUpdater {
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("Accept", "application/vnd.github+json");
             conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
-            conn.setRequestProperty("User-Agent", "TingLan/2.4.1 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.4.2 (Android)");
             int code = conn.getResponseCode();
             if (code == 404) throw new IllegalStateException("未找到 GitHub 发布信息（仓库需公开且已创建 Release）");
             if (code == 403 || code == 429) throw new IllegalStateException("GitHub API 请求过于频繁，请稍后重试（HTTP " + code + "）");
@@ -604,7 +604,7 @@ public final class AppUpdater {
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(20000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.4.1 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.4.2 (Android)");
             conn.setRequestProperty("Accept", "application/octet-stream");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("下载失败：HTTP " + code);
