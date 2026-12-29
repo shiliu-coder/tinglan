@@ -25,6 +25,7 @@ import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.CapabilityMatrix;
 import com.podbridge.app.core.Controls;
 import com.podbridge.app.core.Firmware;
+import com.podbridge.app.core.FirmwareTimeline;
 import com.podbridge.app.core.HeartRate;
 import com.podbridge.app.core.Messages;
 import com.podbridge.app.core.Models;
@@ -174,6 +175,7 @@ public final class DevicePage extends Page {
     // Firmware update card (AirPods or Xiaomi, one per page build)
     private boolean fwIsXiaomi;
     private TextView fwStatus, fwDetail, fwMsg, fwButton, fwDetailsBtn, fwGuideBtn, fwOpenAppBtn;
+    private TextView fwTimeline, fwPendingView, fwLogView, fwConfirmBtn, fwClearLogBtn;
 
     public DevicePage(Host host) {
         super(host);
@@ -739,6 +741,8 @@ public final class DevicePage extends Page {
             batRow.addView(batteryCol(i, label));
         }
         dev.addView(batRow);
+        Ui.clickable(batRow, () -> BatteryDetailDialog.show(ctx));
+        batRow.setContentDescription("电量读数，查看详情");
         if (!s.readoutAllowed && s.batteryNote != null && !s.batteryNote.isEmpty()) {
             TextView note = Ui.text(ctx, "电量未知：" + s.batteryNote, Tokens.SP_12, ctx.getColor(R.color.text3), false);
             note.setLineSpacing(0f, 1.2f);
@@ -838,7 +842,8 @@ public final class DevicePage extends Page {
                     + ts.firmware + '\u0001' + ts.serial + '\u0001' + ts.softwareRevision + '\u0001'
                     + ts.systemId + '\u0001' + ts.pnpId + '|' + (rt.heartRateEnabled() || rt.hasGenericBleHeartRate() ? 'h' : '-')
                     + '|' + (hasNotificationAccess() ? 'n' : '-')
-                    + '|' + (recentHistoryValues().size() >= 2 ? 'h' : '-');
+                    + '|' + (recentHistoryValues().size() >= 2 ? 'h' : '-')
+                    + "|fw:" + rt.firmwareTimelineSignature();
         }
         if (rt.xiaomiMode()) {
             PodRuntime.XiaomiState xs = rt.xiaomi();
@@ -881,6 +886,7 @@ public final class DevicePage extends Page {
                 x.append('|').append(xs.customEq == null ? '-' : xs.customEq.bandCount + "x" + xs.customEq.maxDb);
                 x.append('|').append(hasNotificationAccess() ? 'n' : '-');
                 x.append('|').append(recentHistoryValues().size() >= 2 ? 'h' : '-');
+                x.append('|').append(rt.firmwareTimelineSignature());
             }
             return x.toString();
         }
@@ -925,6 +931,7 @@ public final class DevicePage extends Page {
         for (Messages.ConnectedDevice d : st.connectedDevices) k.append(Bytes.hex(d.mac)).append(',');
         k.append('|').append(st.audioSourceMac != null ? Bytes.hex(st.audioSourceMac) : "-").append(':').append(st.audioSourceStatus);
         k.append('|').append(hasNotificationAccess() ? 'n' : '-');
+        k.append('|').append(rt.firmwareTimelineSignature());
         return k.toString();
     }
 
@@ -1045,6 +1052,7 @@ public final class DevicePage extends Page {
         }
         tpRefreshBtn = tpGuide = tpInfo = null;
         fwStatus = fwDetail = fwMsg = fwButton = fwDetailsBtn = fwGuideBtn = fwOpenAppBtn = null;
+        fwTimeline = fwPendingView = fwLogView = fwConfirmBtn = fwClearLogBtn = null;
         deviceSeg = null;
 
         String ctxMode = rt.thirdPartyMode() ? "T" : rt.xiaomiMode() ? "X" : "A";
@@ -1259,6 +1267,15 @@ public final class DevicePage extends Page {
             if (healthTabAllowed(st)) buildHeartRateCard(st);
         } else if (SEG_INFO.equals(deviceSectionId)) {
             if (firmwareInfoAllowed()) buildFirmwareCard(false);
+            else {
+                LinearLayout fwUnknown = Ui.column(ctx);
+                TextView ut = Ui.text(ctx,
+                        "当前固件未知 · 待真机确认。Beats 固件待真实设备验证，不提供「检查固件更新」主按钮。",
+                        Tokens.SP_13, ctx.getColor(R.color.sub), false);
+                ut.setLineSpacing(0f, 1.25f);
+                fwUnknown.addView(ut);
+                addDeviceCard("固件", statusOf(CapabilityMatrix.Capability.FIRMWARE), fwUnknown);
+            }
 
             if (!st.connectedDevices.isEmpty() || st.audioSourceMac != null) {
                 LinearLayout mc = Ui.column(ctx);
@@ -1352,6 +1369,11 @@ public final class DevicePage extends Page {
     private void addBatteryHistoryCard() {
         if (recentHistoryValues().size() < 2) return;
         LinearLayout hc = Ui.column(ctx);
+        TextView week = Ui.text(ctx, "7 天 ›", Tokens.SP_13, Ui.accentColor(ctx), true);
+        week.setGravity(Gravity.END);
+        Ui.clickable(week, () -> BatteryDetailDialog.show(ctx));
+        week.setContentDescription("查看 7 天电量趋势");
+        hc.addView(week, Ui.matchWrap());
         sparkView = new SparkView(ctx);
         LinearLayout.LayoutParams splp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 68));
         splp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
@@ -1895,6 +1917,7 @@ public final class DevicePage extends Page {
                     Tokens.SP_13, ctx.getColor(R.color.sub), false);
             tpGuide.setLineSpacing(0f, 1.3f);
             fw.addView(tpGuide);
+            addFirmwareTimelineViews(fw);
             LinearLayout fwRow = Ui.row(ctx);
             fwRow.setPadding(0, Tokens.space(ctx, Tokens.SPACE_12), 0, 0);
             TextView fwDetails = Ui.button(ctx, "详情 / 升级指引", false);
@@ -2037,6 +2060,7 @@ public final class DevicePage extends Page {
         }
         bindBatteryHistory();
         bindMediaInfo();
+        bindFirmwareTimeline();
     }
 
     // ---- Xiaomi / Redmi / POCO layout --------------------------------------
@@ -2868,6 +2892,7 @@ public final class DevicePage extends Page {
         LinearLayout.LayoutParams rnlp = Ui.matchWrap();
         rnlp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
         col.addView(roNote, rnlp);
+        addFirmwareTimelineViews(col);
         LinearLayout row = Ui.row(ctx);
         row.setPadding(0, Tokens.space(ctx, Tokens.SPACE_8), 0, 0);
         fwButton = Ui.button(ctx, "检查固件更新", false);
@@ -3050,6 +3075,85 @@ public final class DevicePage extends Page {
         String msg = rt.firmwareMessage();
         if (msg == null) msg = "";
         syncText(fwMsg, msg);
+        bindFirmwareTimeline();
+    }
+
+    private void addFirmwareTimelineViews(LinearLayout parent) {
+        fwTimeline = Ui.text(ctx, "", Tokens.SP_12, ctx.getColor(R.color.text3), false);
+        fwTimeline.setLineSpacing(0f, 1.25f);
+        LinearLayout.LayoutParams tlp = Ui.matchWrap();
+        tlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        parent.addView(fwTimeline, tlp);
+        fwPendingView = Ui.text(ctx, "", Tokens.SP_13, ctx.getColor(R.color.warn), true);
+        fwPendingView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams plp = Ui.matchWrap();
+        plp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        parent.addView(fwPendingView, plp);
+        fwConfirmBtn = Ui.button(ctx, "确认升级完成", false);
+        fwConfirmBtn.setVisibility(View.GONE);
+        Ui.clickable(fwConfirmBtn, () -> {
+            rt.confirmFirmwareChange();
+            host.toast("已确认版本变化并写入只读时间线");
+        });
+        LinearLayout.LayoutParams clp = Ui.wrap();
+        clp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        parent.addView(fwConfirmBtn, clp);
+        fwLogView = Ui.text(ctx, "", Tokens.SP_12, ctx.getColor(R.color.text3), false);
+        fwLogView.setLineSpacing(0f, 1.2f);
+        fwLogView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams llp = Ui.matchWrap();
+        llp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        parent.addView(fwLogView, llp);
+        fwClearLogBtn = Ui.button(ctx, "清除记录", false);
+        fwClearLogBtn.setVisibility(View.GONE);
+        Ui.clickable(fwClearLogBtn, () -> {
+            rt.clearFirmwareLog();
+            host.toast("固件时间线记录已清除");
+        });
+        LinearLayout.LayoutParams blp = Ui.wrap();
+        blp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        parent.addView(fwClearLogBtn, blp);
+    }
+
+    private void bindFirmwareTimeline() {
+        if (fwTimeline == null) return;
+        FirmwareTimeline.Pending pending = rt.firmwarePending();
+        FirmwareTimeline.Seen seen = rt.firmwareSeen();
+        String cur = rt.currentFirmwareVersion();
+        StringBuilder sb = new StringBuilder();
+        sb.append("只读时间线：升级前核对 → 官方 App 升级 → 升级后重连比对\n");
+        sb.append("升级前检查：电量≥50% · 双耳在盒/开盖 · 官方 App 保持前台\n");
+        if (pending != null) {
+            sb.append("待确认：版本曾记录为 ").append(pending.from).append("，当前为 ").append(pending.to);
+        } else if (cur.isEmpty()) {
+            sb.append("当前固件未上报；重新连接后自动比对");
+        } else if (seen != null) {
+            sb.append("上次记录：").append(seen.version).append("（").append(formatCheckedAt(seen.at)).append("）");
+        } else {
+            sb.append("升级完成后重新连接，这里会自动比对");
+        }
+        syncText(fwTimeline, sb.toString());
+        if (fwPendingView != null) {
+            boolean show = pending != null;
+            syncText(fwPendingView, show ? "检测到版本变为 " + pending.to + " · 待确认（不代表升级成功）" : "");
+            fwPendingView.setVisibility(show ? View.VISIBLE : View.GONE);
+        }
+        if (fwConfirmBtn != null) fwConfirmBtn.setVisibility(pending != null ? View.VISIBLE : View.GONE);
+        List<FirmwareTimeline.Entry> log = rt.firmwareLog();
+        if (fwLogView != null) {
+            if (log.isEmpty()) {
+                fwLogView.setVisibility(View.GONE);
+            } else {
+                StringBuilder lb = new StringBuilder("本机固件记录（最多 10 条，仅本机保存版本与时间，不上传）");
+                for (int i = Math.max(0, log.size() - 10); i < log.size(); i++) {
+                    FirmwareTimeline.Entry e = log.get(i);
+                    lb.append('\n').append(formatCheckedAt(e.t)).append("  ").append(e.from).append(" → ").append(e.to);
+                }
+                syncText(fwLogView, lb.toString());
+                fwLogView.setVisibility(View.VISIBLE);
+            }
+        }
+        if (fwClearLogBtn != null) fwClearLogBtn.setVisibility(log.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     private static String formatCheckedAt(long t) {

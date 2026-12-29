@@ -11,6 +11,7 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.provider.Settings;
+import android.content.SharedPreferences;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -25,6 +26,8 @@ import com.podbridge.app.AppUpdater;
 import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
 import com.podbridge.app.core.AppleAtt;
+import com.podbridge.app.core.Backup;
+import com.podbridge.app.core.HearingLog;
 import com.podbridge.app.core.CapabilityMatrix;
 import com.podbridge.app.core.Controls;
 import com.podbridge.app.core.Models;
@@ -89,7 +92,8 @@ public final class SettingsPage extends Page {
     private AppleSwitch swAutoCheckUpdate, swAutoDownloadUpdate, swWifiOnlyUpdate;
     private TextView updStatus, updDetail, updMsg, updCheckBtn, updActionBtn;
     private AppleSwitch swDevMode;
-    /** null = settings hub; otherwise one of appearance/behavior/headphones/permissions/update/developer/about. */
+    private AppleSwitch swOffline;
+    /** null = settings hub; otherwise one of appearance/behavior/headphones/permissions/update/developer/data/hearing/about. */
     private String settingsSubpage = null;
     /** Collapsed-by-default state for lower-frequency headphone cards. */
     private final Map<String, Boolean> foldState = new LinkedHashMap<>();
@@ -129,6 +133,16 @@ public final class SettingsPage extends Page {
         AppUpdater.State us = updater.state();
         k.append('|').append(us.hasUpdate ? 'U' : '-').append(us.readyToInstall ? 'R' : '-')
                 .append(us.downloading ? 'D' : '-').append(us.latestVersion);
+        k.append('|').append(rt.offline() ? 'O' : '-');
+        if ("data".equals(settingsSubpage) || "hearing".equals(settingsSubpage)) {
+            List<PodRuntime.BatterySample> hist = rt.batteryHistory();
+            List<HearingLog.Record> hrs = hearingRecords();
+            long histLast = hist.isEmpty() ? 0L : hist.get(hist.size() - 1).t;
+            long hearLast = hrs.isEmpty() ? 0L : hrs.get(hrs.size() - 1).at;
+            k.append("|d:").append(rt.profiles().size()).append(':').append(hist.size())
+                    .append(':').append(histLast).append(':').append(hrs.size()).append(':').append(hearLast);
+            return k.toString();
+        }
         if (!"headphones".equals(settingsSubpage)) return k.toString();
         if (conn != PodRuntime.Connection.CONNECTED || !isAirpodsFamily(fam)) {
             return k.append("|no|").append(fam.name()).toString();
@@ -232,6 +246,7 @@ public final class SettingsPage extends Page {
         swAutoCheckUpdate = swAutoDownloadUpdate = swWifiOnlyUpdate = null;
         updStatus = updDetail = updMsg = updCheckBtn = updActionBtn = null;
         swDevMode = null;
+        swOffline = null;
 
         boolean airpodsConnected = conn == PodRuntime.Connection.CONNECTED && isAirpodsFamily(rt.family());
 
@@ -266,6 +281,14 @@ public final class SettingsPage extends Page {
                 addSubpageHeader("开发者与诊断", "极客遥测、数据包日志与脱敏诊断导出");
                 buildDeveloperPage(conn);
                 break;
+            case "data":
+                addSubpageHeader("数据与联网", "本机数据、备份与恢复、联网目的地与离线模式");
+                buildDataPage();
+                break;
+            case "hearing":
+                addSubpageHeader("听力自测与记录", "5 频应用内筛查 · 非医疗 · 仅本机");
+                buildHearingPage();
+                break;
             case "about":
                 addSubpageHeader("关于与帮助", "版本信息、使用指南与隐私说明");
                 buildAboutPage();
@@ -288,6 +311,8 @@ public final class SettingsPage extends Page {
         person.addView(hubRow("外", "外观与主题", "深色模式、主题色与背景样式", "appearance"));
         person.addView(Ui.divider(ctx));
         person.addView(hubRow("偏", "使用偏好", "自动连接、重连、开盖弹窗、灵动岛与低电量提醒", "behavior"));
+        person.addView(Ui.divider(ctx));
+        person.addView(hubRow("听", "听力自测与记录", "5 频应用内筛查 · 非医疗 · 仅本机", "hearing"));
         addCard("个性化", person);
 
         // Current-headphone card: only AirPods families get the real subpage; Xiaomi /
@@ -309,6 +334,9 @@ public final class SettingsPage extends Page {
 
         LinearLayout app = Ui.column(ctx);
         app.addView(hubRow("权", "权限与保活", Readiness.hubSummary(ctx, PodRuntime.phoneOsLabel()), "permissions"));
+        app.addView(Ui.divider(ctx));
+        app.addView(hubRow("数", "数据与联网", rt.offline()
+                ? "离线模式已开启 · 备份与恢复" : "备份与恢复 · 3 个联网目的地 · 离线开关", "data"));
         app.addView(Ui.divider(ctx));
         app.addView(hubRow("更", "软件更新", updateHubSummary(), "update"));
         app.addView(Ui.divider(ctx));
@@ -1552,7 +1580,7 @@ public final class SettingsPage extends Page {
                         if (attHearBands[1][i] != null) attHearBands[1][i].bind(bands[1][i]);
                     }
                     host.toast("听力图已填入，请点击“应用助听器微调与听力图”");
-                });
+                }, bands -> saveHearingRecord(bands));
             });
             LinearLayout.LayoutParams stlp = Ui.wrap();
             stlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
@@ -1737,6 +1765,266 @@ public final class SettingsPage extends Page {
         return sb.toString();
     }
 
+    // ---- DATA-10 data & network / HEAR-12 hearing log ---------------------
+    private List<HearingLog.Record> hearingRecords() {
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PodRuntime.PREFS, Context.MODE_PRIVATE);
+            return HearingLog.decode(sp.getString("hearing.records", ""));
+        } catch (Throwable t) {
+            return new ArrayList<>();
+        }
+    }
+
+    private String currentDeviceDisplayName() {
+        try {
+            if (rt.connection() != PodRuntime.Connection.CONNECTED) return "未连接";
+            if (rt.thirdPartyMode()) return rt.thirdParty().displayName();
+            if (rt.xiaomiMode()) return rt.xiaomi().displayName();
+            String n = rt.state().name();
+            return n == null || n.trim().isEmpty() ? "耳机" : n;
+        } catch (Throwable t) {
+            return "耳机";
+        }
+    }
+
+    private void saveHearingRecord(int[][] bands) {
+        try {
+            List<HearingLog.Record> list = hearingRecords();
+            list = HearingLog.add(list, new HearingLog.Record(System.currentTimeMillis(),
+                    currentDeviceDisplayName(), bands));
+            SharedPreferences sp = ctx.getSharedPreferences(PodRuntime.PREFS, Context.MODE_PRIVATE);
+            sp.edit().putString("hearing.records", HearingLog.encode(list)).apply();
+            host.toast("听力自测记录已保存到本机");
+            refresh();
+        } catch (Throwable t) {
+            host.toast("听力记录保存失败");
+        }
+    }
+
+    private void buildDataPage() {
+        SharedPreferences sp = ctx.getSharedPreferences(PodRuntime.PREFS, Context.MODE_PRIVATE);
+        int profileCount = rt.profiles().size();
+        int batteryCount = rt.batteryHistory().size();
+        int hearingCount = hearingRecords().size();
+        int hrLast = rt.heartRateLastCount();
+
+        LinearLayout data = Ui.column(ctx);
+        data.addView(Ui.text(ctx, "本机只保存运行所需数据；不上传账号或云端。", Tokens.SP_13,
+                ctx.getColor(R.color.sub), false));
+        data.addView(Ui.divider(ctx));
+        data.addView(Ui.kv(ctx, "耳机档案（名称/配对密钥）", profileCount + " 条"));
+        data.addView(Ui.divider(ctx));
+        data.addView(Ui.kv(ctx, "电量历史样本", batteryCount + " 条"));
+        data.addView(Ui.divider(ctx));
+        data.addView(Ui.kv(ctx, "听力自测记录", hearingCount + " 条"));
+        data.addView(Ui.divider(ctx));
+        data.addView(Ui.kv(ctx, "上次心率记录", hrLast > 0 ? hrLast + " 次采样" : "暂无"));
+        data.addView(Ui.divider(ctx));
+        data.addView(Ui.kv(ctx, "诊断日志", "仅内存，按需导出"));
+        LinearLayout clears = Ui.column(ctx);
+        TextView clearBat = Ui.button(ctx, "清除电量历史", false);
+        Ui.clickable(clearBat, () -> confirmClear("清除电量历史",
+                "将删除本机保存的全部电量历史样本，不影响耳机配对与当前连接。", () -> {
+                    rt.clearBatteryHistory();
+                    host.toast("电量历史已清除");
+                    refresh();
+                }));
+        clears.addView(clearBat, Ui.wrap());
+        TextView clearProf = Ui.button(ctx, "清除耳机档案", false);
+        Ui.clickable(clearProf, () -> confirmClear("清除耳机档案",
+                "将删除本机保存的耳机档案名称与配对密钥（IRK/ENC），可能需要重新连接/配对；当前连接不会立即断开。", () -> {
+                    rt.clearProfiles();
+                    host.toast("耳机档案已清除");
+                    refresh();
+                }));
+        LinearLayout.LayoutParams clp = Ui.wrap();
+        clp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        clears.addView(clearProf, clp);
+        LinearLayout.LayoutParams rlp = Ui.matchWrap();
+        rlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        data.addView(clears, rlp);
+        addCard("本机数据", data);
+
+        LinearLayout backup = Ui.column(ctx);
+        TextView bdesc = Ui.text(ctx,
+                "导出本机设置与本地记录为 JSON：不含配对密钥（IRK/ENC）、蓝牙地址、完整 MAC、组件令牌或更新缓存；导入时只合并安全设置、本机记录与电量历史，不修改配对密钥/地址。备份文件未加密，请妥善保管。",
+                Tokens.SP_13, ctx.getColor(R.color.sub), false);
+        bdesc.setLineSpacing(0f, 1.25f);
+        backup.addView(bdesc);
+        LinearLayout brow = Ui.row(ctx);
+        TextView exp = Ui.button(ctx, "导出备份", false);
+        Ui.clickable(exp, host::exportBackup);
+        brow.addView(exp);
+        TextView imp = Ui.button(ctx, "导入备份", false);
+        Ui.clickable(imp, () -> confirmClear("导入备份",
+                "将打开系统文件选择器读取 JSON 备份；校验通过后合并安全设置、本机记录与电量历史，损坏文件不会修改现有数据。现有配对密钥与蓝牙地址保持不变。",
+                host::importBackup));
+        LinearLayout.LayoutParams ilp = Ui.wrap();
+        ilp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
+        brow.addView(imp, ilp);
+        LinearLayout.LayoutParams brlp = Ui.matchWrap();
+        brlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        backup.addView(brow, brlp);
+        addCard("备份与恢复", backup);
+
+        LinearLayout net = Ui.column(ctx);
+        View off = Ui.switchItem(ctx, "离线模式",
+                "开启后不发起更新检查/下载与固件目录联网请求；已进行中的下载会暂停。外部浏览器/官方 App 链接仍由你主动打开，将离开听澜并联网。",
+                rt.offline(), on -> {
+                    if (binding) return;
+                    rt.setOffline(on);
+                    refresh();
+                });
+        swOffline = lastSwitch(off);
+        net.addView(off);
+        net.addView(Ui.divider(ctx));
+        addNetDestination(net, "1. 应用更新（GitHub Releases）",
+                "api.github.com/repos/shiliu-coder/tinglan/releases/latest 与 github.com / *.githubusercontent.com 安装包地址；仅检查或下载更新时联网，可关闭自动检查/下载。");
+        net.addView(Ui.divider(ctx));
+        addNetDestination(net, "2. 固件目录刷新",
+                "support.apple.com/en-us/106340（Apple 支持页）与 raw.githubusercontent.com/BurgerZ/MiBudsM8/master/firmwares/README.md（社区固件索引）；仅在你点击检查固件更新时联网。");
+        net.addView(Ui.divider(ctx));
+        addNetDestination(net, "3. 打开官方链接 / 官方 App",
+                "只有你主动打开固件指引、隐私说明或厂商官方 App 时才会离开听澜并联网；本应用不自动跳转。");
+        addCard("联网目的地", net);
+    }
+
+    private void addNetDestination(LinearLayout parent, String title, String body) {
+        TextView t = Ui.text(ctx, title, Tokens.SP_13, ctx.getColor(R.color.text), true);
+        LinearLayout.LayoutParams tlp = Ui.matchWrap();
+        tlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        parent.addView(t, tlp);
+        TextView b = Ui.text(ctx, body, Tokens.SP_12, ctx.getColor(R.color.sub), false);
+        b.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams blp = Ui.matchWrap();
+        blp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
+        parent.addView(b, blp);
+    }
+
+    private void confirmClear(String title, String msg, Runnable ok) {
+        try {
+            new AlertDialog.Builder(ctx)
+                    .setTitle(title)
+                    .setMessage(msg)
+                    .setPositiveButton("确认", (d, w) -> ok.run())
+                    .setNegativeButton("取消", null)
+                    .show();
+        } catch (Throwable t) {
+            host.toast("无法打开确认对话框");
+        }
+    }
+
+    private void buildHearingPage() {
+        List<HearingLog.Record> records = hearingRecords();
+        LinearLayout intro = Ui.column(ctx);
+        TextView desc = Ui.text(ctx,
+                "在安静环境中佩戴当前耳机、音量适中，按提示完成左/右耳 5 个频点的应用内筛查（约 2–3 分钟）。记录仅用于个人留档与复测对比，不是苹果官方测试，也不能替代医院检查；所有数据只保存在本机。",
+                Tokens.SP_13, ctx.getColor(R.color.sub), false);
+        desc.setLineSpacing(0f, 1.25f);
+        intro.addView(desc);
+        TextView start = Ui.button(ctx, "开始自测（约 2–3 分钟）", true);
+        Ui.clickable(start, () -> HearingTestDialog.show(ctx,
+                bands -> host.toast("如需填入 AirPods 听力图，请在「耳机与操作 → AirPods 高级音频」中使用"),
+                bands -> saveHearingRecord(bands)));
+        LinearLayout.LayoutParams slp = Ui.wrap();
+        slp.topMargin = Tokens.space(ctx, Tokens.SPACE_12);
+        intro.addView(start, slp);
+        addCard("听力自测说明", intro);
+
+        LinearLayout latest = Ui.column(ctx);
+        if (records.isEmpty()) {
+            latest.addView(Ui.text(ctx, "暂无听力记录；完成一次自测后，这里会显示最近一次 8 段图与复测对比。",
+                    Tokens.SP_13, ctx.getColor(R.color.sub), false));
+        } else {
+            HearingLog.Record rec = records.get(records.size() - 1);
+            latest.addView(Ui.text(ctx, formatDateTime(rec.at) + " · " + (rec.device.isEmpty() ? "未知设备" : rec.device),
+                    Tokens.SP_12, ctx.getColor(R.color.sub), false));
+            HearingChartView chart = new HearingChartView(ctx);
+            chart.setBands(rec.bands);
+            LinearLayout.LayoutParams clp = Ui.matchWrap();
+            clp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+            latest.addView(chart, clp);
+            TextView sum = Ui.text(ctx, HearingChartView.summary(rec.bands), Tokens.SP_13,
+                    ctx.getColor(R.color.text), false);
+            latest.addView(sum, topGap(Tokens.space(ctx, Tokens.SPACE_4)));
+            if (records.size() >= 2) {
+                HearingLog.Record prev = records.get(records.size() - 2);
+                int[][] d = HearingLog.delta(prev.bands, rec.bands);
+                if (d != null) {
+                    TextView diff = Ui.text(ctx,
+                            "较上次变化（本次 - 上次，dB HL）：左耳 " + deltaText(d[0]) + "；右耳 " + deltaText(d[1]),
+                            Tokens.SP_12, ctx.getColor(R.color.text3), false);
+                    diff.setLineSpacing(0f, 1.2f);
+                    latest.addView(diff, topGap(Tokens.space(ctx, Tokens.SPACE_4)));
+                }
+            }
+        }
+        addCard("最近一次记录", latest);
+
+        LinearLayout hist = Ui.column(ctx);
+        if (records.isEmpty()) {
+            hist.addView(Ui.text(ctx, "暂无记录", Tokens.SP_13, ctx.getColor(R.color.sub), false));
+        } else {
+            for (int i = Math.max(0, records.size() - HearingLog.MAX_RECORDS); i < records.size(); i++) {
+                HearingLog.Record r = records.get(i);
+                if (i > Math.max(0, records.size() - HearingLog.MAX_RECORDS)) hist.addView(Ui.divider(ctx));
+                TextView row = Ui.text(ctx, formatDateTime(r.at) + " · " + (r.device.isEmpty() ? "未知设备" : r.device)
+                        + "\n" + HearingChartView.summary(r.bands), Tokens.SP_12, ctx.getColor(R.color.sub), false);
+                row.setLineSpacing(0f, 1.2f);
+                hist.addView(row);
+            }
+            LinearLayout row = Ui.row(ctx);
+            TextView exp = Ui.button(ctx, "导出 CSV", false);
+            Ui.clickable(exp, () -> host.exportHearingCsv(HearingLog.csv(records)));
+            row.addView(exp);
+            TextView clear = Ui.button(ctx, "清除记录", false);
+            Ui.clickable(clear, () -> confirmClear("清除听力记录",
+                    "将删除本机保存的全部听力自测记录；不会删除 AirPods 听力图草稿或设备状态。", () -> {
+                        SharedPreferences sp = ctx.getSharedPreferences(PodRuntime.PREFS, Context.MODE_PRIVATE);
+                        sp.edit().remove("hearing.records").apply();
+                        host.toast("听力记录已清除");
+                        refresh();
+                    }));
+            LinearLayout.LayoutParams clp = Ui.wrap();
+            clp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
+            row.addView(clear, clp);
+            LinearLayout.LayoutParams rlp = Ui.matchWrap();
+            rlp.topMargin = Tokens.space(ctx, Tokens.SPACE_12);
+            hist.addView(row, rlp);
+        }
+        addCard("记录列表（最多 10 条）", hist);
+        TextView note = Ui.text(ctx, "记录仅保存在本机；CSV 由你主动导出。", Tokens.SP_12,
+                ctx.getColor(R.color.text3), false);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.setMargins(Tokens.space(ctx, Tokens.SPACE_16), Tokens.space(ctx, Tokens.SPACE_8), Tokens.space(ctx, Tokens.SPACE_16), 0);
+        container.addView(note, nlp);
+    }
+
+    private LinearLayout.LayoutParams topGap(int px) {
+        LinearLayout.LayoutParams lp = Ui.matchWrap();
+        lp.topMargin = px;
+        return lp;
+    }
+
+    private static String deltaText(int[] d) {
+        boolean any = false;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < d.length && i < HearingLog.BANDS; i++) {
+            if (d[i] != 0) any = true;
+            if (i > 0) sb.append(" · ");
+            sb.append(HearingLog.FREQS[i]).append("Hz ").append(d[i] > 0 ? "+" : "").append(d[i]);
+        }
+        return any ? sb.toString() : "各频点无变化";
+    }
+
+    private static String formatDateTime(long t) {
+        try {
+            return new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(new java.util.Date(t));
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
     private Ui.Row addPermissionRow(LinearLayout col, String title, String sub, String what, int pid) {
         Ui.Row row = Ui.itemRow(ctx, title, sub, "去设置", false, null);
         Runnable open = () -> host.openPage(what, pid);
@@ -1782,9 +2070,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.1.0" : v;
+            return v == null ? "2.2.0" : v;
         } catch (Throwable e) {
-            return "2.1.0";
+            return "2.2.0";
         }
     }
 
@@ -1851,6 +2139,7 @@ public final class SettingsPage extends Page {
         if (lowBatterySlider != null) lowBatterySlider.bind(rt.lowBatteryThreshold());
         bindUpdateCard();
         syncSwitch(swDevMode, rt.developerMode());
+        syncSwitch(swOffline, rt.offline());
 
         if (conn != PodRuntime.Connection.CONNECTED) return;
 
@@ -1916,7 +2205,11 @@ public final class SettingsPage extends Page {
         String title;
         int color;
         boolean accentText = false;
-        if (us.checking) {
+        boolean offline = rt.offline();
+        if (offline && !us.readyToInstall && !us.downloading && !us.checking) {
+            title = "离线模式已开启";
+            color = R.color.sub;
+        } else if (us.checking) {
             title = "正在检查更新…";
             color = R.color.sub;
         } else if (us.downloading) {
@@ -1966,11 +2259,15 @@ public final class SettingsPage extends Page {
         } else if (us.readyToInstall && !us.canInstallPackages) {
             msg = "需要允许“安装未知应用”才能拉起系统安装器；系统会要求手动点击“安装”。";
         }
+        if (offline) {
+            if (us.readyToInstall) msg = "离线模式已开启；已下载并通过校验的更新仍可安装。";
+            else if (!us.downloading) msg = "离线模式已开启，未发起联网；可在「数据与联网」中关闭。";
+        }
         syncText(updMsg, msg);
         boolean busy = us.checking || us.downloading;
         Ui.styleButton(ctx, updCheckBtn, us.checking ? "检查中…" : "检查更新", false);
-        updCheckBtn.setEnabled(!busy);
-        updCheckBtn.setAlpha(busy ? 0.55f : 1f);
+        updCheckBtn.setEnabled(!busy && !offline);
+        updCheckBtn.setAlpha(!busy && !offline ? 1f : 0.55f);
         String actionLabel;
         boolean actionPrimary = false;
         boolean actionEnabled = true;
@@ -1987,6 +2284,10 @@ public final class SettingsPage extends Page {
         } else {
             actionLabel = us.checking ? "检查中…" : "重新检查";
             actionEnabled = !us.checking;
+        }
+        if (offline && !us.readyToInstall) {
+            actionLabel = "离线模式已开启";
+            actionEnabled = false;
         }
         Ui.styleButton(ctx, updActionBtn, actionLabel, actionPrimary);
         updActionBtn.setEnabled(actionEnabled);

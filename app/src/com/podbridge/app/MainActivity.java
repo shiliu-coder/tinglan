@@ -53,6 +53,7 @@ import com.podbridge.app.ui.SettingsPage;
 import com.podbridge.app.ui.Tokens;
 import com.podbridge.app.ui.Ui;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -101,7 +102,12 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     private static final int REQ_PICK_BG = 42;
     private static final int REQ_EXPORT_HR = 43;
     private static final int REQ_HC_PERMS = 44;
+    private static final int REQ_EXPORT_BACKUP = 46;
+    private static final int REQ_IMPORT_BACKUP = 47;
+    private static final int REQ_EXPORT_HEARING = 48;
     private String pendingHrCsv;
+    private String pendingBackupJson;
+    private String pendingHearingCsv;
     private boolean pendingHcSync;
     private boolean pendingBleHrPicker;
     /** Cold-start route held until pages exist (resolved before setContentView). */
@@ -1543,6 +1549,56 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
     }
 
     @Override
+    public void exportBackup() {
+        try {
+            pendingBackupJson = rt.backupJson();
+            String name = "TingLan-backup-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".json";
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("application/json");
+            i.putExtra(Intent.EXTRA_TITLE, name);
+            startActivityForResult(i, REQ_EXPORT_BACKUP);
+        } catch (Throwable t) {
+            PodApp.report(this, "exportBackup", t);
+            toast("无法打开文件选择器");
+        }
+    }
+
+    @Override
+    public void importBackup() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("application/json");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(i, REQ_IMPORT_BACKUP);
+        } catch (Throwable t) {
+            PodApp.report(this, "importBackup", t);
+            toast("无法打开文件选择器");
+        }
+    }
+
+    @Override
+    public void exportHearingCsv(String csv) {
+        try {
+            if (csv == null || csv.isEmpty()) {
+                toast("暂无可导出的听力记录");
+                return;
+            }
+            pendingHearingCsv = csv;
+            String name = "TingLan-hearing-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".csv";
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("text/csv");
+            i.putExtra(Intent.EXTRA_TITLE, name);
+            startActivityForResult(i, REQ_EXPORT_HEARING);
+        } catch (Throwable t) {
+            PodApp.report(this, "exportHearingCsv", t);
+            toast("无法打开文件选择器");
+        }
+    }
+
+    @Override
     public void syncHeartRateToHealthConnect() {
         try {
             if (Build.VERSION.SDK_INT < 34) {
@@ -1674,6 +1730,72 @@ public final class MainActivity extends Activity implements PodRuntime.Listener,
                         final boolean done = ok;
                         runOnUiThread(() -> toast(done ? "心率 CSV 已导出" : "心率 CSV 导出失败"));
                     }, "hr-export").start();
+                }
+            } else if (requestCode == REQ_EXPORT_BACKUP) {
+                final String json = pendingBackupJson;
+                pendingBackupJson = null;
+                if (resultCode == RESULT_OK && data != null && data.getData() != null && json != null) {
+                    final Uri uri = data.getData();
+                    new Thread(() -> {
+                        boolean ok = false;
+                        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                            if (os != null) {
+                                os.write(json.getBytes(StandardCharsets.UTF_8));
+                                os.flush();
+                                ok = true;
+                            }
+                        } catch (Throwable t) {
+                            PodApp.report(MainActivity.this, "backupExportWrite", t);
+                        }
+                        final boolean done = ok;
+                        runOnUiThread(() -> toast(done ? "备份已导出（不含密钥/地址）" : "备份导出失败"));
+                    }, "backup-export").start();
+                }
+            } else if (requestCode == REQ_IMPORT_BACKUP) {
+                if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                    final Uri uri = data.getData();
+                    new Thread(() -> {
+                        boolean ok = false;
+                        try (InputStream in = getContentResolver().openInputStream(uri)) {
+                            if (in != null) {
+                                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                                byte[] buf = new byte[8192];
+                                int n;
+                                while ((n = in.read(buf)) > 0) {
+                                    bos.write(buf, 0, n);
+                                    if (bos.size() > 2 * 1024 * 1024) throw new IllegalStateException("备份文件过大");
+                                }
+                                ok = rt.importBackupJson(new String(bos.toByteArray(), StandardCharsets.UTF_8));
+                            }
+                        } catch (Throwable t) {
+                            PodApp.report(MainActivity.this, "backupImportRead", t);
+                        }
+                        final boolean done = ok;
+                        runOnUiThread(() -> {
+                            toast(done ? "备份已导入并合并；配对密钥/地址未变更" : "备份文件无效，未修改现有数据");
+                            refreshCurrent();
+                        });
+                    }, "backup-import").start();
+                }
+            } else if (requestCode == REQ_EXPORT_HEARING) {
+                final String csv = pendingHearingCsv;
+                pendingHearingCsv = null;
+                if (resultCode == RESULT_OK && data != null && data.getData() != null && csv != null) {
+                    final Uri uri = data.getData();
+                    new Thread(() -> {
+                        boolean ok = false;
+                        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                            if (os != null) {
+                                os.write(csv.getBytes(StandardCharsets.UTF_8));
+                                os.flush();
+                                ok = true;
+                            }
+                        } catch (Throwable t) {
+                            PodApp.report(MainActivity.this, "hearingCsvWrite", t);
+                        }
+                        final boolean done = ok;
+                        runOnUiThread(() -> toast(done ? "听力记录 CSV 已导出" : "听力记录 CSV 导出失败"));
+                    }, "hearing-export").start();
                 }
             } else if (requestCode == REQ_PICK_BG) {
                 if (resultCode == RESULT_OK && data != null && data.getData() != null) {

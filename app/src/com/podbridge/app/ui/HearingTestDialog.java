@@ -27,14 +27,25 @@ public final class HearingTestDialog {
         void onApply(int[][] bands);
     }
 
+    /** Called exactly once when the screening reaches its result (before the user taps apply). */
+    public interface Finished {
+        void onFinished(int[][] bands);
+    }
+
     public static void show(Context ctx, final Callback cb) {
-        final Controller c = new Controller(ctx, cb);
+        show(ctx, cb, null);
+    }
+
+    public static void show(Context ctx, final Callback cb, final Finished finished) {
+        final Controller c = new Controller(ctx, cb, finished);
         c.buildAndShow();
     }
 
     private static final class Controller {
         final Context ctx;
         final Callback cb;
+        final Finished finished;
+        boolean finishedNotified;
         final HearingTest test = new HearingTest();
         final HearingTonePlayer player = new HearingTonePlayer();
         final Handler main = new Handler(Looper.getMainLooper());
@@ -43,9 +54,10 @@ public final class HearingTestDialog {
         Button replayBtn, heardBtn, notHeardBtn, applyBtn;
         boolean presenting;
 
-        Controller(Context ctx, Callback cb) {
+        Controller(Context ctx, Callback cb, Finished finished) {
             this.ctx = ctx;
             this.cb = cb;
+            this.finished = finished;
         }
 
         void buildAndShow() {
@@ -53,7 +65,7 @@ public final class HearingTestDialog {
             LinearLayout col = Ui.column(ctx);
             col.setPadding(pad, Ui.dp(ctx, 8), pad, 0);
 
-            note = Ui.text(ctx, "依次测试左/右耳 500、1000、2000、4000、8000 Hz：听到测试音点「听到了」，没听到点「没听到」。结果仅用于填写助听器听力图；这是应用内筛查，不是苹果官方听力测试或医疗诊断。",
+            note = Ui.text(ctx, "依次测试左/右耳 500、1000、2000、4000、8000 Hz：听到测试音点「听到了」，没听到点「没听到」。结果仅用于个人记录与填写助听器听力图参考；这是应用内筛查，不是苹果官方听力测试，也不能替代医院检查。",
                     12, ctx.getColor(R.color.sub), false);
             note.setLineSpacing(0f, 1.2f);
             col.addView(note);
@@ -192,9 +204,18 @@ public final class HearingTestDialog {
             notHeardBtn.setEnabled(false);
             replayBtn.setEnabled(false);
             updateProgress();
-            status.setText("筛查完成，可填入听力图后点击「应用助听器微调与听力图」。");
+            status.setText(finished != null
+                    ? "筛查完成，结果已保存在本机；如需填入助听器听力图，点击「填入听力图」。"
+                    : "筛查完成；如需填入助听器听力图，点击「填入听力图」。");
             int[][] m = test.measured();
             int[][] b = test.bands();
+            if (!finishedNotified && finished != null) {
+                finishedNotified = true;
+                try {
+                    finished.onFinished(b);
+                } catch (Throwable ignored) {
+                }
+            }
             StringBuilder sb = new StringBuilder();
             sb.append("实测听阈（dB HL）：\n");
             sb.append("左耳：");

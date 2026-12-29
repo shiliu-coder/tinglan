@@ -21,11 +21,13 @@ import android.util.Log;
 import android.widget.Toast;
 
 import com.podbridge.app.core.AppleAtt;
+import com.podbridge.app.core.Backup;
 import com.podbridge.app.core.BatteryStamp;
 import com.podbridge.app.core.BleHeartRate;
 import com.podbridge.app.core.Brands;
 import com.podbridge.app.core.Bytes;
 import com.podbridge.app.core.CapabilityMatrix;
+import com.podbridge.app.core.FirmwareTimeline;
 import com.podbridge.app.core.Controls;
 import com.podbridge.app.core.DeviceProfiles;
 import com.podbridge.app.core.Firmware;
@@ -92,6 +94,10 @@ public final class PodRuntime {
     public static final String KEY_ISLAND = "set.island";
     /** Home layout preference: false (default) = 2.x tide hero home, true = classic 2.0.2 layout. */
     public static final String KEY_HOME_CLASSIC = "set.homeClassic";
+    public static final String KEY_OFFLINE = "set.offline";
+    public static final String KEY_FIRMWARE_SEEN = "firmware.seen";
+    public static final String KEY_FIRMWARE_LOG = "firmware.log";
+    private static final String KEY_CONNECT_RING = "connect.ring";
     public static final String KEY_APPEARANCE = "set.appearance";
     public static final String KEY_ACCENT = "set.accent";
     public static final String KEY_BG = "set.bg";
@@ -477,6 +483,8 @@ public final class PodRuntime {
     private volatile boolean debugSystemConnected;
     private volatile boolean debugBatteryUnknown;
     private volatile int debugBatteryAgeMin = -1;
+    private FirmwareTimeline.Pending fwPending;
+    private String fwPendingKey = "";
     private List<BatterySample> demoHistory;
     private final Runnable demoScanTick = new Runnable() {
         private final int[] levels = {-52, -60, -68, -74, -63, -55};
@@ -3046,6 +3054,7 @@ public final class PodRuntime {
         connection = Connection.CONNECTED;
         error = null;
         reconnectAttempt = 0;
+        recordConnectAttempt(true);
         String customName = customXiaomiName(address);
         synchronized (xiaomiLock) {
             xError = null;
@@ -3279,6 +3288,7 @@ public final class PodRuntime {
         xiaomiClient.close();
         boolean wasConnected = connection == Connection.CONNECTED;
         boolean wasConnecting = connection == Connection.CONNECTING;
+        if ((wasConnected || wasConnecting) && !userDisconnected) recordConnectAttempt(false);
         connection = Connection.DISCONNECTED;
         error = reason;
         xiaomiBatteryAlerted = false;
@@ -3516,11 +3526,13 @@ public final class PodRuntime {
     private void handleThirdPartyGattState(long gen, boolean connected) {
         if (gen != connectGeneration || !thirdPartyMode) return;
         diag("thirdparty gatt=" + connected);
+        boolean becameConnected = false;
         synchronized (thirdPartyLock) {
             tpGattConnected = connected;
             tpUpdatedAt = System.currentTimeMillis();
             if (connected) {
                 tpError = "";
+                if (connection != Connection.CONNECTED) becameConnected = true;
                 connection = Connection.CONNECTED;
                 error = null;
                 reconnectAttempt = 0;
@@ -3529,6 +3541,7 @@ public final class PodRuntime {
             }
             thirdPartySnap = buildThirdPartyLocked();
         }
+        if (becameConnected) recordConnectAttempt(true);
         if (connected) {
             PodService.ensureRunning(app);
             scheduleThirdPartyPoll();
@@ -3542,6 +3555,7 @@ public final class PodRuntime {
         diag("thirdparty battery=" + percent);
         long now = System.currentTimeMillis();
         long batteryAt;
+        boolean becameConnected = false;
         synchronized (thirdPartyLock) {
             tpBattery = percent;
             tpError = "";
@@ -3552,10 +3566,12 @@ public final class PodRuntime {
                 connection = Connection.CONNECTED;
                 error = null;
                 reconnectAttempt = 0;
+                becameConnected = true;
                 PodService.ensureRunning(app);
             }
             thirdPartySnap = buildThirdPartyLocked();
         }
+        if (becameConnected) recordConnectAttempt(true);
         if (!demoMode || debugSurfaces || debugLowBattery) {
             recordBatteryValues(address, -1, -1, percent, -1, batteryAt);
             checkThirdPartyLowBattery(percent);
@@ -3625,6 +3641,7 @@ public final class PodRuntime {
             handleThirdPartyClosed(gen, reason);
             return;
         }
+        boolean becameConnected = false;
         synchronized (thirdPartyLock) {
             tpError = audioUp && connection == Connection.CONNECTED ? reason : (audioUp ? "已连接系统音频；" + reason : reason);
             tpUpdatedAt = System.currentTimeMillis();
@@ -3632,10 +3649,12 @@ public final class PodRuntime {
                 connection = Connection.CONNECTED;
                 error = null;
                 reconnectAttempt = 0;
+                becameConnected = true;
                 PodService.ensureRunning(app);
             }
             thirdPartySnap = buildThirdPartyLocked();
         }
+        if (becameConnected) recordConnectAttempt(true);
         publishThirdParty();
     }
 
@@ -3664,6 +3683,7 @@ public final class PodRuntime {
         }
         boolean wasConnected = connection == Connection.CONNECTED;
         boolean wasConnecting = connection == Connection.CONNECTING;
+        if ((wasConnected || wasConnecting) && !userDisconnected) recordConnectAttempt(false);
         connection = Connection.DISCONNECTED;
         error = reason;
         synchronized (thirdPartyLock) {
@@ -4234,6 +4254,11 @@ public final class PodRuntime {
     /** User-triggered firmware catalog refresh (Apple official page + MiBudsM8 table). */
     public void checkFirmwareUpdates() {
         if (firmwareBusy) return;
+        if (offline()) {
+            firmwareMessage = "离线模式已开启，未发起联网";
+            notifyChanged();
+            return;
+        }
         diag("firmware check start");
         firmwareBusy = true;
         firmwareMessage = "正在检查固件更新…";
@@ -4304,15 +4329,16 @@ public final class PodRuntime {
         return m.length() > 80 ? m.substring(0, 80) : m;
     }
 
-    private static String fetchFirmwareText(String url, int maxBytes) throws Exception {
+    private String fetchFirmwareText(String url, int maxBytes) throws Exception {
         HttpURLConnection conn = null;
         try {
+            if (offline()) throw new IllegalStateException("离线模式已开启，未发起联网");
             URL u = new URL(url);
             conn = (HttpURLConnection) u.openConnection();
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/0.9.14 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.2.0 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -4321,6 +4347,7 @@ public final class PodRuntime {
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = in.read(buf)) > 0) {
+                    if (offline()) throw new IllegalStateException("离线模式已开启，已停止联网");
                     bos.write(buf, 0, n);
                     if (bos.size() > maxBytes) throw new IllegalStateException("响应过大");
                 }
@@ -4413,6 +4440,220 @@ public final class PodRuntime {
     public void setHomeClassic(boolean v) {
         prefs.edit().putBoolean(KEY_HOME_CLASSIC, v).apply();
         notifyChanged();
+    }
+    public boolean offline() { return prefBool(KEY_OFFLINE, false); }
+    public static boolean offlineEnabled(Context context) {
+        if (context == null) return false;
+        try {
+            return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_OFFLINE, false);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+    public void setOffline(boolean v) {
+        prefs.edit().putBoolean(KEY_OFFLINE, v).apply();
+        if (v) {
+            try {
+                AppUpdater.get(app).onOfflineChanged();
+            } catch (Throwable ignored) {
+            }
+        }
+        notifyChanged();
+    }
+    /** Firmware timeline is read-only metadata; firmware downloads/flashing are never implemented. */
+    public String currentFirmwareVersion() {
+        if (thirdPartyMode) {
+            String v = tpFirmware;
+            return v == null ? "" : v.trim();
+        }
+        if (xiaomiMode) {
+            String v = xVersion;
+            return v == null ? "" : v.trim();
+        }
+        Session.State st = state;
+        String v = st == null ? null : st.firmwareVersion();
+        return v == null ? "" : v.trim();
+    }
+    private String firmwareDeviceKey() {
+        String a = address;
+        if (a == null || a.isEmpty()) a = prefStr(KEY_ADDRESS, "");
+        return FirmwareTimeline.deviceKey(a);
+    }
+    private synchronized void observeFirmwareVersion() {
+        if (connection != Connection.CONNECTED) return;
+        String cur = currentFirmwareVersion();
+        if (cur.isEmpty()) return;
+        String key = firmwareDeviceKey();
+        if ("unknown".equals(key)) return;
+        java.util.Map<String, FirmwareTimeline.Seen> seenMap =
+                FirmwareTimeline.decodeSeen(prefStr(KEY_FIRMWARE_SEEN, "{}"));
+        FirmwareTimeline.Seen seen = seenMap.get(key);
+        long now = System.currentTimeMillis();
+        if (seen == null) {
+            seenMap.put(key, new FirmwareTimeline.Seen(cur, now));
+            prefs.edit().putString(KEY_FIRMWARE_SEEN, FirmwareTimeline.encodeSeen(seenMap)).apply();
+            if (key.equals(fwPendingKey)) fwPending = null;
+            return;
+        }
+        if (!cur.equals(seen.version)) {
+            if (fwPending == null || !key.equals(fwPendingKey)
+                    || !cur.equals(fwPending.to) || !seen.version.equals(fwPending.from)) {
+                fwPending = new FirmwareTimeline.Pending(seen.version, cur, now);
+                fwPendingKey = key;
+            }
+            return;
+        }
+        if (key.equals(fwPendingKey)) fwPending = null;
+        if (now - seen.at > 60_000L) {
+            seenMap.put(key, new FirmwareTimeline.Seen(cur, now));
+            prefs.edit().putString(KEY_FIRMWARE_SEEN, FirmwareTimeline.encodeSeen(seenMap)).apply();
+        }
+    }
+    public FirmwareTimeline.Pending firmwarePending() {
+        observeFirmwareVersion();
+        FirmwareTimeline.Pending p = fwPending;
+        if (p == null) return null;
+        String key = firmwareDeviceKey();
+        return key.equals(fwPendingKey) ? p : null;
+    }
+    public FirmwareTimeline.Seen firmwareSeen() {
+        observeFirmwareVersion();
+        String key = firmwareDeviceKey();
+        return FirmwareTimeline.decodeSeen(prefStr(KEY_FIRMWARE_SEEN, "{}")).get(key);
+    }
+    public java.util.List<FirmwareTimeline.Entry> firmwareLog() {
+        return FirmwareTimeline.decodeLog(prefStr(KEY_FIRMWARE_LOG, "[]"));
+    }
+    public String firmwareTimelineSignature() {
+        observeFirmwareVersion();
+        FirmwareTimeline.Seen seen = firmwareSeen();
+        FirmwareTimeline.Pending p = firmwarePending();
+        return (seen == null ? "-" : seen.version + "@" + seen.at) + "|"
+                + (p == null ? "-" : p.from + ">" + p.to) + "|" + firmwareLog().size();
+    }
+    public void confirmFirmwareChange() {
+        observeFirmwareVersion();
+        FirmwareTimeline.Pending p = fwPending;
+        String key = fwPendingKey;
+        if (p == null || key == null || key.isEmpty() || !key.equals(firmwareDeviceKey())) return;
+        String cur = currentFirmwareVersion();
+        if (cur.isEmpty()) cur = p.to;
+        long now = System.currentTimeMillis();
+        java.util.Map<String, FirmwareTimeline.Seen> seenMap =
+                FirmwareTimeline.decodeSeen(prefStr(KEY_FIRMWARE_SEEN, "{}"));
+        seenMap.put(key, new FirmwareTimeline.Seen(cur, now));
+        java.util.List<FirmwareTimeline.Entry> log =
+                FirmwareTimeline.append(firmwareLog(), new FirmwareTimeline.Entry(now, key, p.from, p.to));
+        prefs.edit().putString(KEY_FIRMWARE_SEEN, FirmwareTimeline.encodeSeen(seenMap))
+                .putString(KEY_FIRMWARE_LOG, FirmwareTimeline.encodeLog(log)).apply();
+        fwPending = null;
+        fwPendingKey = "";
+        notifyChanged();
+    }
+    public void clearFirmwareLog() {
+        // Only the confirmed log is cleared; seen baseline stays so a pending change is
+        // re-detected and still requires explicit confirmation.
+        prefs.edit().remove(KEY_FIRMWARE_LOG).apply();
+        notifyChanged();
+    }
+    /** Last three connection attempts as a compact bit string ("1"=success, "0"=failure). */
+    private synchronized void recordConnectAttempt(boolean ok) {
+        recordConnectAttempt(ok, false);
+    }
+
+    private synchronized void recordConnectAttempt(boolean ok, boolean force) {
+        if (demoMode && !force) return;
+        String s = prefStr(KEY_CONNECT_RING, "") + (ok ? "1" : "0");
+        if (s.length() > 3) s = s.substring(s.length() - 3);
+        prefs.edit().putString(KEY_CONNECT_RING, s).apply();
+    }
+    public String connectRingSignal() {
+        return prefStr(KEY_CONNECT_RING, "");
+    }
+    public int connectRingSuccesses() {
+        int n = 0;
+        for (int i = 0; i < connectRingSignal().length(); i++) {
+            if (connectRingSignal().charAt(i) == '1') n++;
+        }
+        return n;
+    }
+    public int connectRingTotal() {
+        return Math.min(3, connectRingSignal().length());
+    }
+    public void recordManualConnectSuccess() {
+        if (connection != Connection.CONNECTED) return;
+        recordConnectAttempt(true, true);
+        notifyChanged();
+    }
+    public void clearBatteryHistory() {
+        prefs.edit().remove(KEY_HISTORY).apply();
+        cachedHistory = Collections.emptyList();
+        historyVersion++;
+        historyCacheVersion = historyVersion;
+        notifyChanged();
+    }
+    public void clearProfiles() {
+        android.content.SharedPreferences.Editor ed = prefs.edit().remove(KEY_PROFILES);
+        ed.remove(KEY_IRK).remove(KEY_ENC).apply();
+        notifyChanged();
+    }
+    /** Sanitized backup JSON (no pairing keys, addresses, widget token or update state). */
+    public String backupJson() {
+        return Backup.exportJson(prefs.getAll(), System.currentTimeMillis());
+    }
+    /** Import validated backup JSON: merges safe prefs and battery history; corrupt input is rejected before changes. */
+    public boolean importBackupJson(String json) {
+        try {
+            Backup.Parsed parsed = Backup.parse(json);
+            android.content.SharedPreferences.Editor ed = prefs.edit();
+            for (java.util.Map.Entry<String, Object> e : parsed.prefs.entrySet()) {
+                String key = e.getKey();
+                if (!Backup.exportableKey(key)) continue;
+                Object v = e.getValue();
+                String type = parsed.types.get(key);
+                if (v instanceof Boolean) {
+                    ed.putBoolean(key, (Boolean) v);
+                } else if (v instanceof Number) {
+                    Number n = (Number) v;
+                    if ("i".equals(type)) ed.putInt(key, n.intValue());
+                    else if ("f".equals(type)) ed.putFloat(key, n.floatValue());
+                    else ed.putLong(key, n.longValue());
+                } else if (v instanceof String) {
+                    ed.putString(key, (String) v);
+                }
+            }
+            if (!parsed.batteryHistory.isEmpty()) {
+                java.util.List<java.util.Map<String, Object>> existing = new java.util.ArrayList<>();
+                for (BatterySample b : batteryHistory()) {
+                    java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+                    row.put("t", b.t);
+                    // Keep the local address for existing rows so per-device history isolation
+                    // survives an import; incoming rows stay address-free in the backup itself.
+                    if (b.address != null && !b.address.isEmpty()) row.put("a", b.address);
+                    if (b.bt > 0) row.put("bt", b.bt);
+                    if (b.left >= 0) row.put("l", b.left);
+                    if (b.right >= 0) row.put("r", b.right);
+                    if (b.single >= 0) row.put("s", b.single);
+                    if (b.caseLevel >= 0) row.put("c", b.caseLevel);
+                    existing.add(row);
+                }
+                java.util.List<java.util.Map<String, Object>> merged = Backup.mergeHistory(existing, parsed.batteryHistory);
+                ed.putString(KEY_HISTORY, Backup.historyJson(merged));
+                cachedHistory = null;
+                historyVersion++;
+            }
+            ed.apply();
+            if (offline()) {
+                try {
+                    AppUpdater.get(app).onOfflineChanged();
+                } catch (Throwable ignored) {
+                }
+            }
+            notifyChanged();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
     public boolean developerMode() { return prefBool(KEY_DEV_MODE, false); }
 
@@ -4958,6 +5199,7 @@ public final class PodRuntime {
 
     private void failConnect(String message) {
         diag("failConnect: " + message);
+        recordConnectAttempt(false);
         error = message;
         connection = Connection.DISCONNECTED;
         PodNotify.clear(app);
@@ -5111,6 +5353,7 @@ public final class PodRuntime {
         connection = Connection.CONNECTED;
         error = null;
         reconnectAttempt = 0;
+        recordConnectAttempt(true);
         diag("airpods L2CAP open");
         state = s.state.copy();
         hrConn = new HeartRate.Connection();
@@ -5335,6 +5578,7 @@ public final class PodRuntime {
         Session s = session;
         boolean wasConnected = connection == Connection.CONNECTED;
         boolean wasConnecting = connection == Connection.CONNECTING;
+        if ((wasConnected || wasConnecting) && !userDisconnected) recordConnectAttempt(false);
         cancelPoll();
         resetAppleAtt();
         client.close();
@@ -5571,6 +5815,15 @@ public final class PodRuntime {
         }
         if (demoMode) {
             notifyChanged();
+            return;
+        }
+        if (xiaomiMode) {
+            final long gen = connectGeneration;
+            xiaomiExec.execute(() -> {
+                if (gen == connectGeneration && xiaomiMode && connection == Connection.CONNECTED) {
+                    pollXiaomi(gen);
+                }
+            });
             return;
         }
         postSession(() -> {

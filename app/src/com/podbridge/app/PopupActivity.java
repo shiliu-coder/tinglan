@@ -9,12 +9,14 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.podbridge.app.core.CapabilityMatrix;
+import com.podbridge.app.core.Controls;
 import com.podbridge.app.ui.BatteryIconView;
 import com.podbridge.app.ui.Motion;
 import com.podbridge.app.ui.Tokens;
@@ -202,6 +204,14 @@ public final class PopupActivity extends Activity {
         hlp.topMargin = Tokens.space(this, Tokens.SPACE_12);
         card.addView(hintView, hlp);
 
+        PodRuntime activeRt = PodRuntime.peek();
+        if (connected && activeRt != null && activeRt.connection() == PodRuntime.Connection.CONNECTED
+                && CapabilityMatrix.modeAllowed(family)
+                && CapabilityMatrix.display(family, CapabilityMatrix.Capability.NOISE,
+                activeRt.modeControllable())) {
+            addModeBar(card, family, activeRt);
+        }
+
         String desc = (name == null || name.isEmpty() ? "耳机" : name)
                 + " · " + (connected ? "已连接" : "已开盖 · 附近")
                 + badgeDesc + " · " + sourceLine;
@@ -267,6 +277,73 @@ public final class PopupActivity extends Activity {
         } catch (Throwable t) {
             if (seq == buildSeq) finish();
         }
+    }
+
+    private void addModeBar(LinearLayout card, CapabilityMatrix.Family family, PodRuntime rt) {
+        LinearLayout bar = Ui.column(this);
+        LinearLayout.LayoutParams blp = Ui.matchWrap();
+        blp.topMargin = Tokens.space(this, Tokens.SPACE_12);
+        LinearLayout head = Ui.row(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(Ui.text(this, "降噪模式", Tokens.SP_12, 0xFF98989F, true), Ui.weight());
+        String tag = PodRuntime.statusTag(family, CapabilityMatrix.Capability.NOISE);
+        if (!tag.isEmpty()) {
+            TextView badge = Ui.text(this, tag, Tokens.SP_12, 0xFFFFB84D, true);
+            Ui.stylePill(badge, 0xFFFFB84D, 0x33FFB84D);
+            Tokens.pad(badge, Tokens.SPACE_8, Tokens.SPACE_4, Tokens.SPACE_8, Tokens.SPACE_4);
+            badge.setMinHeight(Ui.dp(this, 24));
+            badge.setGravity(Gravity.CENTER);
+            badge.setContentDescription("能力状态：" + tag);
+            head.addView(badge);
+        }
+        bar.addView(head);
+        Controls.ListeningMode[] modes = Controls.ListeningMode.values();
+        final LinearLayout[] row = new LinearLayout[1];
+        row[0] = Ui.row(this);
+        final int[] selected = {rt.state().listeningMode()};
+        for (Controls.ListeningMode m : modes) {
+            final Controls.ListeningMode mode = m;
+            TextView chip = Ui.text(this, m.label, Tokens.SP_12, 0xFFFFFFFF, true);
+            chip.setGravity(Gravity.CENTER);
+            chip.setMinHeight(Ui.dp(this, Tokens.HEIGHT_CONTROL));
+            chip.setSingleLine(true);
+            chip.setContentDescription("切换降噪模式：" + m.label);
+            final TextView chipRef = chip;
+            chip.setTag(mode.value);
+            Ui.clickable(chip, () -> {
+                try {
+                    rt.setListeningMode(mode.value);
+                    selected[0] = mode.value;
+                    for (int i = 0; i < row[0].getChildCount(); i++) {
+                        View v = row[0].getChildAt(i);
+                        Object tv = v.getTag();
+                        boolean sel = tv instanceof Integer && ((Integer) tv) == selected[0];
+                        styleModeChip(v, sel);
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (row[0].getChildCount() > 0) clp.setMarginStart(Tokens.space(this, Tokens.SPACE_8));
+            row[0].addView(chip, clp);
+            styleModeChip(chip, mode.value == selected[0]);
+        }
+        bar.addView(row[0], topGap(Tokens.space(this, Tokens.SPACE_8)));
+        card.addView(bar, blp);
+    }
+
+    private void styleModeChip(View v, boolean selected) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(selected ? 0xFF0A84FF : 0x22FFFFFF);
+        bg.setCornerRadius(Ui.dp(this, Tokens.RADIUS_FULL));
+        v.setBackground(bg);
+        if (v instanceof TextView) ((TextView) v).setTextColor(selected ? 0xFFFFFFFF : 0xFFD1D1D6);
+    }
+
+    private LinearLayout.LayoutParams topGap(int px) {
+        LinearLayout.LayoutParams lp = Ui.matchWrap();
+        lp.topMargin = px;
+        return lp;
     }
 
     private static String sourceText(long adAt, String adSource, long now) {

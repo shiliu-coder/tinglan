@@ -52,6 +52,12 @@ public abstract class Page {
 
         void exportHeartRateCsv();
 
+        void exportBackup();
+
+        void importBackup();
+
+        void exportHearingCsv(String csv);
+
         void syncHeartRateToHealthConnect();
 
         void chooseBleHeartRateDevice();
