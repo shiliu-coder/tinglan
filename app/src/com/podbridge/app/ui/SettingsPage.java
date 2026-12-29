@@ -1792,13 +1792,18 @@ public final class SettingsPage extends Page {
             List<HearingLog.Record> list = hearingRecords();
             list = HearingLog.add(list, new HearingLog.Record(System.currentTimeMillis(),
                     currentDeviceDisplayName(), bands));
-            SharedPreferences sp = ctx.getSharedPreferences(PodRuntime.PREFS, Context.MODE_PRIVATE);
-            sp.edit().putString("hearing.records", HearingLog.encode(list)).apply();
+            persistHearingRecords(list);
             host.toast("听力自测记录已保存到本机");
             refresh();
         } catch (Throwable t) {
             host.toast("听力记录保存失败");
         }
+    }
+
+    private void persistHearingRecords(List<HearingLog.Record> list) {
+        SharedPreferences sp = ctx.getSharedPreferences(PodRuntime.PREFS, Context.MODE_PRIVATE);
+        if (list == null || list.isEmpty()) sp.edit().remove("hearing.records").apply();
+        else sp.edit().putString("hearing.records", HearingLog.encode(list)).apply();
     }
 
     private void buildDataPage() {
@@ -1974,13 +1979,30 @@ public final class SettingsPage extends Page {
         if (records.isEmpty()) {
             hist.addView(Ui.text(ctx, "暂无记录", Tokens.SP_13, ctx.getColor(R.color.sub), false));
         } else {
+            final List<HearingLog.Record> snapshot = records;
             for (int i = Math.max(0, records.size() - HearingLog.MAX_RECORDS); i < records.size(); i++) {
+                final int recIndex = i;
                 HearingLog.Record r = records.get(i);
                 if (i > Math.max(0, records.size() - HearingLog.MAX_RECORDS)) hist.addView(Ui.divider(ctx));
-                TextView row = Ui.text(ctx, formatDateTime(r.at) + " · " + (r.device.isEmpty() ? "未知设备" : r.device)
-                        + "\n" + HearingChartView.summary(r.bands), Tokens.SP_12, ctx.getColor(R.color.sub), false);
-                row.setLineSpacing(0f, 1.2f);
-                hist.addView(row);
+                LinearLayout hrow = Ui.row(ctx);
+                hrow.setMinimumHeight(Ui.dp(ctx, Tokens.HEIGHT_ROW));
+                hrow.setPadding(0, Tokens.space(ctx, Tokens.SPACE_8), 0, Tokens.space(ctx, Tokens.SPACE_8));
+                LinearLayout texts = Ui.column(ctx);
+                String dev = r.device.isEmpty() ? "未知设备" : r.device;
+                texts.addView(Ui.text(ctx, formatDateTime(r.at) + " · " + dev,
+                        Tokens.SP_13, ctx.getColor(R.color.text), false));
+                TextView sub = Ui.text(ctx, HearingChartView.summary(r.bands),
+                        Tokens.SP_12, ctx.getColor(R.color.sub), false);
+                sub.setLineSpacing(0f, 1.2f);
+                texts.addView(sub, topGap(Tokens.space(ctx, Tokens.SPACE_4)));
+                hrow.addView(texts, Ui.weight());
+                TextView view = Ui.text(ctx, "查看 ›", Tokens.SP_13, Ui.accentColor(ctx), true);
+                LinearLayout.LayoutParams vlp = Ui.wrap();
+                vlp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
+                hrow.addView(view, vlp);
+                hrow.setContentDescription("查看 " + formatDateTime(r.at) + " 听力记录，" + HearingChartView.summary(r.bands));
+                Ui.clickable(hrow, () -> showHearingRecordDialog(snapshot, recIndex));
+                hist.addView(hrow);
             }
             LinearLayout row = Ui.row(ctx);
             TextView exp = Ui.button(ctx, "导出 CSV", false);
@@ -1989,8 +2011,7 @@ public final class SettingsPage extends Page {
             TextView clear = Ui.button(ctx, "清除记录", false);
             Ui.clickable(clear, () -> confirmClear("清除听力记录",
                     "将删除本机保存的全部听力自测记录；不会删除 AirPods 听力图草稿或设备状态。", () -> {
-                        SharedPreferences sp = ctx.getSharedPreferences(PodRuntime.PREFS, Context.MODE_PRIVATE);
-                        sp.edit().remove("hearing.records").apply();
+                        persistHearingRecords(new ArrayList<>());
                         host.toast("听力记录已清除");
                         refresh();
                     }));
@@ -2007,6 +2028,137 @@ public final class SettingsPage extends Page {
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         nlp.setMargins(Tokens.space(ctx, Tokens.SPACE_16), Tokens.space(ctx, Tokens.SPACE_8), Tokens.space(ctx, Tokens.SPACE_16), 0);
         container.addView(note, nlp);
+    }
+
+    private void showHearingRecordDialog(final List<HearingLog.Record> snapshot, final int index) {
+        if (snapshot == null || index < 0 || index >= snapshot.size()) return;
+        final HearingLog.Record rec = snapshot.get(index);
+        final String device = rec.device.isEmpty() ? "未知设备" : rec.device;
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+
+        LinearLayout content = Ui.column(ctx);
+        LinearLayout head = Ui.row(ctx);
+        head.addView(Ui.text(ctx, formatDateTime(rec.at) + " · " + device,
+                Tokens.SP_15, ctx.getColor(R.color.text), true), Ui.weight());
+        TextView badge = Ui.text(ctx, "非医疗", Tokens.SP_12, Ui.accentColor(ctx), true);
+        Ui.stylePill(badge, Ui.accentColor(ctx), Ui.accentSoftColor(ctx));
+        badge.setMinHeight(Ui.dp(ctx, 24));
+        badge.setGravity(Gravity.CENTER);
+        head.addView(badge);
+        content.addView(head);
+
+        HearingChartView chart = new HearingChartView(ctx);
+        chart.setBands(rec.bands);
+        LinearLayout.LayoutParams clp = Ui.matchWrap();
+        clp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        content.addView(chart, clp);
+
+        TextView summary = Ui.text(ctx, HearingChartView.summary(rec.bands),
+                Tokens.SP_13, ctx.getColor(R.color.text), false);
+        content.addView(summary, topGap(Tokens.space(ctx, Tokens.SPACE_4)));
+
+        if (index > 0) {
+            HearingLog.Record prev = snapshot.get(index - 1);
+            int[][] d = HearingLog.delta(prev.bands, rec.bands);
+            if (d != null) {
+                TextView diff = Ui.text(ctx,
+                        "较上一条变化（本次 - 上次，dB HL）：\n左耳 " + deltaText(d[0]) + "\n右耳 " + deltaText(d[1]),
+                        Tokens.SP_12, ctx.getColor(R.color.text3), false);
+                diff.setLineSpacing(0f, 1.2f);
+                content.addView(diff, topGap(Tokens.space(ctx, Tokens.SPACE_8)));
+            }
+        }
+
+        LinearLayout bandsBox = Ui.column(ctx);
+        GradientDrawable bbg = new GradientDrawable();
+        bbg.setColor(ctx.getColor(R.color.fill));
+        bbg.setCornerRadius(Ui.dp(ctx, Tokens.RADIUS_INNER));
+        bandsBox.setBackground(bbg);
+        Tokens.pad(bandsBox, Tokens.SPACE_12, Tokens.SPACE_12, Tokens.SPACE_12, Tokens.SPACE_12);
+        bandsBox.addView(Ui.text(ctx, "8 段读数（dB HL）", Tokens.SP_12, ctx.getColor(R.color.text3), false));
+        TextView freqs = Ui.text(ctx, "250 / 500 / 1k / 2k / 3k / 4k / 6k / 8k",
+                Tokens.SP_12, ctx.getColor(R.color.text3), false);
+        bandsBox.addView(freqs, topGap(Tokens.space(ctx, Tokens.SPACE_4)));
+        TextView left = Ui.text(ctx, "左耳：" + joinBands(rec.bands[0]),
+                Tokens.SP_13, ctx.getColor(R.color.text), false);
+        bandsBox.addView(left, topGap(Tokens.space(ctx, Tokens.SPACE_8)));
+        TextView right = Ui.text(ctx, "右耳：" + joinBands(rec.bands[1]),
+                Tokens.SP_13, ctx.getColor(R.color.text), false);
+        bandsBox.addView(right, topGap(Tokens.space(ctx, Tokens.SPACE_4)));
+        content.addView(bandsBox, topGap(Tokens.space(ctx, Tokens.SPACE_12)));
+
+        TextView note = Ui.text(ctx,
+                "记录仅保存在本机，仅用于个人留档与复测对比，不是医疗结论，不能替代医院检查。",
+                Tokens.SP_12, ctx.getColor(R.color.text3), false);
+        note.setLineSpacing(0f, 1.2f);
+        content.addView(note, topGap(Tokens.space(ctx, Tokens.SPACE_12)));
+
+        LinearLayout footer = Ui.row(ctx);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        TextView delete = Ui.text(ctx, "删除这条记录", Tokens.SP_13, ctx.getColor(R.color.danger), true);
+        delete.setGravity(Gravity.CENTER);
+        delete.setMinHeight(Ui.dp(ctx, Tokens.HEIGHT_CONTROL));
+        Tokens.pad(delete, Tokens.SPACE_8, Tokens.SPACE_8, Tokens.SPACE_8, Tokens.SPACE_8);
+        Ui.clickable(delete, () -> confirmClear("删除这条听力记录",
+                "将删除 " + formatDateTime(rec.at) + " 的听力记录；其余记录保持不变。", () -> {
+                    List<HearingLog.Record> current = hearingRecords();
+                    int pos = -1;
+                    if (index < current.size() && current.get(index).at == rec.at) {
+                        pos = index;
+                    } else {
+                        for (int j = current.size() - 1; j >= 0; j--) {
+                            if (current.get(j).at == rec.at) {
+                                pos = j;
+                                break;
+                            }
+                        }
+                    }
+                    if (pos < 0) {
+                        host.toast("记录已不存在");
+                    } else {
+                        persistHearingRecords(HearingLog.removeAt(current, pos));
+                        host.toast("已删除这条听力记录");
+                        refresh();
+                    }
+                    if (dialogRef[0] != null) dialogRef[0].dismiss();
+                }));
+        footer.addView(delete);
+        View spacer = new View(ctx);
+        footer.addView(spacer, Ui.weight());
+        TextView close = Ui.text(ctx, "关闭", Tokens.SP_15, Ui.accentColor(ctx), true);
+        close.setGravity(Gravity.CENTER);
+        close.setMinHeight(Ui.dp(ctx, Tokens.HEIGHT_CONTROL));
+        Tokens.pad(close, Tokens.SPACE_12, Tokens.SPACE_8, Tokens.SPACE_12, Tokens.SPACE_8);
+        Ui.clickable(close, () -> {
+            if (dialogRef[0] != null) dialogRef[0].dismiss();
+        });
+        footer.addView(close);
+        content.addView(footer, topGap(Tokens.space(ctx, Tokens.SPACE_8)));
+
+        ScrollView sv = new ScrollView(ctx);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        int pad = Tokens.space(ctx, Tokens.SPACE_16);
+        sv.setPadding(pad, Tokens.space(ctx, Tokens.SPACE_8), pad, Tokens.space(ctx, Tokens.SPACE_8));
+        sv.addView(content, Ui.matchWrap());
+        AlertDialog dialog = new AlertDialog.Builder(ctx).setView(sv).create();
+        dialogRef[0] = dialog;
+        dialog.show();
+        try {
+            if (dialog.getWindow() != null) {
+                dialog.getWindow().setBackgroundDrawableResource(R.drawable.shape_dialog);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String joinBands(int[] b) {
+        if (b == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < b.length; i++) {
+            if (i > 0) sb.append(' ');
+            sb.append(b[i]);
+        }
+        return sb.toString();
     }
 
     private LinearLayout.LayoutParams topGap(int px) {
@@ -2079,9 +2231,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.2.1" : v;
+            return v == null ? "2.3.0" : v;
         } catch (Throwable e) {
-            return "2.2.1";
+            return "2.3.0";
         }
     }
 
