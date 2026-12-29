@@ -26,7 +26,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 
 ## 2.1.0 产品蜕变：先查后控、潮汐设计系统与可信表面（仅 Android）
 
-> 版本 **2.1.0**（versionCode 210），基于 2.0.2 源码的大幅迭代：新增 `dist/TingLan-v2.1.0.apk` 作为当前源码构建产物，保留 `dist/TingLan-v2.0.2.apk` 旧发布包不覆盖；**未创建新的 GitHub Release**，是否发布 2.1.0 由用户决定。
+> 版本 **2.1.0**（versionCode 210），基于 2.0.2 源码的大幅迭代：`dist/TingLan-v2.1.0.apk` 为当前源码构建产物，保留 `dist/TingLan-v2.0.2.apk` 旧发布包不覆盖；已发布 [`v2.1.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.1.0)。
 
 ### 产品卖点与形态
 
@@ -64,7 +64,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 ### 验证记录（当前工作区源码）
 
 - Java 核心测试 **85 项** 通过（含能力矩阵 8×17 不变量、Family.infer、Policy、BatteryStamp）；Rust 参考核心 **86+1 项** 通过（`cargo test --offline`）。
-- 在与工作区一致的临时副本构建 `release` 与 `debug` APK 成功（版本 2.1.0 / versionCode 210），签名证书与旧版一致；已生成 `dist/TingLan-v2.1.0.apk`（438,307 B，SHA-256 `8f0b6b2f8b0ceedb026df2eb6b537de819cf4c2e019ddcd4fa7cf29e60953b2b`；保留旧 `dist/TingLan-v2.0.2.apk`），未创建新的 GitHub Release。
+- 在与工作区一致的临时副本构建 `release` 与 `debug` APK 成功（版本 2.1.0 / versionCode 210），签名证书与旧版一致；已生成 `dist/TingLan-v2.1.0.apk`（438,307 B，SHA-256 `8f0b6b2f8b0ceedb026df2eb6b537de819cf4c2e019ddcd4fa7cf29e60953b2b`；保留旧 `dist/TingLan-v2.0.2.apk`），并作为 GitHub Release [`v2.1.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.1.0) 发布。
 - 静态门禁通过：全包 `Ui.text` 调用（295 处）字号 ⊆ `{12,13,15,17,24,32,64}`；直接 `setTextSize` 合规；`widget_*.xml` 字号 ⊆ `{12,13,15,17,24,32}`；`setCornerRadius` / `setDuration` 无常量直写；`Typeface.MONOSPACE` 仅允许文件保留；`SettingsPage` 无旧 `openDeviceTab/switchTab`；`HomePage` 旧区块方法与 `⚡`/kicker 清零；`PopupActivity` 无「精度」；`git diff --check` 通过；`core/Messages.java` 未改动。
 - 对比度复算：浅色 accent/onAccent 6.21、text3/bg 5.09、text3/fill 4.70；深色 accent/onAccent 7.69、text3/bg 6.45、text3/fill **4.53**（`values-night` 的 `fill` 调整为 `#282829`）。
 - 模拟器（现有 `nwsim35`，API 35，debug 包）验证：首启三屏（新文案、无旧 kicker）、`route devices/scan` 冷启动直达设备页且显示权限/扫描入口、新版首页（无旧 2×2 工具格/体验优化/开始前检查）、Beats 控制页仅显示未知说明而无假电量/假开关、AirPods 4 分段仅「常用/信息」且无健康/ATT/助听、设置中心 Beats 不显示「耳机与操作」、弹窗含「待验证」与 `adAt` 来源且无「精度」、`homeClassic true` 回退旧首页；`adb logcat` 无 `FATAL EXCEPTION`。
@@ -74,7 +74,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 
 - **真机 P0 回归未执行**（无实体测试硬件）：所有真机未验证能力（含 AirPods/小米/第三方实际电量、降噪、弹窗、查找、心率、ATT 等）继续标为「待验证/未知」，不得写成已验证。
 - **PH-R 用户研究未执行**：未完成 5–8 位目标用户两版首页样稿测试与 10–20 位访谈；按默认保留 4 Tab，主楔子文案未作为已确认对外承诺。
-- **版本与发布**：已升版为 2.1.0 / versionCode 210 并生成 `dist/TingLan-v2.1.0.apk`；未创建新的 GitHub Release，是否需要发布 2.1.0 由用户决定。
+- **版本与发布**：已升版为 2.1.0 / versionCode 210，生成 `dist/TingLan-v2.1.0.apk` 并发布 GitHub Release [`v2.1.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.1.0)。
 - **PH-7 路线未实现**：电量详情（7 天趋势对话框）、连接体检/验机卡、固件时间线、数据与联网面板/离线开关、听力自测留痕均仅保留规划。
 - 未完成完整 1.5× 大字号与所有深色/浅色表面截图集；模拟器验证覆盖关键页面与流程，不替代真机验证。
 
