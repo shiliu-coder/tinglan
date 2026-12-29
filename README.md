@@ -5,7 +5,7 @@
 >
 > 「听澜」取“聆听声澜、见微知著”之意：在 Android 上把 AirPods 的原生体验、小米 RCSP 的深度配置，
 > 以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 能力，收进一个统一、克制、可审计的原生应用。
-> 仓库：`shiliu-coder/tinglan` · 版本 **2.4.1**（versionCode 241）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
+> 仓库：`shiliu-coder/tinglan` · 版本 **2.4.2**（versionCode 242）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
 
 免 root、免 Xposed。AirPods 通过经典 L2CAP（PSM `0x1001`）使用 AACP 协议，把 iPhone 上
 AirPods 的原生体验搬到安卓；Xiaomi / Redmi / POCO 通过 RCSP（RFCOMM / BLE GATT 回退）深度管理；
@@ -23,6 +23,16 @@ Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信�
 商标与非关联声明见 `TRADEMARKS.md`，隐私见 `PRIVACY.md`，安全见 `SECURITY.md`，
 AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
 爬虫、代理或云端通道读取本仓库或衍生内容。**
+
+## 2.4.2 Fast Pair 被动电量（仅 Android）
+
+> 版本 **2.4.2**（versionCode 242）。扫描列表里支持 Google Fast Pair 的耳机，开盖广播时直接在扫描行显示「左耳 / 右耳 / 充电盒」电量（含充电中、未知标记），无需先建立连接。已发布 [`v2.4.2`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.4.2)（release id `502693017`）。
+
+- **纯解析器**：新增 `core/FastPair`，按 Google Fast Pair 规范解析 0xFE2C service data 的 TLV 字段（仅电量字段 T=3/4；未知版本、截断、配对模式 model id 一律安全忽略）。只解析公开广播字节，不配对、不存储、不上传任何账户密钥。
+- **扫描行展示**：连接页 LE 扫描实时解析并展示电量标签（粘滞：经典蓝牙发现命中时保留最近一次 LE 读到的电量）。
+- **诊断**：`PodRuntime` 记住每台设备最近 10 分钟内的 Fast Pair 电量，写入脱敏诊断报告（`Fast Pair 广播电量:` 行）。
+- **验证范围**：98 项 Java 核心测试（新增 5 项 Fast Pair 解析/展示测试，含真实广播样本回归）+ Rust 参考核心 86+1 项通过；已生成 `dist/TingLan-v2.4.2.apk`（487,459 B，SHA-256 `6b5090ab6f937fcf77c9dfbbcaab88444a952e3a029a2bb1c65f58aa458667ae`，与 Release 资产 digest 一致），签名证书与既往版本一致。
+- **边界**：Fast Pair 电量是否出现取决于耳机固件是否实现该通知（多为开盖时广播），不是所有耳机都有。
 
 ## 2.4.1 小米连接失败引导（仅 Android）
 
