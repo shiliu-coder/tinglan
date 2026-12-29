@@ -26,7 +26,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 
 ## 2.3.0 听力记录回看与单条管理、诊断补全（仅 Android）
 
-> 版本 **2.3.0**（versionCode 230），在 2.2.x 基础上补齐听力记录详情/单条删除，并扩展脱敏诊断；协议与能力边界不变。
+> 版本 **2.3.0**（versionCode 230），在 2.2.x 基础上补齐听力记录详情/单条删除，并扩展脱敏诊断；协议与能力边界不变。已发布 [`v2.3.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.3.0)（release id `501781502`）。
 
 ### 本次迭代
 
@@ -37,7 +37,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 ### 验证记录（2.3.0 工作区）
 
 - Java 核心测试 **91 项** 通过（新增 removeAt 单条删除/非法索引/空输入测试）；Rust 参考核心 **86+1 项** 通过；静态门禁通过。
-- 在临时副本构建 `release` 与 `debug` APK 成功（2.3.0 / versionCode 230，签名证书与 2.1.0 一致）；已生成 `dist/TingLan-v2.3.0.apk`（471,075 B，SHA-256 `af8df51b6229149491d09a7da3f27d81b01244b610ba8a6246d4c82055f857d9`），`dist/TingLan-v2.2.1.apk` 及更早发布包保留未覆盖。
+- 在临时副本构建 `release` 与 `debug` APK 成功（2.3.0 / versionCode 230，签名证书与 2.1.0 一致）；已生成 `dist/TingLan-v2.3.0.apk`（471,075 B，SHA-256 `af8df51b6229149491d09a7da3f27d81b01244b610ba8a6246d4c82055f857d9`），`dist/TingLan-v2.2.1.apk` 及更早发布包保留未覆盖；已发布 GitHub Release [`v2.3.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.3.0)（tag `v2.3.0` 在远端提交 `801e707c…`，资产 `TingLan-v2.3.0.apk` 471,075 B，sha256 与上方一致）。
 - 模拟器（现有 `nwsim35`，API 35，debug 包）在 1.3× 字号下回归：注入两条听力记录 → 打开第二条详情（图、均值、较上一条差值、8 段读数、非医疗说明）→ 删除单条并二次确认 → 仅保留第一条且页面刷新；`adb logcat` 无 `FATAL EXCEPTION`。
 
 ## 2.2.1 体验打磨：听力自测视觉统一、数据分层与大字号可读性（仅 Android）
