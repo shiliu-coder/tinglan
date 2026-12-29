@@ -5,7 +5,7 @@
 >
 > 「听澜」取“聆听声澜、见微知著”之意：在 Android 上把 AirPods 的原生体验、小米 RCSP 的深度配置，
 > 以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 能力，收进一个统一、克制、可审计的原生应用。
-> 仓库：`shiliu-coder/tinglan` · 版本 **2.2.1**（versionCode 221）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
+> 仓库：`shiliu-coder/tinglan` · 版本 **2.3.0**（versionCode 230）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
 
 免 root、免 Xposed。AirPods 通过经典 L2CAP（PSM `0x1001`）使用 AACP 协议，把 iPhone 上
 AirPods 的原生体验搬到安卓；Xiaomi / Redmi / POCO 通过 RCSP（RFCOMM / BLE GATT 回退）深度管理；
@@ -23,6 +23,22 @@ Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信�
 商标与非关联声明见 `TRADEMARKS.md`，隐私见 `PRIVACY.md`，安全见 `SECURITY.md`，
 AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
 爬虫、代理或云端通道读取本仓库或衍生内容。**
+
+## 2.3.0 听力记录回看与单条管理、诊断补全（仅 Android）
+
+> 版本 **2.3.0**（versionCode 230），在 2.2.x 基础上补齐听力记录详情/单条删除，并扩展脱敏诊断；协议与能力边界不变。
+
+### 本次迭代
+
+- **听力记录详情弹窗**：设置 → 听力自测与记录的每条历史记录现在整行可点（右侧「查看 ›」），打开与 Tide 系统一致的详情弹窗：日期/设备、非医疗徽章、8 段左右耳图、8 段平均值、与上一条记录的中性差值（左/右耳分行）、8 段数值列表、本机/非医疗边界说明。
+- **单条删除**：详情弹窗提供「删除这条记录」，经二次确认后只删除当前记录（校验时间戳，避免索引漂移误删）；其余记录与最近一次记录卡片自动刷新；核心新增 `HearingLog.removeAt` 纯函数与边界测试。
+- **诊断补全**：开发者诊断报告新增「数据」行：`offline`、`connectRing`、`firmwarePending`、`hearingRecords`、`backupSchema`，便于排查离线/备份/听力记录相关问题；不包含地址或密钥。
+
+### 验证记录（2.3.0 工作区）
+
+- Java 核心测试 **91 项** 通过（新增 removeAt 单条删除/非法索引/空输入测试）；Rust 参考核心 **86+1 项** 通过；静态门禁通过。
+- 在临时副本构建 `release` 与 `debug` APK 成功（2.3.0 / versionCode 230，签名证书与 2.1.0 一致）；已生成 `dist/TingLan-v2.3.0.apk`（471,075 B，SHA-256 `af8df51b6229149491d09a7da3f27d81b01244b610ba8a6246d4c82055f857d9`），`dist/TingLan-v2.2.1.apk` 及更早发布包保留未覆盖。
+- 模拟器（现有 `nwsim35`，API 35，debug 包）在 1.3× 字号下回归：注入两条听力记录 → 打开第二条详情（图、均值、较上一条差值、8 段读数、非医疗说明）→ 删除单条并二次确认 → 仅保留第一条且页面刷新；`adb logcat` 无 `FATAL EXCEPTION`。
 
 ## 2.2.1 体验打磨：听力自测视觉统一、数据分层与大字号可读性（仅 Android）
 
@@ -893,7 +909,7 @@ podbridge/
 ├── LICENSE / LICENSE-APACHE-2.0.txt / NOTICE / LEGAL.md / AI_USAGE_POLICY.md
 ├── THIRD_PARTY_NOTICES.md / TRADEMARKS.md / PRIVACY.md / SECURITY.md / CONTRIBUTING.md
 ├── android/ shell/ web/          早期自写原型归档（不参与 1.0.0 构建）
-└── dist/                        发布产物目录（按版本命名；保留 2.0.0~2.1.0 历史 APK，含 2.2.0 / 2.2.1 APK）
+└── dist/                        发布产物目录（按版本命名；保留 2.0.0~2.1.0 历史 APK，含 2.2.0 / 2.2.1 / 2.3.0 APK）
 ```
 
 > 目录名 `podbridge/` 为历史本地路径；仓库已更名为 `shiliu-coder/tinglan`。

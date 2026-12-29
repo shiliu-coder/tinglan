@@ -33,6 +33,7 @@ import com.podbridge.app.core.DeviceProfiles;
 import com.podbridge.app.core.Firmware;
 import com.podbridge.app.core.Frames;
 import com.podbridge.app.core.GestureDetector;
+import com.podbridge.app.core.HearingLog;
 import com.podbridge.app.core.HeartRate;
 import com.podbridge.app.core.Messages;
 import com.podbridge.app.core.Models;
@@ -4338,7 +4339,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.2.1 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.3.0 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -4709,6 +4710,16 @@ public final class PodRuntime {
                 .append(" reconnectAttempt=").append(reconnectAttempt)
                 .append(" userDisconnected=").append(userDisconnected)
                 .append(" developerMode=").append(developerMode()).append('\n');
+        int hearingCount = 0;
+        try {
+            hearingCount = HearingLog.decode(prefStr("hearing.records", "")).size();
+        } catch (Throwable ignored) {
+        }
+        sb.append("数据: offline=").append(offline())
+                .append(" connectRing=").append(connectRingSignal())
+                .append(" firmwarePending=").append(fwPending != null)
+                .append(" hearingRecords=").append(hearingCount)
+                .append(" backupSchema=").append(Backup.SCHEMA).append('\n');
         if (thirdPartyMode) {
             ThirdPartyState ts = thirdPartySnap;
             sb.append("第三方耳机: brand=").append(ts.brandKey).append(" name=").append(ts.name)

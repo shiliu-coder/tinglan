@@ -26,7 +26,7 @@ The app only connects to the internet for user-facing features:
 
 1. **App updates (GitHub Releases)** — `https://api.github.com/repos/shiliu-coder/tinglan/releases/latest`
    and the release APK asset URL on `github.com` / `*.githubusercontent.com`.
-   GitHub may see your IP address and user agent (`TingLan/2.2.1`). No account
+   GitHub may see your IP address and user agent (`TingLan/2.3.0`). No account
    token is embedded in the app. You can disable auto-check and auto-download in
    Settings, and the **Offline mode** switch in Settings → Data & network blocks
    update checks/downloads (pausing an active download) and firmware-catalog

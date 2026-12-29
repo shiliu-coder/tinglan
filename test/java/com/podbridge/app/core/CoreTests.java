@@ -2509,5 +2509,17 @@ public final class CoreTests {
             int[][] d = HearingLog.delta(bands, new int[][]{{30,30,30,30,30,30,30,30},{40,40,40,40,40,40,40,40}});
             eq(d[0][0], 10, "delta signed");
         });
+        check("hearing log removes single record and ignores invalid index", () -> {
+            int[][] bands = new int[2][8];
+            List<HearingLog.Record> list = new ArrayList<>();
+            for (int i = 0; i < 3; i++) list.add(new HearingLog.Record(100 + i, "D" + i, bands));
+            List<HearingLog.Record> out = HearingLog.removeAt(list, 1);
+            eq(out.size(), 2, "size after remove");
+            eq(out.get(0).at, 100L, "first kept");
+            eq(out.get(1).at, 102L, "last kept");
+            eq(HearingLog.removeAt(list, -1).size(), 3, "negative index no-op");
+            eq(HearingLog.removeAt(list, 9).size(), 3, "out of range no-op");
+            eq(HearingLog.removeAt(null, 0).size(), 0, "null safe");
+        });
     }
 }

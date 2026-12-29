@@ -102,6 +102,16 @@ public final class HearingLog {
         return out;
     }
 
+    /** Copy of the list with one record removed; invalid indices return an unchanged copy. */
+    public static List<Record> removeAt(List<Record> records, int index) {
+        List<Record> out = new ArrayList<>();
+        if (records == null) return out;
+        for (int i = 0; i < records.size(); i++) {
+            if (i != index) out.add(records.get(i));
+        }
+        return out;
+    }
+
     /** Signed change (current - previous) for UI neutral comparison; null when lengths invalid. */
     public static int[][] delta(int[][] previous, int[][] current) {
         if (previous == null || current == null || previous.length < 2 || current.length < 2) return null;
