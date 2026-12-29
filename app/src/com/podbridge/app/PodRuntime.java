@@ -4492,7 +4492,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.4.2 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.4.3 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -4646,7 +4646,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.4.2 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.4.3 (Android)");
             conn.setRequestProperty("Accept", "application/octet-stream,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IOException("下载失败：HTTP " + code);
@@ -5918,6 +5918,43 @@ public final class PodRuntime {
             persistWidgetSnapshot();
             notifyChanged();
         });
+    }
+
+    // ---- external automation (see core/Automation allow-list) ---------------
+
+    /** Human label for the connected (or last) device, used in automation toasts. */
+    private String connectedLabel() {
+        if (xiaomiMode) return xName == null || xName.isEmpty() ? "小米耳机" : xName;
+        if (thirdPartyMode) return tpName == null || tpName.isEmpty() ? "第三方耳机" : tpName;
+        String addr = address != null && !address.isEmpty() ? address : prefStr(KEY_ADDRESS, "");
+        if (!addr.isEmpty()) {
+            String n = remoteNameSafe(addr);
+            if (n != null && !n.trim().isEmpty()) return n.trim();
+        }
+        return "耳机";
+    }
+
+    public String automationConnectLast() {
+        String addr = prefStr(KEY_ADDRESS, null);
+        if (addr == null || addr.trim().isEmpty()) return "还没有连接记录，请先在听澜里连接一次耳机";
+        if (connection == Connection.CONNECTED || connection == Connection.CONNECTING) return "已连接，无需重连";
+        connect(addr.trim());
+        return "正在连接 " + connectedLabel();
+    }
+
+    public String automationDisconnect() {
+        if (connection == Connection.DISCONNECTED) return "当前未连接";
+        String label = connectedLabel();
+        disconnect();
+        return "已断开 " + label;
+    }
+
+    public String automationCycleMode() {
+        if (connection != Connection.CONNECTED) return "耳机未连接";
+        if (demoMode) return "演示模式不支持切换";
+        if (thirdPartyMode) return "当前耳机不支持切换聆听模式";
+        cycleListeningMode();
+        return "已发送切换聆听模式指令";
     }
 
     private void handleOpen(long gen) {

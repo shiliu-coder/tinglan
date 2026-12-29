@@ -83,6 +83,7 @@ public final class CoreTests {
         testXiaomiOta();
         testXiaomiConnectGuide();
         testFastPair();
+        testAutomation();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -2629,6 +2630,25 @@ public final class CoreTests {
             FastPair.Battery b = FastPair.parse(hex("00 23 64 64"));
             ok(b != null, "parses");
             eq(FastPair.describe(b), "左耳 100% · 右耳 100%", "two-position label");
+        });
+    }
+
+    // ---- Automation ----------------------------------------------------------
+    static void testAutomation() {
+        check("Automation: allow-list accepts only the three broadcast actions", () -> {
+            eq(Automation.PREFIX, "com.podbridge.app.action.", "prefix");
+            ok(Automation.isSupported(Automation.CONNECT_LAST), "connect last");
+            ok(Automation.isSupported(Automation.DISCONNECT), "disconnect");
+            ok(Automation.isSupported(Automation.CYCLE_LISTENING_MODE), "cycle mode");
+            ok(!Automation.isSupported(null), "null rejected");
+            ok(!Automation.isSupported(""), "empty rejected");
+            ok(!Automation.isSupported(Automation.PREFIX), "bare prefix rejected");
+            ok(!Automation.isSupported("com.podbridge.app.action.FORMAT"), "unknown action rejected");
+            ok(!Automation.isSupported("android.intent.action.BOOT_COMPLETED"), "foreign action rejected");
+            eq(Automation.describe(Automation.CONNECT_LAST), "连接上次设备", "describe connect");
+            eq(Automation.describe(Automation.DISCONNECT), "断开当前耳机", "describe disconnect");
+            eq(Automation.describe(Automation.CYCLE_LISTENING_MODE), "切换聆听模式", "describe cycle");
+            eq(Automation.describe("nope"), "", "describe unknown");
         });
     }
 
