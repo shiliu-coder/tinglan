@@ -4,6 +4,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
+    android:contentDescription="听澜状态条"
     android:gravity="center_vertical"
     android:orientation="horizontal"
     android:paddingStart="14dp"
@@ -12,6 +13,7 @@
     android:paddingBottom="8dp">
 
     <ImageView
+        android:id="@+id/w_icon"
         android:layout_width="22dp"
         android:layout_height="22dp"
         android:contentDescription="@null"
@@ -31,9 +33,9 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="AirPods Pro"
+            android:text="耳机"
             android:textColor="@color/text"
-            android:textSize="14sp"
+            android:textSize="15sp"
             android:textStyle="bold"/>
 
         <TextView
@@ -42,9 +44,9 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="L 92% · R 88% · 盒 45% · 自适应"
+            android:text="打开应用查看"
             android:textColor="@color/sub"
-            android:textSize="11sp"/>
+            android:textSize="12sp"/>
     </LinearLayout>
 
     <TextView
@@ -53,12 +55,13 @@
         android:layout_height="wrap_content"
         android:layout_marginStart="8dp"
         android:background="@drawable/widget_btn_soft"
+        android:contentDescription="切换模式"
         android:paddingStart="11dp"
         android:paddingTop="6dp"
         android:paddingEnd="11dp"
         android:paddingBottom="6dp"
         android:text="切换"
         android:textColor="@color/accent"
-        android:textSize="11sp"
+        android:textSize="12sp"
         android:textStyle="bold"/>
 </LinearLayout>

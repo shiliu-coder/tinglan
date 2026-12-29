@@ -10,10 +10,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -45,7 +43,7 @@ public final class SegmentedControl extends LinearLayout {
         setPadding(pad, pad, pad, pad);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(c.getColor(R.color.fill));
-        bg.setCornerRadius(Ui.dp(c, 10));
+        bg.setCornerRadius(Ui.dp(c, Tokens.RADIUS_12));
         setBackground(bg);
         thumbPaint.setColor(c.getColor(R.color.segmentThumb));
         shadowPaint.setColor(0x14000000);
@@ -60,14 +58,14 @@ public final class SegmentedControl extends LinearLayout {
             tv.setGravity(Gravity.CENTER);
             tv.setSingleLine(true);
             tv.setEllipsize(TextUtils.TruncateAt.END);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            tv.setMinHeight(Ui.dp(c, 40));
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            tv.setMinHeight(Ui.dp(c, Tokens.HEIGHT_CONTROL));
             tv.setPadding(Ui.dp(c, 4), Ui.dp(c, 6), Ui.dp(c, 4), Ui.dp(c, 6));
-            tv.setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, TypedValue.COMPLEX_UNIT_SP);
+            tv.setAutoSizeTextTypeUniformWithConfiguration(12, 13, 1, TypedValue.COMPLEX_UNIT_SP);
             allowed[i] = true;
             tv.setOnClickListener(v -> {
                 if (!allowed[index]) return;
-                v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+                v.performHapticFeedback(Tokens.HAPTIC_CLICK);
                 select(index, true);
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -96,23 +94,30 @@ public final class SegmentedControl extends LinearLayout {
         if (index < 0 || index >= segments.length) return;
         if (!allowed[index] && notify) return;
         boolean changed = selected != index;
+        float target = (float) index;
+        if (!changed && Math.abs(thumbPos - target) < 0.001f) {
+            selected = index;
+            updateTextColors();
+            return;
+        }
         selected = index;
         updateTextColors();
         if (animator != null) {
             animator.cancel();
             animator = null;
         }
-        if (isAttachedToWindow() && getWidth() > 0) {
-            animator = ValueAnimator.ofFloat(thumbPos, (float) index);
-            animator.setDuration(200);
-            animator.setInterpolator(new DecelerateInterpolator(1.6f));
+        if (isAttachedToWindow() && getWidth() > 0 && Motion.enabled(getContext())
+                && Math.abs(thumbPos - target) > 0.001f) {
+            animator = ValueAnimator.ofFloat(thumbPos, target);
+            animator.setDuration(Motion.DUR_SELECT);
+            animator.setInterpolator(Motion.interpolator());
             animator.addUpdateListener(a -> {
                 thumbPos = (float) a.getAnimatedValue();
                 invalidate();
             });
             animator.start();
         } else {
-            thumbPos = index;
+            thumbPos = target;
             invalidate();
         }
         if (notify && changed && onSelect != null) onSelect.accept(index);
@@ -123,6 +128,8 @@ public final class SegmentedControl extends LinearLayout {
         allowed[index] = enabled;
         segments[index].setEnabled(enabled);
         segments[index].setAlpha(enabled ? 1f : 0.32f);
+        segments[index].setStateDescription(!enabled ? "不可用"
+                : (index == selected ? "已选中" : "未选中"));
     }
 
     private void updateTextColors() {
@@ -132,6 +139,8 @@ public final class SegmentedControl extends LinearLayout {
             segments[i].setTextColor(c.getColor(sel ? R.color.text : R.color.sub));
             segments[i].setTypeface(Ui.font(sel ? 600 : 400));
             segments[i].setSelected(sel);
+            segments[i].setStateDescription(!allowed[i] ? "不可用"
+                    : (sel ? "已选中" : "未选中"));
         }
         invalidate();
     }
@@ -166,7 +175,7 @@ public final class SegmentedControl extends LinearLayout {
             float right = a.getRight() + (b.getRight() - a.getRight()) * frac;
             float top = a.getTop();
             float bottom = a.getBottom();
-            float radius = Ui.dp(getContext(), 8);
+            float radius = Ui.dp(getContext(), Tokens.RADIUS_8);
             thumbRect.set(left, top, right, bottom);
             RectF shadow = new RectF(left, top + Ui.dp(getContext(), 1), right, bottom + Ui.dp(getContext(), 1));
             canvas.drawRoundRect(shadow, radius, radius, shadowPaint);

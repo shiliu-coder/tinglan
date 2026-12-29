@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
-import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -80,7 +79,8 @@ public final class AppleSlider extends View {
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int w = resolveSize(Ui.dp(getContext(), 200), widthMeasureSpec);
-        int h = resolveSize((int) Math.ceil(Math.max(Ui.dp(getContext(), 34), thumbR * 2 + Ui.dp(getContext(), 8))), heightMeasureSpec);
+        int h = resolveSize((int) Math.ceil(Math.max(Ui.dp(getContext(), Tokens.HEIGHT_CONTROL),
+                thumbR * 2 + Ui.dp(getContext(), 8))), heightMeasureSpec);
         setMeasuredDimension(w, h);
     }
 
@@ -117,7 +117,7 @@ public final class AppleSlider extends View {
             case MotionEvent.ACTION_DOWN:
                 dragging = true;
                 if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-                performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+                performHapticFeedback(Tokens.HAPTIC_CLICK);
                 updateFromX(e.getX());
                 return true;
             case MotionEvent.ACTION_MOVE:

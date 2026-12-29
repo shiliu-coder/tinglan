@@ -14,6 +14,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
@@ -59,6 +60,10 @@ public final class ConnectPage extends Page {
     private boolean showAllDevices;
     private final Map<String, Boolean> foldState = new LinkedHashMap<>();
     private Ui.Row permRow;
+    private Ui.Row readinessRow;
+    private View bluetoothRow;
+    private View scanCard;
+    private boolean scanOnNextShow;
     private TextView errorView;
     // in-app discovery / pairing state
     private final Map<String, FoundDevice> found = new LinkedHashMap<>();
@@ -102,6 +107,14 @@ public final class ConnectPage extends Page {
 
     public ConnectPage(Host host) {
         super(host);
+    }
+
+    /**
+     * Ask the page to start a scan (and scroll to the scan card) the next time it binds.
+     * Used by the semantic route {@code devices/scan} and the onboarding scan button.
+     */
+    public void requestScanOnNextShow() {
+        scanOnNextShow = true;
     }
 
     private BluetoothAdapter adapter() {
@@ -349,8 +362,26 @@ public final class ConnectPage extends Page {
     }
 
     private boolean permOk() {
-        return granted(Manifest.permission.BLUETOOTH_CONNECT) && granted(Manifest.permission.BLUETOOTH_SCAN)
-                && granted(Manifest.permission.ACCESS_FINE_LOCATION);
+        return Readiness.isOk(ctx, Readiness.Item.BLUETOOTH_PERMISSION);
+    }
+
+    private void handleReadinessAction() {
+        Readiness.Item first = Readiness.topPriority(ctx);
+        if (first == null) {
+            host.openRoute("settings/permissions");
+            return;
+        }
+        switch (first) {
+            case BLUETOOTH_PERMISSION:
+                host.requestCorePermissions();
+                break;
+            case SYSTEM_BLUETOOTH:
+                host.openPage("bluetooth", 0);
+                break;
+            default:
+                host.openRoute("settings/permissions");
+                break;
+        }
     }
 
     // ---- structure key -----------------------------------------------------
@@ -359,6 +390,7 @@ public final class ConnectPage extends Page {
         StringBuilder k = new StringBuilder();
         k.append(conn.ordinal()).append('|').append(permOk() ? 'p' : '-').append('|')
                 .append(rt.isBluetoothEnabled() ? 'b' : '-').append('|').append(showAllDevices ? 'a' : '-');
+        k.append('|').append(Readiness.fingerprint(ctx));
         if (conn != PodRuntime.Connection.DISCONNECTED) k.append('|').append(rt.address() == null ? "" : rt.address());
         k.append('|');
         k.append(rt.thirdPartyMode() ? 'T' : rt.xiaomiMode() ? 'X' : 'A');
@@ -382,11 +414,15 @@ public final class ConnectPage extends Page {
     @Override
     protected void rebuild(Session.State st, PodRuntime.Connection conn) {
         permRow = null;
+        readinessRow = null;
+        bluetoothRow = null;
+        scanCard = null;
         errorView = null;
         boolean ok = permOk();
         boolean bt = rt.isBluetoothEnabled();
 
         addLargeTitle("设备");
+        addReadinessRow();
 
         // Status card only appears when the user needs to act or is connecting.
         String initialErr = (conn == PodRuntime.Connection.DISCONNECTED && rt.error() != null) ? rt.error() : "";
@@ -402,6 +438,7 @@ public final class ConnectPage extends Page {
             if (!bt) {
                 View row = Ui.item(ctx, "系统蓝牙", "蓝牙未开启，连接与扫描前请先打开", "去开启", true, true,
                         () -> host.openPage("bluetooth", 0));
+                bluetoothRow = row;
                 if (pc.getChildCount() > 0) addSeparated(pc, row);
                 else pc.addView(row);
             }
@@ -410,27 +447,28 @@ public final class ConnectPage extends Page {
                 if (pc.getChildCount() > 0) addSeparated(pc, row);
                 else pc.addView(row);
             }
-            errorView = Ui.text(ctx, "", 13, ctx.getColor(R.color.danger), false);
+            errorView = Ui.text(ctx, "", Tokens.SP_13, ctx.getColor(R.color.danger), false);
             errorView.setLineSpacing(0f, 1.2f);
             errorView.setText(initialErr);
             errorView.setVisibility(initialErr.isEmpty() ? View.GONE : View.VISIBLE);
             LinearLayout.LayoutParams elp = Ui.matchWrap();
-            elp.setMargins(0, Ui.dp(ctx, 2), 0, Ui.dp(ctx, 2));
+            elp.setMargins(0, Tokens.space(ctx, Tokens.SPACE_4), 0, Tokens.space(ctx, Tokens.SPACE_4));
             if (pc.getChildCount() > 0) pc.addView(errorView, elp);
             addCard("连接状态", pc);
         } else {
             LinearLayout line = Ui.row(ctx);
             line.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            line.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 2), Ui.dp(ctx, 20), Ui.dp(ctx, 8));
+            Tokens.pad(line, Tokens.SPACE_16, Tokens.SPACE_4, Tokens.SPACE_16, Tokens.SPACE_8);
             View dot = new View(ctx);
             GradientDrawable gd = new GradientDrawable();
             gd.setColor(ctx.getColor(R.color.green));
             gd.setShape(GradientDrawable.OVAL);
             dot.setBackground(gd);
-            line.addView(dot, new LinearLayout.LayoutParams(Ui.dp(ctx, 8), Ui.dp(ctx, 8)));
-            TextView tv = Ui.text(ctx, "蓝牙已就绪，选择下方耳机连接或扫描新设备", 12.5f, ctx.getColor(R.color.sub), false);
+            line.addView(dot, new LinearLayout.LayoutParams(
+                    Tokens.space(ctx, Tokens.SPACE_8), Tokens.space(ctx, Tokens.SPACE_8)));
+            TextView tv = Ui.text(ctx, "蓝牙已就绪，选择下方耳机连接或扫描新设备", Tokens.SP_13, ctx.getColor(R.color.sub), false);
             LinearLayout.LayoutParams tlp = Ui.wrap();
-            tlp.setMarginStart(Ui.dp(ctx, 7));
+            tlp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
             line.addView(tv, tlp);
             container.addView(line);
         }
@@ -449,19 +487,34 @@ public final class ConnectPage extends Page {
         }
         boolean fallbackAll = !primary.isEmpty() ? showAllDevices : !all.isEmpty();
         List<PodRuntime.DeviceEntry> shown = fallbackAll ? all : primary;
+        // Currently active device first; every other entry keeps its original order.
+        String activeAddress = conn == PodRuntime.Connection.DISCONNECTED ? null : rt.address();
+        List<PodRuntime.DeviceEntry> ordered = new ArrayList<>(shown);
+        if (activeAddress != null) {
+            for (int i = 1; i < ordered.size(); i++) {
+                PodRuntime.DeviceEntry d = ordered.get(i);
+                if (d.address != null && activeAddress.equalsIgnoreCase(d.address)) {
+                    ordered.remove(i);
+                    ordered.add(0, d);
+                    break;
+                }
+            }
+        }
         if (bt && ok) {
             LinearLayout pd = Ui.column(ctx);
-            if (shown.isEmpty()) {
-                pd.addView(Ui.text(ctx, "还没有已配对的耳机。可以在下方直接扫描新设备，或先在系统蓝牙里配对。", 13, ctx.getColor(R.color.sub), false));
+            if (ordered.isEmpty()) {
+                pd.addView(Ui.text(ctx, "还没有已配对的耳机。可以在下方直接扫描新设备，或先在系统蓝牙里配对。", Tokens.SP_13, ctx.getColor(R.color.sub), false));
                 // pager-friendly empty cue
             } else {
                 if (primary.isEmpty()) {
-                    pd.addView(Ui.text(ctx, "没有名称匹配的耳机（可能被改过名），下面列出全部已配对设备供尝试。", 12.5f, ctx.getColor(R.color.sub), false));
+                    pd.addView(Ui.text(ctx, "没有名称匹配的耳机（可能被改过名），下面列出全部已配对设备供尝试。", Tokens.SP_13, ctx.getColor(R.color.sub), false));
                 }
                 boolean first = true;
-                for (PodRuntime.DeviceEntry d : shown) {
-                    boolean connectingThis = conn == PodRuntime.Connection.CONNECTING && d.address.equals(rt.address());
-                    boolean connectedThis = conn == PodRuntime.Connection.CONNECTED && d.address.equals(rt.address());
+                for (PodRuntime.DeviceEntry d : ordered) {
+                    boolean connectingThis = conn == PodRuntime.Connection.CONNECTING
+                            && activeAddress != null && activeAddress.equalsIgnoreCase(d.address);
+                    boolean connectedThis = conn == PodRuntime.Connection.CONNECTED
+                            && activeAddress != null && activeAddress.equalsIgnoreCase(d.address);
                     String title = d.name;
                     String savedName = rt.profileName(d.address);
                     if (savedName != null && !savedName.isEmpty()) title = savedName;
@@ -513,13 +566,13 @@ public final class ConnectPage extends Page {
         LinearLayout pc2 = Ui.column(ctx);
         if (pairing) {
             String waitName = pairingName == null ? "" : "“" + pairingName + "”";
-            TextView wait = Ui.text(ctx, "等待配对" + waitName + "…请在系统弹窗点“配对”", 13.5f, Ui.accentColor(ctx), true);
+            TextView wait = Ui.text(ctx, "等待配对" + waitName + "…请在系统弹窗点“配对”", Tokens.SP_13, Ui.accentColor(ctx), true);
             wait.setLineSpacing(0f, 1.2f);
             pc2.addView(wait);
         } else if (scanning) {
             LinearLayout scanRow = Ui.row(ctx);
             scanRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            scanRow.addView(Ui.text(ctx, "正在扫描附近设备…", 13.5f, Ui.accentColor(ctx), true), Ui.weight());
+            scanRow.addView(Ui.text(ctx, "正在扫描附近设备…", Tokens.SP_13, Ui.accentColor(ctx), true), Ui.weight());
             TextView stop = Ui.button(ctx, "停止", false);
             Ui.clickable(stop, () -> {
                 main.removeCallbacks(scanTimeout);
@@ -536,16 +589,16 @@ public final class ConnectPage extends Page {
             Ui.clickable(scanBtn, this::startScan);
             LinearLayout.LayoutParams slp = Ui.matchWrap();
             pc2.addView(scanBtn, slp);
-            TextView sub = Ui.text(ctx, "让耳机进入配对模式并靠近手机，点击扫描后选择设备。", 12.5f, ctx.getColor(R.color.sub), false);
+            TextView sub = Ui.text(ctx, "让耳机进入配对模式并靠近手机，点击扫描后选择设备。", Tokens.SP_13, ctx.getColor(R.color.sub), false);
             LinearLayout.LayoutParams hlp = Ui.matchWrap();
-            hlp.topMargin = Ui.dp(ctx, 8);
+            hlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
             pc2.addView(sub, hlp);
         }
         if (pairingError != null && !pairingError.isEmpty()) {
-            TextView perr = Ui.text(ctx, pairingError, 13, ctx.getColor(R.color.danger), false);
+            TextView perr = Ui.text(ctx, pairingError, Tokens.SP_13, ctx.getColor(R.color.danger), false);
             perr.setLineSpacing(0f, 1.2f);
             LinearLayout.LayoutParams plp = Ui.matchWrap();
-            plp.topMargin = Ui.dp(ctx, 8);
+            plp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
             pc2.addView(perr, plp);
         }
         List<FoundDevice> foundList = new ArrayList<>(found.values());
@@ -557,9 +610,9 @@ public final class ConnectPage extends Page {
         });
         if (foundList.isEmpty()) {
             if (scanning) {
-                TextView hint = Ui.text(ctx, "正在搜索，请保持耳机处于配对模式并靠近手机。", 12, ctx.getColor(R.color.text3), false);
+                TextView hint = Ui.text(ctx, "正在搜索，请保持耳机处于配对模式并靠近手机。", Tokens.SP_12, ctx.getColor(R.color.text3), false);
                 LinearLayout.LayoutParams hlp = Ui.matchWrap();
-                hlp.topMargin = Ui.dp(ctx, 6);
+                hlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
                 pc2.addView(hint, hlp);
             }
         } else {
@@ -584,18 +637,18 @@ public final class ConnectPage extends Page {
                 View row = deviceRow(badgeForName(fd.name, fd.brand, kind), fd.name, sub, label, true, enabled, false, action);
                 if (!firstFound) pc2.addView(Ui.divider(ctx));
                 LinearLayout.LayoutParams rlp = Ui.matchWrap();
-                rlp.topMargin = Ui.dp(ctx, 4);
+                rlp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
                 pc2.addView(row, rlp);
                 firstFound = false;
             }
-            TextView pairHint = Ui.text(ctx, "配对时系统会弹出一次确认框，点“配对”即可；成功后自动连接并进入控制页。", 12, ctx.getColor(R.color.sub), false);
+            TextView pairHint = Ui.text(ctx, "配对时系统会弹出一次确认框，点“配对”即可；成功后自动连接并进入控制页。", Tokens.SP_12, ctx.getColor(R.color.sub), false);
             pairHint.setLineSpacing(0f, 1.2f);
             LinearLayout.LayoutParams phlp = Ui.matchWrap();
-            phlp.topMargin = Ui.dp(ctx, 8);
+            phlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
             pc2.addView(pairHint, phlp);
         }
         addSeparated(pc2, Ui.item(ctx, "配对模式帮助", "AirPods / 小米 / OPPO / 华为 / vivo 如何进入配对模式", "查看", false, true, this::showPairingGuideDialog));
-        addCard("添加新耳机", pc2);
+        scanCard = addCard("添加新耳机", pc2);
 
         // 4) system & protocol details at the bottom
         LinearLayout ic = Ui.column(ctx);
@@ -607,14 +660,14 @@ public final class ConnectPage extends Page {
                 : "ℹ 已验证环境为 Android 17 / HyperOS 4；较低版本是否允许经典 L2CAP / hidden API 取决于厂商 ROM，连接失败会显示具体原因。";
         if (rt.isDemo()) note = note + "\n当前为演示数据模式（仅 debug 构建可用）";
         note = note + "\n设备中枢预留：手表/手环等 BLE 设备已识别并隔离，不会误走耳机协议；后续版本接入 Watch/自有硬件 Profile。";
-        ic.addView(Ui.text(ctx, note, 12, ctx.getColor(R.color.sub), false));
+        ic.addView(Ui.text(ctx, note, Tokens.SP_12, ctx.getColor(R.color.sub), false));
         View refreshBtn = Ui.button(ctx, "刷新状态", false);
         Ui.clickable(refreshBtn, () -> {
             rt.onPermissionsChanged();
             refresh();
         });
         LinearLayout.LayoutParams rlp = Ui.wrap();
-        rlp.topMargin = Ui.dp(ctx, 6);
+        rlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
         ic.addView(refreshBtn, rlp);
         addCollapsibleCard("系统与协议", ic, "sys", false, foldState);
     }
@@ -649,32 +702,33 @@ public final class ConnectPage extends Page {
                            boolean primary, boolean enabled, boolean connected, Runnable action) {
         LinearLayout r = Ui.row(ctx);
         r.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        r.setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 10));
-        r.setMinimumHeight(Ui.dp(ctx, 48));
-        TextView badge = Ui.text(ctx, badgeText, 15, connected ? Ui.onAccentColor(ctx) : Ui.accentColor(ctx), true);
+        Tokens.pad(r, Tokens.SPACE_0, Tokens.SPACE_8, Tokens.SPACE_0, Tokens.SPACE_8);
+        r.setMinimumHeight(Ui.dp(ctx, Tokens.HEIGHT_ROW));
+        TextView badge = Ui.text(ctx, badgeText, Tokens.SP_15, connected ? Ui.onAccentColor(ctx) : Ui.accentColor(ctx), true);
         badge.setGravity(android.view.Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(connected ? Ui.accentColor(ctx) : Ui.accentSoftColor(ctx));
-        bg.setCornerRadius(Ui.dp(ctx, 13));
+        bg.setCornerRadius(Ui.dp(ctx, Tokens.RADIUS_12));
         badge.setBackground(bg);
-        r.addView(badge, new LinearLayout.LayoutParams(Ui.dp(ctx, 40), Ui.dp(ctx, 40)));
+        r.addView(badge, new LinearLayout.LayoutParams(
+                Ui.dp(ctx, Tokens.HEIGHT_CHIP), Ui.dp(ctx, Tokens.HEIGHT_CHIP)));
         LinearLayout text = Ui.column(ctx);
-        TextView titleView = Ui.text(ctx, title, 15.5f, ctx.getColor(R.color.text), connected);
+        TextView titleView = Ui.text(ctx, title, Tokens.SP_15, ctx.getColor(R.color.text), connected);
         titleView.setMaxLines(1);
         titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         text.addView(titleView);
-        TextView s = Ui.text(ctx, sub, 12, ctx.getColor(R.color.sub), false);
+        TextView s = Ui.text(ctx, sub, Tokens.SP_12, ctx.getColor(R.color.sub), false);
         s.setLineSpacing(0f, 1.15f);
         s.setMaxLines(2);
         s.setEllipsize(android.text.TextUtils.TruncateAt.END);
         text.addView(s);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tlp.setMarginStart(Ui.dp(ctx, 11));
+        tlp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_12));
         r.addView(text, tlp);
         TextView btn = Ui.button(ctx, btnLabel, primary);
-        btn.setPadding(Ui.dp(ctx, 13), Ui.dp(ctx, 6), Ui.dp(ctx, 13), Ui.dp(ctx, 6));
-        btn.setMinHeight(Ui.dp(ctx, 36));
-        btn.setTextSize(13.5f);
+        Tokens.pad(btn, Tokens.SPACE_12, Tokens.SPACE_8, Tokens.SPACE_12, Tokens.SPACE_8);
+        btn.setMinHeight(Ui.dp(ctx, Tokens.HEIGHT_CONTROL));
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, Tokens.SP_13);
         if (!enabled) {
             btn.setEnabled(false);
             btn.setAlpha(0.42f);
@@ -682,7 +736,7 @@ public final class ConnectPage extends Page {
             Ui.clickable(btn, action);
         }
         LinearLayout.LayoutParams lp = Ui.wrap();
-        lp.setMarginStart(Ui.dp(ctx, 8));
+        lp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
         r.addView(btn, lp);
         return r;
     }
@@ -694,11 +748,11 @@ public final class ConnectPage extends Page {
                 + "Redmi / Xiaomi / POCO：放入充电盒开盖，按型号长按盒身配对键或双击触控区直到指示灯闪烁。\n"
                 + "OPPO / 一加 / realme、华为 / 荣耀、vivo / iQOO：放入充电盒开盖，长按盒身配对键直到指示灯闪烁（以说明书为准）。\n"
                 + "Beats：长按耳机 / 充电盒上的电源或配对按钮直到指示灯闪烁。";
-        TextView tv = Ui.text(ctx, body, 13, ctx.getColor(R.color.text), false);
+        TextView tv = Ui.text(ctx, body, Tokens.SP_13, ctx.getColor(R.color.text), false);
         tv.setLineSpacing(0f, 1.25f);
         ScrollView sv = new ScrollView(ctx);
-        int pad = Ui.dp(ctx, 18);
-        sv.setPadding(pad, pad / 2, pad, 0);
+        int pad = Tokens.space(ctx, Tokens.SPACE_16);
+        sv.setPadding(pad, Tokens.space(ctx, Tokens.SPACE_8), pad, 0);
         sv.addView(tv);
         AlertDialog dialog = new AlertDialog.Builder(ctx)
                 .setTitle("配对模式参考")
@@ -715,9 +769,82 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.0.2" : v;
+            return v == null ? "2.1.0" : v;
         } catch (Throwable e) {
-            return "2.0.2";
+            return "2.1.0";
+        }
+    }
+
+    // ---- readiness checkup row ---------------------------------------------
+    private void addReadinessRow() {
+        boolean ready = Readiness.isReady(ctx);
+        readinessRow = Ui.itemRow(ctx, "连接体检", Readiness.summary(ctx), ready ? "已就绪" : "去处理", false, null);
+        Tokens.pad(readinessRow.view, Tokens.SPACE_16, Tokens.SPACE_4, Tokens.SPACE_16, Tokens.SPACE_4);
+        if (readinessRow.button != null) {
+            readinessRow.button.setEnabled(!ready);
+            readinessRow.button.setAlpha(ready ? 0.4f : 1f);
+            if (!ready) Ui.clickable(readinessRow.button, this::handleReadinessAction);
+        }
+        Ui.clickable(readinessRow.view, this::handleReadinessAction);
+        container.addView(readinessRow.view, Ui.matchWrap());
+    }
+
+    private void scrollToScanCard() {
+        try {
+            final View target = scanCard;
+            if (target == null) return;
+            final android.view.ViewTreeObserver vto = scroll.getViewTreeObserver();
+            vto.addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+                @Override
+                public void onGlobalLayout() {
+                    try {
+                        vto.removeOnGlobalLayoutListener(this);
+                        View current = scanCard;
+                        if (current == null) current = target;
+                        int y = Math.max(0, current.getTop() - Ui.dp(ctx, Tokens.HEIGHT_TOP_BAR));
+                        scroll.scrollTo(0, y);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            scroll.post(() -> {
+                try {
+                    View current = scanCard;
+                    if (current != null && current.getTop() > 0) {
+                        scroll.scrollTo(0, Math.max(0, current.getTop() - Ui.dp(ctx, Tokens.HEIGHT_TOP_BAR)));
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void highlightScanBlocker() {
+        try {
+            scroll.post(() -> {
+                try {
+                    scroll.scrollTo(0, 0);
+                } catch (Throwable ignored) {
+                }
+            });
+            if (permRow != null && permRow.button != null) pulse(permRow.button);
+            else if (bluetoothRow != null) pulse(bluetoothRow);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void pulse(View v) {
+        try {
+            v.animate().cancel();
+            v.setScaleX(1f);
+            v.setScaleY(1f);
+            int duration = Motion.duration(ctx, Motion.DUR_QUICK);
+            if (duration == Motion.DUR_NONE) return;
+            v.animate().scaleX(1.08f).scaleY(1.08f).setDuration(duration)
+                    .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(duration).start())
+                    .start();
+        } catch (Throwable ignored) {
         }
     }
 
@@ -732,10 +859,34 @@ public final class ConnectPage extends Page {
             permRow.button.setAlpha(ok ? 0.4f : 1f);
             permRow.view.setEnabled(!ok);
         }
+        if (readinessRow != null) {
+            boolean ready = Readiness.isReady(ctx);
+            syncText(readinessRow.sub, Readiness.summary(ctx));
+            if (readinessRow.button != null) {
+                Ui.styleButton(ctx, readinessRow.button, ready ? "已就绪" : "去处理", false);
+                readinessRow.button.setEnabled(!ready);
+                readinessRow.button.setAlpha(ready ? 0.4f : 1f);
+            }
+        }
         if (errorView != null) {
             String err = (conn == PodRuntime.Connection.DISCONNECTED && rt.error() != null) ? rt.error() : "";
             syncText(errorView, err);
             errorView.setVisibility(err.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (scanOnNextShow) {
+            scanOnNextShow = false;
+            scroll.post(() -> {
+                try {
+                    if (permOk() && rt.isBluetoothEnabled()) {
+                        startScan();
+                        scroll.post(this::scrollToScanCard);
+                    } else {
+                        highlightScanBlocker();
+                    }
+                } catch (Throwable t) {
+                    android.util.Log.w("TingLan", "scanOnNextShow: " + t);
+                }
+            });
         }
     }
 }

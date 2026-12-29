@@ -17,17 +17,25 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.podbridge.app.core.BatteryStamp;
+import com.podbridge.app.core.CapabilityMatrix;
 import com.podbridge.app.core.Controls;
+import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Session;
 import com.podbridge.app.ui.BatteryIconView;
+import com.podbridge.app.ui.Motion;
+import com.podbridge.app.ui.Tokens;
 import com.podbridge.app.ui.Ui;
 
 /**
  * Self-drawn "Dynamic Island" overlay: a black capsule hugging the top center
- * of the screen while AirPods are connected. Compact shows battery levels; tap
- * to expand into a card with three batteries, ear state and noise-mode chips.
+ * of the screen while an Apple-family earbud is connected. Compact shows battery
+ * levels; tap to expand into a card with three batteries, ear state and noise-mode
+ * chips. Hidden for third-party / Xiaomi / Beats / unknown families.
  */
 final class IslandOverlay {
+    /** Auto-collapse delay; reuses the allowed 6000ms motion bucket. */
+    private static final long AUTO_COLLAPSE_MS = Motion.DUR_WAVE;
     private final Context app;
     private final PodRuntime rt;
     private final WindowManager wm;
@@ -36,7 +44,8 @@ final class IslandOverlay {
     private boolean attached;
     private boolean expanded;
     private View compactView, expandedView;
-    private TextView compactText, expName, expMode, expEar;
+    private TextView compactText, expName, expMode, expEar, expUpdated;
+    private LinearLayout chipsRow;
     private final TextView[] expBat = new TextView[3];
     private final TextView[] expLabel = new TextView[3];
     private final BatteryIconView[] expIcon = new BatteryIconView[3];
@@ -56,8 +65,12 @@ final class IslandOverlay {
             return;
         }
         boolean connected = rt.connection() == PodRuntime.Connection.CONNECTED;
-        // The island is AirPods-specific (AACP batteries/modes); hide it in Xiaomi RCSP mode.
-        boolean want = connected && rt.island() && !rt.appForeground() && Settings.canDrawOverlays(app) && !rt.xiaomiMode();
+        CapabilityMatrix.Family fam = rt.family();
+        boolean appleFamily = fam == CapabilityMatrix.Family.AIRPODS_PRO3
+                || fam == CapabilityMatrix.Family.AIRPODS_OTHER;
+        // Apple-family only: never show for third-party, Xiaomi, Beats or unknown devices.
+        boolean want = connected && rt.island() && !rt.appForeground() && Settings.canDrawOverlays(app)
+                && !rt.thirdPartyMode() && !rt.xiaomiMode() && appleFamily;
         if (!want) {
             hide();
             return;
@@ -94,15 +107,18 @@ final class IslandOverlay {
         compact.setGravity(Gravity.CENTER);
         GradientDrawable capsule = new GradientDrawable();
         capsule.setColor(0xFF000000);
-        capsule.setCornerRadius(Ui.dp(app, 21));
+        capsule.setCornerRadius(Ui.dp(app, Tokens.RADIUS_FULL));
         capsule.setStroke(Math.max(1, Ui.dp(app, 0.5f)), 0x26FFFFFF);
         compact.setBackground(capsule);
-        compact.setPadding(Ui.dp(app, 12), Ui.dp(app, 8), Ui.dp(app, 14), Ui.dp(app, 8));
+        Tokens.pad(compact, Tokens.SPACE_12, Tokens.SPACE_8, Tokens.SPACE_12, Tokens.SPACE_8);
+        compact.setMinimumHeight(Ui.dp(app, Tokens.HEIGHT_CONTROL));
         compact.setElevation(Ui.dp(app, 8));
+        compact.setContentDescription("灵动岛，点按展开");
         compact.addView(Ui.icon(app, R.drawable.ic_tab_device, 16, 0xFFFFFFFF));
-        compactText = Ui.text(app, "", 12.5f, 0xFFFFFFFF, true);
+        compactText = Ui.text(app, "", Tokens.SP_13, 0xFFFFFFFF, true);
+        compactText.setSingleLine(true);
         LinearLayout.LayoutParams ctlp = Ui.wrap();
-        ctlp.setMarginStart(Ui.dp(app, 6));
+        ctlp.setMarginStart(Tokens.space(app, Tokens.SPACE_8));
         compact.addView(compactText, ctlp);
         compact.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
@@ -116,65 +132,72 @@ final class IslandOverlay {
         LinearLayout exp = Ui.column(app);
         GradientDrawable card = new GradientDrawable();
         card.setColor(0xFF000000);
-        card.setCornerRadius(Ui.dp(app, 28));
+        card.setCornerRadius(Ui.dp(app, Tokens.RADIUS_LARGE));
         card.setStroke(Math.max(1, Ui.dp(app, 0.5f)), 0x26FFFFFF);
         exp.setBackground(card);
-        exp.setPadding(Ui.dp(app, 18), Ui.dp(app, 14), Ui.dp(app, 18), Ui.dp(app, 16));
+        Tokens.pad(exp, Tokens.SPACE_16, Tokens.SPACE_12, Tokens.SPACE_16, Tokens.SPACE_16);
         exp.setElevation(Ui.dp(app, 12));
 
         LinearLayout header = Ui.row(app);
-        expName = Ui.text(app, "AirPods", 15, 0xFFFFFFFF, true);
+        expName = Ui.text(app, "耳机", Tokens.SP_15, 0xFFFFFFFF, true);
+        expName.setSingleLine(true);
+        expName.setEllipsize(android.text.TextUtils.TruncateAt.END);
         header.addView(expName, Ui.weight());
-        expMode = Ui.text(app, "", 12, 0xFF64D2FF, true);
+        expMode = Ui.text(app, "", Tokens.SP_12, 0xFF64D2FF, true);
         LinearLayout.LayoutParams mlp = Ui.wrap();
-        mlp.setMarginStart(Ui.dp(app, 8));
+        mlp.setMarginStart(Tokens.space(app, Tokens.SPACE_8));
         header.addView(expMode, mlp);
-        TextView collapse = Ui.text(app, "收起", 12, 0xFF98989F, false);
+        TextView collapse = Ui.text(app, "收起", Tokens.SP_12, 0xFF98989F, false);
         LinearLayout.LayoutParams xlp = Ui.wrap();
-        xlp.setMarginStart(Ui.dp(app, 12));
-        collapse.setPadding(Ui.dp(app, 4), Ui.dp(app, 2), Ui.dp(app, 4), Ui.dp(app, 2));
+        xlp.setMarginStart(Tokens.space(app, Tokens.SPACE_12));
+        Tokens.pad(collapse, Tokens.SPACE_8, Tokens.SPACE_4, Tokens.SPACE_8, Tokens.SPACE_4);
+        collapse.setMinHeight(Ui.dp(app, Tokens.HEIGHT_CONTROL));
+        collapse.setGravity(Gravity.CENTER);
         collapse.setOnClickListener(v -> setExpanded(false));
         header.addView(collapse, xlp);
         exp.addView(header);
 
         LinearLayout batRow = Ui.row(app);
         LinearLayout.LayoutParams brlp = Ui.matchWrap();
-        brlp.topMargin = Ui.dp(app, 10);
+        brlp.topMargin = Tokens.space(app, Tokens.SPACE_12);
         exp.addView(batRow, brlp);
         for (int i = 0; i < 3; i++) {
             final LinearLayout col = Ui.column(app);
             col.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            expLabel[i] = Ui.text(app, i == 0 ? "左耳" : i == 1 ? "右耳" : "充电盒", 11, 0xFF98989F, false);
+            expLabel[i] = Ui.text(app, i == 0 ? "左耳" : i == 1 ? "右耳" : "充电盒", Tokens.SP_12, 0xFF98989F, false);
             col.addView(expLabel[i]);
             LinearLayout valRow = Ui.row(app);
-            expBat[i] = Ui.text(app, "--", 22, 0xFFFFFFFF, true);
+            expBat[i] = Ui.text(app, "--", Tokens.SP_17, 0xFFFFFFFF, true);
+            expBat[i].setTypeface(Ui.font(Tokens.WEIGHT_SEMIBOLD));
+            expBat[i].setIncludeFontPadding(false);
             valRow.addView(expBat[i]);
             expIcon[i] = new BatteryIconView(app, true);
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(app, 24), Ui.dp(app, 12));
-            ilp.setMarginStart(Ui.dp(app, 5));
+            ilp.setMarginStart(Tokens.space(app, Tokens.SPACE_4));
             valRow.addView(expIcon[i], ilp);
             col.addView(valRow);
             batRow.addView(col);
             expCol[i] = col;
         }
 
-        expEar = Ui.text(app, "", 12, 0xFF98989F, false);
+        expEar = Ui.text(app, "", Tokens.SP_12, 0xFF98989F, false);
         LinearLayout.LayoutParams elp = Ui.matchWrap();
-        elp.topMargin = Ui.dp(app, 8);
+        elp.topMargin = Tokens.space(app, Tokens.SPACE_8);
         exp.addView(expEar, elp);
 
         LinearLayout chips = Ui.row(app);
         LinearLayout.LayoutParams chlp = Ui.matchWrap();
-        chlp.topMargin = Ui.dp(app, 12);
+        chlp.topMargin = Tokens.space(app, Tokens.SPACE_12);
         exp.addView(chips, chlp);
+        chipsRow = chips;
         Controls.ListeningMode[] modes = Controls.ListeningMode.values();
         for (int i = 0; i < modes.length; i++) {
             final Controls.ListeningMode m = modes[i];
-            TextView chip = Ui.text(app, m.label, 12, 0xFFFFFFFF, true);
+            TextView chip = Ui.text(app, m.label, Tokens.SP_12, 0xFFFFFFFF, true);
             chip.setGravity(Gravity.CENTER);
-            chip.setMinHeight(Ui.dp(app, 34));
+            chip.setMinHeight(Ui.dp(app, Tokens.HEIGHT_CONTROL));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            lp.setMarginStart(i == 0 ? 0 : Ui.dp(app, 6));
+            lp.setMarginStart(i == 0 ? 0 : Tokens.space(app, Tokens.SPACE_8));
             chip.setOnClickListener(v -> {
                 if (!v.isEnabled()) return;
                 v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
@@ -189,13 +212,19 @@ final class IslandOverlay {
         LinearLayout media = Ui.row(app);
         media.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams medlp = Ui.matchWrap();
-        medlp.topMargin = Ui.dp(app, 12);
+        medlp.topMargin = Tokens.space(app, Tokens.SPACE_12);
         exp.addView(media, medlp);
-        media.addView(mediaButton(R.drawable.ic_media_prev, () -> MediaKeys.previous(app)));
-        media.addView(mediaButton(R.drawable.ic_media_playpause, () -> MediaKeys.playPause(app)));
-        media.addView(mediaButton(R.drawable.ic_media_next, () -> MediaKeys.next(app)));
+        media.addView(mediaButton(R.drawable.ic_media_prev, "上一首", () -> MediaKeys.previous(app)));
+        media.addView(mediaButton(R.drawable.ic_media_playpause, "播放或暂停", () -> MediaKeys.playPause(app)));
+        media.addView(mediaButton(R.drawable.ic_media_next, "下一首", () -> MediaKeys.next(app)));
 
-        int cardWidth = Math.min(Ui.dp(app, 304), app.getResources().getDisplayMetrics().widthPixels - Ui.dp(app, 32));
+        expUpdated = Ui.text(app, "", Tokens.SP_12, 0xFF98989F, false);
+        LinearLayout.LayoutParams ulp = Ui.matchWrap();
+        ulp.topMargin = Tokens.space(app, Tokens.SPACE_8);
+        exp.addView(expUpdated, ulp);
+
+        int cardWidth = Math.min(Ui.dp(app, 304), app.getResources().getDisplayMetrics().widthPixels
+                - Tokens.space(app, Tokens.SPACE_16) * 2);
         LinearLayout.LayoutParams elp2 = new LinearLayout.LayoutParams(cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
         holder.addView(exp, elp2);
         expandedView = exp;
@@ -211,7 +240,7 @@ final class IslandOverlay {
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        lp.y = statusBarHeight(app) + Ui.dp(app, 2);
+        lp.y = statusBarHeight(app) + Tokens.space(app, Tokens.SPACE_4);
         try {
             wm.addView(root, lp);
             attached = true;
@@ -221,26 +250,34 @@ final class IslandOverlay {
             compactView = expandedView = null;
             return;
         }
-        compact.setAlpha(0f);
-        compact.setScaleX(0.75f);
-        compact.setScaleY(0.75f);
-        compact.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).start();
+        if (Motion.enabled(app)) {
+            compact.setAlpha(0f);
+            compact.setScaleX(0.75f);
+            compact.setScaleY(0.75f);
+            compact.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Motion.DUR_SELECT).start();
+        } else {
+            compact.setAlpha(1f);
+            compact.setScaleX(1f);
+            compact.setScaleY(1f);
+        }
     }
 
-    private ImageView mediaButton(int res, Runnable action) {
+    private ImageView mediaButton(int res, String desc, Runnable action) {
         ImageView iv = new ImageView(app);
         iv.setImageResource(res);
         iv.setColorFilter(0xFFFFFFFF);
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        int pad = Ui.dp(app, 9);
+        int pad = Tokens.space(app, Tokens.SPACE_12);
         iv.setPadding(pad, pad, pad, pad);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(0xFF2C2C2E);
-        bg.setCornerRadius(Ui.dp(app, 19));
+        bg.setCornerRadius(Ui.dp(app, Tokens.RADIUS_CARD));
         iv.setBackground(bg);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Ui.dp(app, 54), Ui.dp(app, 38));
-        lp.setMarginStart(Ui.dp(app, 6));
-        lp.setMarginEnd(Ui.dp(app, 6));
+        iv.setContentDescription(desc);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                Ui.dp(app, Tokens.HEIGHT_CONTROL), Ui.dp(app, Tokens.HEIGHT_CONTROL));
+        lp.setMarginStart(Tokens.space(app, Tokens.SPACE_8));
+        lp.setMarginEnd(Tokens.space(app, Tokens.SPACE_8));
         iv.setLayoutParams(lp);
         iv.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
@@ -255,13 +292,20 @@ final class IslandOverlay {
 
     private void bind(Session.State st) {
         if (!attached || compactView == null) return;
-        int left = st.batteryLeft != null ? st.batteryLeft.level : -1;
-        int right = st.batteryRight != null ? st.batteryRight.level : -1;
-        int caseLevel = st.batteryCase != null ? st.batteryCase.level : -1;
-        int single = st.batterySingle != null ? st.batterySingle.level : -1;
-        boolean leftChg = st.batteryLeft != null && st.batteryLeft.status == 1;
-        boolean rightChg = st.batteryRight != null && st.batteryRight.status == 1;
-        boolean caseChg = st.batteryCase != null && st.batteryCase.status == 1;
+        CapabilityMatrix.Family fam = rt.family();
+        boolean readout = CapabilityMatrix.readout(fam, CapabilityMatrix.Capability.BATTERY);
+        boolean modeOk = CapabilityMatrix.modeAllowed(fam)
+                && (st.supports(Models.CAP_LISTENING_MODE) || st.listeningMode() != 0);
+        int left = readout && st.batteryLeft != null ? st.batteryLeft.level : -1;
+        int right = readout && st.batteryRight != null ? st.batteryRight.level : -1;
+        int caseLevel = readout && st.batteryCase != null ? st.batteryCase.level : -1;
+        int single = readout && st.batterySingle != null ? st.batterySingle.level : -1;
+        boolean leftChg = readout && st.batteryLeft != null && st.batteryLeft.status == 1;
+        boolean rightChg = readout && st.batteryRight != null && st.batteryRight.status == 1;
+        boolean caseChg = readout && st.batteryCase != null && st.batteryCase.status == 1;
+
+        String name = st.name();
+        if (name == null || name.isEmpty()) name = "耳机";
 
         String compact;
         int minLevel = Integer.MAX_VALUE;
@@ -273,12 +317,13 @@ final class IslandOverlay {
             if (left >= 0) minLevel = Math.min(minLevel, left);
             if (right >= 0) minLevel = Math.min(minLevel, right);
         } else {
-            compact = st.name();
+            compact = name;
         }
         sync(compactText, compact);
         compactText.setTextColor(minLevel != Integer.MAX_VALUE && minLevel <= 20 ? 0xFFFF453A : 0xFFFFFFFF);
+        if (compactView != null) compactView.setContentDescription("灵动岛 · " + compact + "，点按展开");
 
-        sync(expName, st.name());
+        sync(expName, name);
         Controls.ListeningMode lm = Controls.ListeningMode.fromByte(st.listeningMode());
         sync(expMode, lm == null ? "" : lm.label);
 
@@ -301,21 +346,24 @@ final class IslandOverlay {
         sync(expEar, ear);
         expEar.setVisibility(ear.isEmpty() ? View.GONE : View.VISIBLE);
 
+        if (chipsRow != null) chipsRow.setVisibility(modeOk ? View.VISIBLE : View.GONE);
         int mask = st.listeningModeSet();
         int cur = st.listeningMode();
         Controls.ListeningMode[] modes = Controls.ListeningMode.values();
         for (int i = 0; i < modes.length; i++) {
-            boolean allowed = mask == 0 || (mask & (1 << i)) != 0;
+            boolean allowed = modeOk && (mask == 0 || (mask & (1 << i)) != 0);
             boolean sel = modes[i].value == cur;
             TextView chip = modeChips[i];
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(sel ? 0xFFFFFFFF : 0xFF2C2C2E);
-            bg.setCornerRadius(Ui.dp(app, 17));
+            bg.setCornerRadius(Ui.dp(app, Tokens.RADIUS_CARD));
             chip.setBackground(bg);
             chip.setTextColor(sel ? 0xFF000000 : 0xFFFFFFFF);
             chip.setEnabled(allowed);
             chip.setAlpha(allowed ? 1f : 0.35f);
         }
+        BatteryStamp stamp = rt.batteryStamp();
+        sync(expUpdated, PodWidgets.updateTimeText(stamp == null ? 0L : stamp.at, System.currentTimeMillis()));
     }
 
     private void setBat(int i, int level, boolean charging) {
@@ -348,24 +396,36 @@ final class IslandOverlay {
         if (e) {
             compactView.setVisibility(View.GONE);
             expandedView.setVisibility(View.VISIBLE);
-            expandedView.setAlpha(0f);
-            expandedView.setScaleX(0.9f);
-            expandedView.setScaleY(0.9f);
-            expandedView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start();
+            if (Motion.enabled(app)) {
+                expandedView.setAlpha(0f);
+                expandedView.setScaleX(0.9f);
+                expandedView.setScaleY(0.9f);
+                expandedView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Motion.DUR_RELEASE).start();
+            } else {
+                expandedView.setAlpha(1f);
+                expandedView.setScaleX(1f);
+                expandedView.setScaleY(1f);
+            }
             scheduleCollapse();
         } else {
             expandedView.setVisibility(View.GONE);
             compactView.setVisibility(View.VISIBLE);
-            compactView.setAlpha(0f);
-            compactView.setScaleX(0.85f);
-            compactView.setScaleY(0.85f);
-            compactView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160).start();
+            if (Motion.enabled(app)) {
+                compactView.setAlpha(0f);
+                compactView.setScaleX(0.85f);
+                compactView.setScaleY(0.85f);
+                compactView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(Motion.DUR_QUICK).start();
+            } else {
+                compactView.setAlpha(1f);
+                compactView.setScaleX(1f);
+                compactView.setScaleY(1f);
+            }
         }
     }
 
     private void scheduleCollapse() {
         main.removeCallbacks(collapseTask);
-        main.postDelayed(collapseTask, 6000);
+        main.postDelayed(collapseTask, AUTO_COLLAPSE_MS);
     }
 
     private static int statusBarHeight(Context c) {

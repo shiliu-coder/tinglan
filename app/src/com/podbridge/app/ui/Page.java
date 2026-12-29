@@ -35,6 +35,9 @@ public abstract class Page {
 
         void requestCorePermissions();
 
+        /** Phone/call permissions for head gestures, requested separately from core permissions. */
+        void requestHeadGesturePermissions();
+
         void openPage(String what, int pid);
 
         void showRenameDialog(String current);
@@ -55,11 +58,26 @@ public abstract class Page {
 
         void exportDiagnostics();
 
-        /** Jump to a brand section inside the device tab (0 = control, 1 = second tab, …). */
+        /**
+         * Compatibility adapter for positional callers: jump to a section inside the
+         * device tab by index (0 = first section, 1 = second section, …).
+         */
         void openDeviceTab(int index);
+
+        /**
+         * Jump to a control-page section by stable section id (common / health / info /
+         * audio / advanced); ids that do not exist for the connected family fall back to common.
+         */
+        void openDeviceSection(String id);
 
         /** Open the settings tab directly on a subpage id (appearance/behavior/headphones/…). */
         void openSettingsSubpage(String id);
+
+        /**
+         * Navigate by semantic route: home / control / control/&lt;sectionId&gt; / devices /
+         * devices/scan / settings / settings/&lt;subpage&gt;; unknown values fall back to home.
+         */
+        void openRoute(String route);
     }
 
     protected final Host host;
@@ -70,6 +88,9 @@ public abstract class Page {
     /** True while widgets are being populated from state; action callbacks ignore changes. */
     protected boolean binding;
     private String lastKey;
+    private FrameLayout pageRoot;
+    private View staleOverlay;
+    private boolean stale;
 
     protected Page(Host host) {
         this.host = host;
@@ -84,10 +105,12 @@ public abstract class Page {
         int bottom = Ui.dp(ctx, 118);
         container.setPadding(0, Ui.dp(ctx, 2), 0, bottom);
         scroll.addView(container, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        pageRoot = new FrameLayout(ctx);
+        pageRoot.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     public View view() {
-        return scroll;
+        return pageRoot;
     }
 
     public ScrollView scrollView() {
@@ -114,7 +137,6 @@ public abstract class Page {
             PodRuntime.Connection conn = rt.connection();
             String key = key(st, conn);
             if (!key.equals(lastKey)) {
-                lastKey = key;
                 final int y = scroll.getScrollY();
                 container.removeAllViews();
                 binding = true;
@@ -136,8 +158,55 @@ public abstract class Page {
             } finally {
                 binding = false;
             }
+            lastKey = key;
+            clearStale();
         } catch (Throwable t) {
             com.podbridge.app.PodApp.report(ctx, "page.refresh", t);
+            lastKey = null;
+            stale = true;
+            showStaleOverlay();
+        }
+    }
+
+    private void showStaleOverlay() {
+        try {
+            if (pageRoot == null) return;
+            if (staleOverlay != null) {
+                staleOverlay.setVisibility(View.VISIBLE);
+                return;
+            }
+            LinearLayout box = Ui.column(ctx);
+            box.setBackgroundColor(ctx.getColor(R.color.bg));
+            box.setGravity(Gravity.CENTER);
+            int pad = Tokens.space(ctx, 24);
+            box.setPadding(pad, pad, pad, pad);
+            TextView msg = Ui.text(ctx, "页面刷新失败，请重试", 15, ctx.getColor(R.color.sub), false);
+            msg.setGravity(Gravity.CENTER);
+            box.addView(msg);
+            TextView retry = Ui.button(ctx, "重试", true);
+            Ui.clickable(retry, () -> {
+                try {
+                    themeChanged();
+                } catch (Throwable ignored) {
+                }
+            });
+            LinearLayout.LayoutParams lp = Ui.wrap();
+            lp.topMargin = Tokens.space(ctx, 12);
+            box.addView(retry, lp);
+            box.setClickable(true);
+            staleOverlay = box;
+            pageRoot.addView(staleOverlay, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void clearStale() {
+        try {
+            if (!stale && staleOverlay == null) return;
+            stale = false;
+            if (staleOverlay != null) staleOverlay.setVisibility(View.GONE);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -156,21 +225,21 @@ public abstract class Page {
 
     // ---- shared helpers ----------------------------------------------------
     protected void addLargeTitle(String title) {
-        String kicker = "首页".equals(title) ? "00 / HOME"
-                : "控制".equals(title) ? "01 / CONTROL"
-                : "设备".equals(title) ? "02 / DEVICES"
-                : "设置".equals(title) ? "03 / SETTINGS" : "";
-        if (!kicker.isEmpty()) {
-            TextView eye = Ui.text(ctx, kicker, 10, Ui.accentColor(ctx), false);
-            eye.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
-            eye.setLetterSpacing(0.14f);
-            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            elp.setMargins(Ui.dp(ctx, 18), Ui.dp(ctx, 8), Ui.dp(ctx, 18), 0);
-            container.addView(eye, elp);
-        }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(Ui.dp(ctx, 16), Ui.dp(ctx, 0), Ui.dp(ctx, 16), Ui.dp(ctx, 2));
+        lp.setMargins(Tokens.space(ctx, 16), 0, Tokens.space(ctx, 16), Tokens.space(ctx, 4));
         container.addView(Ui.largeTitle(ctx, title), lp);
+    }
+
+    /**
+     * Glass title-board surface used when a gradient or image background is active
+     * (DS-01 ⑤): 0xEE in light, 0xF2 in dark, over the card hue plus a 0.5dp stroke.
+     */
+    public static GradientDrawable titleBoardBackground(Context context) {
+        int cardColor = context.getColor(R.color.card);
+        GradientDrawable glass = new GradientDrawable();
+        glass.setColor((cardColor & 0x00FFFFFF) | (Ui.isNight(context) ? 0xF2000000 : 0xEE000000));
+        glass.setStroke(Math.max(1, Ui.dp(context, 0.5f)), context.getColor(R.color.glassStroke));
+        return glass;
     }
 
     /** Applies the shared card surface (solid, or glass when a custom background is active). */
@@ -178,6 +247,7 @@ public abstract class Page {
         applyCardBackground(card, 20);
     }
 
+    /** radiusDp must be 20 or 28 (Tokens.RADIUS_CARD / Tokens.RADIUS_LARGE). */
     protected void applyCardBackground(View card, int radiusDp) {
         try {
             card.setElevation(Ui.dp(ctx, 0.9f));
@@ -203,11 +273,10 @@ public abstract class Page {
         if (hasTitle) container.addView(Ui.sectionHeader(ctx, title));
         LinearLayout card = Ui.column(ctx);
         applyCardBackground(card);
-        int padH = Ui.dp(ctx, 16);
-        card.setPadding(padH, Ui.dp(ctx, 6), padH, Ui.dp(ctx, 10));
+        Tokens.pad(card, 16, 8, 16, 12);
         card.addView(content, Ui.matchWrap());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(Ui.dp(ctx, 16), hasTitle ? 0 : Ui.dp(ctx, 10), Ui.dp(ctx, 16), Ui.dp(ctx, 4));
+        lp.setMargins(Tokens.space(ctx, 16), hasTitle ? 0 : Tokens.space(ctx, 12), Tokens.space(ctx, 16), Tokens.space(ctx, 4));
         container.addView(card, lp);
         return card;
     }
@@ -223,8 +292,8 @@ public abstract class Page {
                 ? Boolean.TRUE.equals(states.get(stateKey)) : defaultExpanded;
         LinearLayout header = Ui.row(ctx);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setMinimumHeight(Ui.dp(ctx, 48));
-        header.setPadding(Ui.dp(ctx, 20), Ui.dp(ctx, 14), Ui.dp(ctx, 20), Ui.dp(ctx, 6));
+        header.setMinimumHeight(Ui.dp(ctx, Tokens.HEIGHT_ROW));
+        Tokens.pad(header, 16, 12, 16, 8);
         TextView tv = Ui.text(ctx, title, 13, ctx.getColor(R.color.sub), false);
         tv.setTypeface(Ui.font(600));
         header.addView(tv, Ui.weight());
@@ -232,8 +301,7 @@ public abstract class Page {
         header.addView(toggle);
         LinearLayout card = Ui.column(ctx);
         applyCardBackground(card);
-        int padH = Ui.dp(ctx, 16);
-        card.setPadding(padH, Ui.dp(ctx, 6), padH, Ui.dp(ctx, 10));
+        Tokens.pad(card, 16, 8, 16, 12);
         content.setVisibility(View.VISIBLE);
         card.addView(content, Ui.matchWrap());
         card.setVisibility(expanded ? View.VISIBLE : View.GONE);
@@ -245,7 +313,7 @@ public abstract class Page {
         });
         container.addView(header);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(Ui.dp(ctx, 16), 0, Ui.dp(ctx, 16), Ui.dp(ctx, 4));
+        lp.setMargins(Tokens.space(ctx, 16), 0, Tokens.space(ctx, 16), Tokens.space(ctx, 4));
         container.addView(card, lp);
     }
 
@@ -296,37 +364,14 @@ public abstract class Page {
     }
 
     protected boolean hasNotificationAccess() {
-        try {
-            android.app.NotificationManager nm = ctx.getSystemService(android.app.NotificationManager.class);
-            if (nm != null) {
-                return nm.isNotificationListenerAccessGranted(
-                        new android.content.ComponentName(ctx, com.podbridge.app.PodNotificationListener.class));
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            String enabled = android.provider.Settings.Secure.getString(ctx.getContentResolver(), "enabled_notification_listeners");
-            return enabled != null && enabled.contains(ctx.getPackageName());
-        } catch (Throwable e) {
-            return false;
-        }
+        return Readiness.isOk(ctx, Readiness.Item.NOTIFICATION_ACCESS);
     }
 
     protected boolean notificationsEnabled() {
-        try {
-            android.app.NotificationManager nm = ctx.getSystemService(android.app.NotificationManager.class);
-            return nm == null || nm.areNotificationsEnabled();
-        } catch (Throwable e) {
-            return true;
-        }
+        return Readiness.isOk(ctx, Readiness.Item.NOTIFICATION_PERMISSION);
     }
 
     protected boolean batteryIgnored() {
-        try {
-            android.os.PowerManager pm = ctx.getSystemService(android.os.PowerManager.class);
-            return pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
-        } catch (Throwable e) {
-            return false;
-        }
+        return Readiness.isOk(ctx, Readiness.Item.BATTERY_OPTIMIZATION);
     }
 }
