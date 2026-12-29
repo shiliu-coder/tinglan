@@ -26,7 +26,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 
 ## 2.4.0 小米连接加固与实验性固件更新（仅 Android）
 
-> 版本 **2.4.0**（versionCode 240）。用户明确要求取消固件只读限制并修复小米连接问题：本轮新增小米实验性 RCSP 固件更新链路与多项小米连接/扫描修复；**真机 OTA 与小米连接仍需实体硬件回归，不能视为已验证**。
+> 版本 **2.4.0**（versionCode 240）。用户明确要求取消固件只读限制并修复小米连接问题：本轮新增小米实验性 RCSP 固件更新链路与多项小米连接/扫描修复；**真机 OTA 与小米连接仍需实体硬件回归，不能视为已验证**。已发布 [`v2.4.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.4.0)（release id `501831540`）。
 
 ### 小米连接加固（针对“连接不上”）
 
@@ -49,7 +49,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 ### 验证记录（2.4.0 工作区）
 
 - Java 核心测试 **92 项** 通过（新增 XiaomiOta 解析/MD5/错误码测试）；Rust 参考核心 **86+1 项** 通过；静态门禁通过。
-- 临时副本构建 `release` 与 `debug` APK 成功（2.4.0 / versionCode 240，签名证书不变）；`dist/TingLan-v2.4.0.apk` 为本次产物，旧版本 APK 保留不覆盖。
+- 临时副本构建 `release` 与 `debug` APK 成功（2.4.0 / versionCode 240，签名证书不变）；已生成 `dist/TingLan-v2.4.0.apk`（487,459 B，SHA-256 `5650c4e96ce7d72502d2917f2b3ef1196bb2c3a3366d16794b5c10d0767617a1`），旧版本 APK 保留不覆盖；已发布 GitHub Release [`v2.4.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.4.0)（release id `501831540`，tag 指向远端提交 `ac6c9b7…`，资产 `TingLan-v2.4.0.apk` 487,459 B，sha256 与上方一致）。
 - 模拟器（nwsim35，API 35，debug）验证：小米设备页新固件卡（目录包提示、下载/选择文件、已选固件信息、开始更新/移除按钮、演示模式拒绝写入提示）、本机固件 SAF 选择与未匹配 MD5 警示、已有配置/页面无崩溃；真实小米连接与 OTA 写入因无实体设备**未验证**。
 
 ## 2.3.0 听力记录回看与单条管理、诊断补全（仅 Android）
