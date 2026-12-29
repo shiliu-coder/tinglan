@@ -6,6 +6,8 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -24,6 +26,8 @@ import android.widget.TextView;
 import com.podbridge.app.PodRuntime;
 import com.podbridge.app.R;
 import com.podbridge.app.core.Brands;
+import com.podbridge.app.core.CapabilityMatrix;
+import com.podbridge.app.core.CheckupCard;
 import com.podbridge.app.core.DeviceProfiles;
 import com.podbridge.app.core.Session;
 
@@ -58,6 +62,7 @@ public final class ConnectPage extends Page {
     }
 
     private boolean showAllDevices;
+    private boolean envExpanded;
     private final Map<String, Boolean> foldState = new LinkedHashMap<>();
     private Ui.Row permRow;
     private Ui.Row readinessRow;
@@ -389,7 +394,8 @@ public final class ConnectPage extends Page {
     protected String key(Session.State st, PodRuntime.Connection conn) {
         StringBuilder k = new StringBuilder();
         k.append(conn.ordinal()).append('|').append(permOk() ? 'p' : '-').append('|')
-                .append(rt.isBluetoothEnabled() ? 'b' : '-').append('|').append(showAllDevices ? 'a' : '-');
+                .append(rt.isBluetoothEnabled() ? 'b' : '-').append('|').append(showAllDevices ? 'a' : '-')
+                .append(envExpanded ? 'E' : '-');
         k.append('|').append(Readiness.fingerprint(ctx));
         if (conn != PodRuntime.Connection.DISCONNECTED) k.append('|').append(rt.address() == null ? "" : rt.address());
         k.append('|');
@@ -649,6 +655,7 @@ public final class ConnectPage extends Page {
         }
         addSeparated(pc2, Ui.item(ctx, "配对模式帮助", "AirPods / 小米 / OPPO / 华为 / vivo 如何进入配对模式", "查看", false, true, this::showPairingGuideDialog));
         scanCard = addCard("添加新耳机", pc2);
+        buildEnvCard();
 
         // 4) system & protocol details at the bottom
         LinearLayout ic = Ui.column(ctx);
@@ -670,6 +677,246 @@ public final class ConnectPage extends Page {
         rlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
         ic.addView(refreshBtn, rlp);
         addCollapsibleCard("系统与协议", ic, "sys", false, foldState);
+    }
+
+    private void buildEnvCard() {
+        LinearLayout card = Ui.column(ctx);
+        applyCardBackground(card, Tokens.RADIUS_CARD);
+        Tokens.pad(card, Tokens.SPACE_16, Tokens.SPACE_12, Tokens.SPACE_16, Tokens.SPACE_12);
+        LinearLayout head = Ui.row(ctx);
+        head.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        LinearLayout texts = Ui.column(ctx);
+        texts.addView(Ui.text(ctx, "本机连接环境", Tokens.SP_15, ctx.getColor(R.color.text), false));
+        String summary = safe(Build.MANUFACTURER) + " " + safe(Build.MODEL) + " · Android "
+                + safe(Build.VERSION.RELEASE) + " (API " + Build.VERSION.SDK_INT + ")";
+        TextView sub = Ui.text(ctx, summary, Tokens.SP_12, ctx.getColor(R.color.sub), false);
+        sub.setSingleLine(true);
+        sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        texts.addView(sub, topGap(Tokens.space(ctx, Tokens.SPACE_4)));
+        head.addView(texts, Ui.weight());
+        TextView toggle = Ui.text(ctx, envExpanded ? "收起 ▴" : "展开 ▾", Tokens.SP_12,
+                Ui.accentColor(ctx), true);
+        Ui.clickable(toggle, () -> {
+            envExpanded = !envExpanded;
+            refresh();
+        });
+        LinearLayout.LayoutParams tlp = Ui.wrap();
+        tlp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
+        head.addView(toggle, tlp);
+        Ui.clickable(head, () -> {
+            envExpanded = !envExpanded;
+            refresh();
+        });
+        head.setContentDescription("本机连接环境，" + (envExpanded ? "已展开" : "已折叠"));
+        card.addView(head);
+        if (envExpanded) {
+            addEnvLine(card, "原始 Build",
+                    safe(Build.MANUFACTURER) + " / " + safe(Build.MODEL) + "\nAndroid "
+                            + safe(Build.VERSION.RELEASE) + " (API " + Build.VERSION.SDK_INT + ")\n构建号 "
+                            + truncate(Build.VERSION.INCREMENTAL, 32));
+            addEnvLine(card, "连接通道",
+                    "AirPods / Beats：AACP 经典 L2CAP（PSM 0x1001，需系统允许）\n"
+                            + "小米 / Redmi：RCSP RFCOMM（GATT 回退）\n"
+                            + "OPPO / 华为 / vivo：系统音频 + 标准 BLE 0x180F/0x180A\n"
+                            + "原生接入判定：unknown（无公开 API；以真机验证为准）");
+            List<String> missing = Readiness.pendingLabels(ctx);
+            String readyText = missing.isEmpty() ? "就绪：" + Readiness.summary(ctx)
+                    : "就绪：" + Readiness.summary(ctx) + "\n缺项：" + join("、", missing.toArray(new String[0]));
+            LinearLayout readyBlock = Ui.column(ctx);
+            TextView ready = Ui.text(ctx, readyText, Tokens.SP_13, ctx.getColor(R.color.sub), false);
+            ready.setLineSpacing(0f, 1.25f);
+            readyBlock.addView(ready);
+            if (!missing.isEmpty()) {
+                TextView go = Ui.button(ctx, "去处理：1 步跳转", false);
+                Ui.clickable(go, this::handleReadinessAction);
+                LinearLayout.LayoutParams glp = Ui.wrap();
+                glp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+                readyBlock.addView(go, glp);
+            }
+            addEnvBlock(card, "就绪（不含电话权限）", readyBlock);
+            LinearLayout concl = Ui.column(ctx);
+            TextView c = Ui.text(ctx,
+                    "仅按原始 Build 与当前配置展示，不推断 ROM 版本；系统宣称支持 ≠ L2CAP/降噪可用；判定为启发式，可手动覆盖。待验证能力请以真机验证为准。",
+                    Tokens.SP_12, ctx.getColor(R.color.text3), false);
+            c.setLineSpacing(0f, 1.25f);
+            concl.addView(c);
+            LinearLayout actions = Ui.column(ctx);
+            TextView matrixBtn = Ui.button(ctx, "查看能力矩阵", false);
+            Ui.clickable(matrixBtn, this::showMatrixDialog);
+            actions.addView(matrixBtn, Ui.wrap());
+            TextView cardBtn = Ui.button(ctx, "生成验机卡", false);
+            Ui.clickable(cardBtn, this::showCheckupCardDialog);
+            LinearLayout.LayoutParams clp = Ui.wrap();
+            clp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+            actions.addView(cardBtn, clp);
+            if (rt.connection() == PodRuntime.Connection.CONNECTED) {
+                TextView manual = Ui.button(ctx, "记一次连接成功", false);
+                Ui.clickable(manual, () -> {
+                    rt.recordManualConnectSuccess();
+                    host.toast("已记录一次连接成功");
+                });
+                LinearLayout.LayoutParams mlp = Ui.wrap();
+                mlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+                actions.addView(manual, mlp);
+            }
+            LinearLayout.LayoutParams alp = Ui.matchWrap();
+            alp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+            concl.addView(actions, alp);
+            addEnvBlock(card, "结论", concl);
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(Tokens.space(ctx, Tokens.SPACE_16), Tokens.space(ctx, Tokens.SPACE_8),
+                Tokens.space(ctx, Tokens.SPACE_16), Tokens.space(ctx, Tokens.SPACE_4));
+        container.addView(card, lp);
+    }
+
+    private void addEnvLine(LinearLayout card, String label, String value) {
+        LinearLayout block = Ui.column(ctx);
+        block.addView(Ui.text(ctx, label, Tokens.SP_13, ctx.getColor(R.color.text), true));
+        TextView v = Ui.text(ctx, value, Tokens.SP_12, ctx.getColor(R.color.sub), false);
+        v.setLineSpacing(0f, 1.25f);
+        block.addView(v, topGap(Tokens.space(ctx, Tokens.SPACE_4)));
+        addEnvBlock(card, null, block);
+    }
+
+    private void addEnvBlock(LinearLayout card, String label, View block) {
+        View content = block;
+        if (label != null) {
+            LinearLayout wrap = Ui.column(ctx);
+            wrap.addView(Ui.text(ctx, label, Tokens.SP_13, ctx.getColor(R.color.text), true));
+            wrap.addView(block, topGap(Tokens.space(ctx, Tokens.SPACE_4)));
+            content = wrap;
+        }
+        LinearLayout.LayoutParams lp = Ui.matchWrap();
+        lp.topMargin = Tokens.space(ctx, Tokens.SPACE_12);
+        card.addView(content, lp);
+    }
+
+    private LinearLayout.LayoutParams topGap(int px) {
+        LinearLayout.LayoutParams lp = Ui.matchWrap();
+        lp.topMargin = px;
+        return lp;
+    }
+
+    private static String safe(String s) {
+        return s == null || s.trim().isEmpty() ? "未知" : s.trim();
+    }
+
+    private static String truncate(String s, int max) {
+        if (s == null) return "未知";
+        String t = s.trim();
+        if (t.isEmpty()) return "未知";
+        return t.length() <= max ? t : t.substring(0, Math.max(1, max - 1)) + "…";
+    }
+
+    private void showMatrixDialog() {
+        LinearLayout col = Ui.column(ctx);
+        Tokens.pad(col, Tokens.SPACE_4, Tokens.SPACE_4, Tokens.SPACE_4, Tokens.SPACE_4);
+        TextView intro = Ui.text(ctx,
+                "能力矩阵是唯一事实源：真机验证 / 模拟器 / 待验证 / 未知 / 不支持 / 只读。未知与不支持不出可写控件和数字读数；只读固件仅作信息展示。",
+                Tokens.SP_12, ctx.getColor(R.color.sub), false);
+        intro.setLineSpacing(0f, 1.25f);
+        col.addView(intro);
+        for (CapabilityMatrix.Family fam : CapabilityMatrix.Family.values()) {
+            TextView fh = Ui.text(ctx, fam.label, Tokens.SP_15, ctx.getColor(R.color.text), true);
+            LinearLayout.LayoutParams fhp = Ui.matchWrap();
+            fhp.topMargin = Tokens.space(ctx, Tokens.SPACE_16);
+            col.addView(fh, fhp);
+            for (CapabilityMatrix.Capability cap : CapabilityMatrix.Capability.values()) {
+                CapabilityMatrix.Cell cell = CapabilityMatrix.cell(fam, cap);
+                LinearLayout row = Ui.row(ctx);
+                row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rlp = Ui.matchWrap();
+                rlp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
+                TextView name = Ui.text(ctx, cap.label, Tokens.SP_13, ctx.getColor(R.color.text), false);
+                row.addView(name, Ui.weight());
+                row.addView(StatusBadge.of(ctx, cell.status));
+                col.addView(row, rlp);
+                TextView note = Ui.text(ctx, cell.note, Tokens.SP_12, ctx.getColor(R.color.text3), false);
+                note.setLineSpacing(0f, 1.15f);
+                col.addView(note, Ui.matchWrap());
+            }
+        }
+        ScrollView sv = new ScrollView(ctx);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        int pad = Tokens.space(ctx, Tokens.SPACE_16);
+        sv.setPadding(pad, Tokens.space(ctx, Tokens.SPACE_8), pad, 0);
+        sv.addView(col, Ui.matchWrap());
+        AlertDialog dialog = new AlertDialog.Builder(ctx)
+                .setTitle("听澜能力矩阵")
+                .setView(sv)
+                .setNegativeButton("关闭", null)
+                .create();
+        dialog.show();
+        try {
+            if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawableResource(R.drawable.shape_dialog);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private String checkupCardText() {
+        String earphone = rt.connection() == PodRuntime.Connection.CONNECTED ? currentDeviceName() : "未连接";
+        String channel;
+        if (rt.connection() != PodRuntime.Connection.CONNECTED) channel = "未连接";
+        else if (rt.thirdPartyMode()) channel = "标准 BLE + 系统音频";
+        else if (rt.xiaomiMode()) channel = "RCSP RFCOMM";
+        else channel = "AACP 经典 L2CAP PSM 0x1001";
+        boolean readout = CapabilityMatrix.readout(rt.family(), CapabilityMatrix.Capability.BATTERY);
+        String readback = readout ? (rt.batteryStamp().known() ? "电量已读回" : "电量未读回") : "未确认";
+        return CheckupCard.build(Build.MANUFACTURER, Build.MODEL, Build.VERSION.RELEASE, Build.VERSION.SDK_INT,
+                Build.VERSION.INCREMENTAL, appVersion(), System.currentTimeMillis(), earphone, channel,
+                rt.connectRingSuccesses(), rt.connectRingTotal(), readback, Readiness.summary(ctx));
+    }
+
+    private String currentDeviceName() {
+        try {
+            if (rt.thirdPartyMode()) return rt.thirdParty().displayName();
+            if (rt.xiaomiMode()) return rt.xiaomi().displayName();
+            return rt.state().name();
+        } catch (Throwable t) {
+            return "耳机";
+        }
+    }
+
+    private void showCheckupCardDialog() {
+        final String cardText = checkupCardText();
+        TextView tv = Ui.text(ctx, cardText, Tokens.SP_13, ctx.getColor(R.color.text), false);
+        tv.setLineSpacing(0f, 1.3f);
+        tv.setTextIsSelectable(true);
+        ScrollView sv = new ScrollView(ctx);
+        int pad = Tokens.space(ctx, Tokens.SPACE_16);
+        sv.setPadding(pad, Tokens.space(ctx, Tokens.SPACE_8), pad, 0);
+        sv.addView(tv);
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx)
+                .setTitle("验机卡预览")
+                .setView(sv)
+                .setPositiveButton("复制", (d, w) -> {
+                    try {
+                        ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("TingLan", cardText));
+                        host.toast("验机卡已复制（不含地址/序列号/密钥）");
+                    } catch (Throwable t) {
+                        host.toast("复制失败");
+                    }
+                })
+                .setNeutralButton("分享", (d, w) -> {
+                    try {
+                        Intent i = new Intent(Intent.ACTION_SEND);
+                        i.setType("text/plain");
+                        i.putExtra(Intent.EXTRA_TEXT, cardText);
+                        ctx.startActivity(Intent.createChooser(i, "分享验机卡"));
+                    } catch (Throwable t) {
+                        host.toast("无法分享");
+                    }
+                })
+                .setNegativeButton("关闭", null);
+        AlertDialog dialog = b.create();
+        dialog.show();
+        try {
+            if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawableResource(R.drawable.shape_dialog);
+        } catch (Throwable ignored) {
+        }
     }
 
     private String signalText(int rssi) {
@@ -769,9 +1016,9 @@ public final class ConnectPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.1.0" : v;
+            return v == null ? "2.2.0" : v;
         } catch (Throwable e) {
-            return "2.1.0";
+            return "2.2.0";
         }
     }
 

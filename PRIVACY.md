@@ -8,9 +8,13 @@ from your device.
 
 - Paired headset names/addresses, AACP identity keys (IRK / ENC), and connection
   preferences (SharedPreferences `podbridge`).
-- Battery history samples, Xiaomi/Redmi device settings snapshots, AirPods
-  profile data, heart-rate session samples (up to the last hour persisted),
-  and optional CSV exports you explicitly create.
+- Battery history samples (up to 7 days / 500 samples, paired with readback time
+  and source), Xiaomi/Redmi device settings snapshots, AirPods profile data,
+  heart-rate session samples (up to the last hour persisted), hearing screening
+  records (max 10, local only; non-medical), firmware timeline metadata (short
+  device hash + version + time, max 10), and optional CSV/JSON exports/backups
+  you explicitly create. Backup JSON excludes IRK/ENC keys, Bluetooth addresses
+  and update/widget tokens, and is not encrypted — store it securely.
 - Crash stack traces (`crash.txt` in app internal storage and app external files
   dir) for diagnosing startup/runtime errors.
 - In-memory developer diagnostic ring buffer (last 240 events) and packet log
@@ -22,15 +26,19 @@ The app only connects to the internet for user-facing features:
 
 1. **App updates (GitHub Releases)** — `https://api.github.com/repos/shiliu-coder/tinglan/releases/latest`
    and the release APK asset URL on `github.com` / `*.githubusercontent.com`.
-   GitHub may see your IP address and user agent (`TingLan/1.0.0`). No account
+   GitHub may see your IP address and user agent (`TingLan/2.2.0`). No account
    token is embedded in the app. You can disable auto-check and auto-download in
-   Settings.
-2. **Firmware catalog refresh** — only when you tap “检查固件更新”:
+   Settings, and the **Offline mode** switch in Settings → Data & network blocks
+   update checks/downloads (pausing an active download) and firmware-catalog
+   refreshes. External browser/official-app links remain user-initiated and leave
+   TingLan to access the network.
+2. **Firmware catalog refresh** — only when you tap “检查固件更新” and Offline mode is off:
    `https://support.apple.com/en-us/106340` (Apple) and
    `https://raw.githubusercontent.com/BurgerZ/MiBudsM8/master/firmwares/README.md`
    (MiBudsM8). No device identifiers are sent.
-3. **Opening official links** — only when you choose to open a firmware or
-   privacy link in your browser.
+3. **Opening official links / vendor apps** — only when you choose to open a
+   firmware guide, privacy link or official App; TingLan shows a note that you
+   are leaving the app and going online.
 
 All other Bluetooth work (AACP/L2CAP, RCSP RFCOMM/GATT, BLE battery/device info,
 heart rate) happens directly between your phone and your paired earbuds. No
@@ -63,8 +71,12 @@ Nothing is sent by the app; you decide whether to share the text.
 ## Data deletion
 
 Uninstalling the app removes its preferences, databases, and app-specific files.
-System Bluetooth bonds and Health Connect records are managed by Android/Health
-Connect and are not deleted by uninstalling this app.
+You can also clear battery history and headphone profiles (or hearing records)
+inside Settings with confirmation; exported CSV/JSON files remain wherever you
+saved them until you delete them. Backup import only merges safe settings, local records
+and battery history — it never changes pairing keys or Bluetooth addresses. System
+Bluetooth bonds and Health Connect records are managed by Android/Health Connect
+and are not deleted by uninstalling this app.
 
 ## Contact
 

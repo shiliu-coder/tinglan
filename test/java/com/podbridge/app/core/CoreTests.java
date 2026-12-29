@@ -5,6 +5,7 @@ import static com.podbridge.app.core.CapabilityMatrix.*;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -74,6 +75,11 @@ public final class CoreTests {
         testCapabilityMatrix();
         testBatteryStamp();
         testPolicy();
+        testBatteryTrend();
+        testCheckupCard();
+        testBackup();
+        testFirmwareTimeline();
+        testHearingLog();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -2346,6 +2352,162 @@ public final class CoreTests {
             eq(none.hit, Policy.LowBatteryHit.NONE, "none hit");
             eq(none.level, -1, "none level");
             ok(!none.isLow(), "not low");
+        });
+    }
+
+    // ---- PH-7 BATT-09 / CHECK-08 / DATA-10 / FW-11 / HEAR-12 ---------------
+    static void testBatteryTrend() {
+        check("battery trend: head-level only, 6h sorted, 7d hourly <=48 and evicts old", () -> {
+            long now = 1_000_000_000_000L;
+            List<BatteryTrend.Sample> s = new ArrayList<>();
+            s.add(new BatteryTrend.Sample(now - 1000, 80, 60, -1));
+            s.add(new BatteryTrend.Sample(now - 500, -1, 70, -1));
+            s.add(new BatteryTrend.Sample(now - 200, -1, -1, 55));
+            s.add(new BatteryTrend.Sample(now - 100, -1, -1, -1)); // case-only ignored
+            s.add(new BatteryTrend.Sample(now - BatteryTrend.SEVEN_DAYS_MS - 1000, 10, 10, -1));
+            List<BatteryTrend.Point> six = BatteryTrend.sixHours(s, now);
+            eq(six.size(), 3, "six hour usable points");
+            eq(six.get(0).value, 60f, "left/right lower wins");
+            eq(six.get(1).value, 70f, "single bud fallback");
+            eq(six.get(2).value, 55f, "single value");
+            ok(six.get(0).t < six.get(1).t && six.get(1).t < six.get(2).t, "sorted by time");
+
+            List<BatteryTrend.Sample> many = new ArrayList<>();
+            for (int h = 0; h < 100; h++) {
+                many.add(new BatteryTrend.Sample(now - (99 - h) * 3600_000L, 50 + (h % 5), 40, -1));
+            }
+            many.add(new BatteryTrend.Sample(now - BatteryTrend.SEVEN_DAYS_MS - 10_000L, 99, 99, -1));
+            List<BatteryTrend.Point> seven = BatteryTrend.sevenDays(many, now);
+            ok(seven.size() > 0 && seven.size() <= BatteryTrend.MAX_SEVEN_DAY_POINTS, "7d points capped at 48");
+            for (BatteryTrend.Point pt : seven) ok(pt.value >= 0f && pt.value <= 100f, "value range");
+            ok(BatteryTrend.headLevel(-1, -1, -1) == -1, "unknown head level");
+            ok(BatteryTrend.headLevel(70, 65, 90) == 65, "dual lower");
+            eq(BatteryTrend.sevenDays(null, now).size(), 0, "null samples");
+        });
+    }
+
+    static void testCheckupCard() {
+        check("checkup card: sanitized, bounded 400 chars, fixed boundary and 0/3", () -> {
+            String card = CheckupCard.build("AA:BB:CC:DD:EE:FF Corp", "Model-Phone-With-A-Very-Long-Name-1234567890",
+                    "14", 34, "INCREMENTAL-12345678901234567890", "2.2.0", 1_700_000_000_000L,
+                    "AirPods Pro 3 AA:BB:CC:DD:EE:FF", "AACP L2CAP PSM 0x1001", 0, 0,
+                    "电量未读回 irk=abc enc=def", "待开启：蓝牙与附近设备 等 2 项");
+            ok(card.length() <= CheckupCard.MAX_LENGTH, "<=400 chars");
+            ok(CheckupCard.isSanitized(card), "sanitized");
+            ok(!card.contains("AA:BB"), "no MAC");
+            ok(!card.toLowerCase().contains("irk"), "no irk");
+            ok(!card.toLowerCase().contains("enc"), "no enc");
+            ok(card.contains("0/3"), "unfilled ring shows 0/3");
+            ok(card.contains("系统宣称支持 ≠ L2CAP/降噪可用"), "boundary phrase 1");
+            ok(card.contains("启发式，可手动覆盖"), "boundary phrase 2");
+            String full = CheckupCard.build("m", "model", "14", 34, "inc", "2.2.0", 1L,
+                    "earbuds", "BLE", 2, 3, "已读回", "就绪");
+            ok(full.contains("2/3"), "filled ring");
+            ok(full.length() <= CheckupCard.MAX_LENGTH, "short card bounded");
+        });
+    }
+
+    static void testBackup() {
+        check("backup export excludes secrets/addresses and round-trips safely", () -> {
+            Map<String, Object> raw = new LinkedHashMap<>();
+            raw.put("set.autoConnect", Boolean.TRUE);
+            raw.put("set.accent", 2L);
+            raw.put("device.name", "My AirPods");
+            raw.put("keys.irk", "AABBCCDDEEFF00112233445566778899");
+            raw.put("keys.enc", "1122334455667788");
+            raw.put("device.address", "AA:BB:CC:DD:EE:FF");
+            raw.put("devices", "{\"AA:BB:CC:DD:EE:FF\":{\"name\":\"AirPods Pro\",\"irk\":\"x\",\"enc\":\"y\"}}");
+            raw.put("battery.history", "[{\"t\":1000,\"a\":\"AA:BB:CC:DD:EE:FF\",\"l\":80,\"r\":70,\"bt\":1001}]");
+            raw.put("widget.snapshot", "{\"name\":\"AirPods\"}");
+            raw.put("update.autoCheck", Boolean.TRUE);
+            raw.put("hr.ble.addr", "AA:BB:CC:DD:EE:FF");
+            raw.put("hearing.records", "{\"records\":[]}");
+            String json = Backup.exportJson(raw, 2_000L);
+            String low = json.toLowerCase();
+            ok(!low.contains("irk"), "no irk");
+            ok(!low.contains("enc"), "no enc");
+            ok(!json.contains("AA:BB"), "no full MAC");
+            ok(!json.contains("device.address"), "no device address key");
+            ok(!json.contains("widget.snapshot") && !json.contains("widget.token"), "no widget keys");
+            ok(!json.contains("update."), "no update keys");
+            Backup.Parsed p = Backup.parse(json);
+            eq(p.prefs.get("set.autoConnect"), Boolean.TRUE, "pref bool restored");
+            eq(((Number) p.prefs.get("set.accent")).longValue(), 2L, "pref number restored");
+            ok(p.profiles.contains("AirPods Pro"), "profile display name kept");
+            eq(p.batteryCount(), 1, "battery sample kept without address");
+            ok(!Backup.historyJson(p.batteryHistory).contains("AA:BB"), "history address removed");
+            boolean corrupt = false;
+            try { Backup.parse("{bad json"); } catch (IllegalArgumentException e) { corrupt = true; }
+            ok(corrupt, "corrupt backup rejected");
+            boolean badSchema = false;
+            try { Backup.parse("{\"schema\":99,\"prefs\":{}}"); } catch (IllegalArgumentException e) { badSchema = true; }
+            ok(badSchema, "bad schema rejected");
+            boolean missingTypes = false;
+            try { Backup.parse("{\"schema\":1,\"prefs\":{\"set.autoConnect\":true}}"); } catch (IllegalArgumentException e) { missingTypes = true; }
+            ok(missingTypes, "missing type map rejected");
+            boolean badType = false;
+            try { Backup.parse("{\"schema\":1,\"prefs\":{\"set.autoConnect\":\"yes\"},\"types\":{\"set.autoConnect\":\"b\"}}"); } catch (IllegalArgumentException e) { badType = true; }
+            ok(badType, "mismatched type rejected");
+            List<Map<String, Object>> a = new ArrayList<>();
+            Map<String, Object> r1 = new LinkedHashMap<>(); r1.put("t", 100L); r1.put("l", 80L); a.add(r1);
+            List<Map<String, Object>> b = new ArrayList<>();
+            Map<String, Object> r2 = new LinkedHashMap<>(); r2.put("t", 200L); r2.put("l", 70L); b.add(r2);
+            eq(Backup.mergeHistory(a, b).size(), 2, "merge unique timestamps");
+            eq(Backup.mergeHistory(a, a).size(), 1, "merge dedupes");
+        });
+    }
+
+    static void testFirmwareTimeline() {
+        check("firmware timeline: hashed device key, seen/log roundtrip, evict at 10, no raw MAC", () -> {
+            String key = FirmwareTimeline.deviceKey("AA:BB:CC:DD:EE:FF");
+            eq(key.length(), 12, "short device hash");
+            ok(!key.contains(":"), "hash is not address");
+            FirmwareTimeline.Seen seen = new FirmwareTimeline.Seen("1.0.0", 100L);
+            ok(FirmwareTimeline.detect(seen, "1.0.0", 200L) == null, "same version no change");
+            FirmwareTimeline.Pending p = FirmwareTimeline.detect(seen, "1.0.1", 200L);
+            ok(p != null && "1.0.0".equals(p.from) && "1.0.1".equals(p.to), "change detected");
+            List<FirmwareTimeline.Entry> log = new ArrayList<>();
+            for (int i = 0; i < 12; i++) {
+                log = FirmwareTimeline.append(log, new FirmwareTimeline.Entry(i + 1, key, "1.0." + i, "1.0." + (i + 1)));
+            }
+            eq(log.size(), FirmwareTimeline.MAX_LOG, "log capped at 10");
+            eq(log.get(0).t, 3L, "oldest evicted");
+            String logJson = FirmwareTimeline.encodeLog(log);
+            ok(!logJson.contains("AA:BB"), "log has no MAC");
+            eq(FirmwareTimeline.decodeLog(logJson).size(), 10, "log roundtrip");
+            Map<String, FirmwareTimeline.Seen> sm = new LinkedHashMap<>();
+            sm.put(key, seen);
+            String seenJson = FirmwareTimeline.encodeSeen(sm);
+            ok(!seenJson.contains("AA:BB"), "seen has no MAC");
+            eq(FirmwareTimeline.decodeSeen(seenJson).get(key).version, "1.0.0", "seen roundtrip");
+        });
+    }
+
+    static void testHearingLog() {
+        check("hearing log: max 10 records, JSON roundtrip, CSV rows and corruption", () -> {
+            int[][] bands = new int[2][8];
+            for (int e = 0; e < 2; e++) for (int b = 0; b < 8; b++) bands[e][b] = 20 + e * 10 + b;
+            List<HearingLog.Record> list = new ArrayList<>();
+            for (int i = 0; i < 12; i++) {
+                list = HearingLog.add(list, new HearingLog.Record(1000L + i, "AirPods, Pro", bands));
+            }
+            eq(list.size(), HearingLog.MAX_RECORDS, "max 10");
+            eq(list.get(0).at, 1002L, "oldest evicted");
+            String json = HearingLog.encode(list);
+            List<HearingLog.Record> back = HearingLog.decode(json);
+            eq(back.size(), 10, "roundtrip count");
+            eq(back.get(9).bands[1][7], bands[1][7], "bands roundtrip");
+            eq(back.get(9).device, "AirPods, Pro", "device roundtrip");
+            String csv = HearingLog.csv(back);
+            String[] rows = csv.split("\n");
+            eq(rows.length, 1 + 2 * 10, "csv header + 2 rows per record");
+            ok(rows[0].startsWith("date,device,ear,250,500,1000,2000,3000,4000,6000,8000"), "csv header");
+            ok(csv.contains("\"AirPods, Pro\""), "csv escaped device");
+            boolean corrupt = false;
+            try { HearingLog.decode("{\"records\":\"bad\"}"); } catch (IllegalArgumentException e) { corrupt = true; }
+            ok(corrupt, "corrupt hearing json rejected");
+            int[][] d = HearingLog.delta(bands, new int[][]{{30,30,30,30,30,30,30,30},{40,40,40,40,40,40,40,40}});
+            eq(d[0][0], 10, "delta signed");
         });
     }
 }

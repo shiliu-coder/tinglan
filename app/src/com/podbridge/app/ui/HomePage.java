@@ -30,6 +30,7 @@ import com.podbridge.app.core.CapabilityMatrix;
 import com.podbridge.app.core.Controls;
 import com.podbridge.app.core.DeviceProfiles;
 import com.podbridge.app.core.Firmware;
+import com.podbridge.app.core.FirmwareTimeline;
 import com.podbridge.app.core.Policy;
 import com.podbridge.app.core.Session;
 import com.podbridge.app.core.XiaomiProtocol;
@@ -519,6 +520,7 @@ public final class HomePage extends Page {
             Firmware.Result r = rt.appleFirmwareResult();
             k.append('|').append(r.status).append('|').append(r.current).append('|').append(r.latest);
         }
+        k.append("|fwT:").append(rt.firmwareTimelineSignature());
         k.append('|');
         for (PodRuntime.DeviceEntry d : safeBonded()) {
             k.append(d.name).append('\u0001').append(d.address).append('\u0001')
@@ -910,6 +912,7 @@ public final class HomePage extends Page {
         heroMicro.setMaxLines(2);
         heroMicro.setEllipsize(TextUtils.TruncateAt.END);
         content.addView(heroMicro, topMargin(Tokens.space(ctx, Tokens.SPACE_4)));
+        Ui.clickable(heroMicro, () -> BatteryDetailDialog.show(ctx));
 
         if (rt.modeControllable()) buildModeBox(content);
         if (mediaAllowed()) buildMediaRow(content);
@@ -963,6 +966,8 @@ public final class HomePage extends Page {
             cell.addView(note, topMargin(Tokens.space(ctx, Tokens.SPACE_4)));
             readVal[i] = value;
             readNote[i] = note;
+            Ui.clickable(cell, () -> BatteryDetailDialog.show(ctx));
+            cell.setContentDescription(labels[i] + "电量读数，查看详情");
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             if (i > 0) lp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
@@ -1119,6 +1124,10 @@ public final class HomePage extends Page {
 
     // ---- new information (≤3) ---------------------------------------------
     private String firmwareInfoText(Session.State st) {
+        FirmwareTimeline.Pending pending = rt.firmwarePending();
+        if (pending != null) {
+            return "固件版本已变为 " + pending.to + " · 待确认（原 " + pending.from + "，不代表升级成功）";
+        }
         if (rt.thirdPartyMode()) {
             PodRuntime.ThirdPartyState ts = rt.thirdParty();
             String fw = ts.firmware == null || ts.firmware.isEmpty() ? "未上报" : ts.firmware;
@@ -1155,7 +1164,8 @@ public final class HomePage extends Page {
         sub.setEllipsize(TextUtils.TruncateAt.END);
         text.addView(sub, topMargin(Tokens.space(ctx, Tokens.SPACE_4)));
         row.addView(text, Ui.weight());
-        TextView action = Ui.text(ctx, "查看 ›", Tokens.SP_13, Ui.accentColor(ctx), true);
+        boolean pending = rt.firmwarePending() != null;
+        TextView action = Ui.text(ctx, pending ? "去确认 ›" : "查看 ›", Tokens.SP_13, Ui.accentColor(ctx), true);
         LinearLayout.LayoutParams alp = Ui.wrap();
         alp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_12));
         row.addView(action, alp);
@@ -1203,7 +1213,16 @@ public final class HomePage extends Page {
         LinearLayout block = Ui.column(ctx);
         String titleText = showTrend && showCharge ? "充电与近 6 小时趋势"
                 : showTrend ? "近 6 小时电量趋势" : "充电状态";
-        block.addView(Ui.text(ctx, titleText, Tokens.SP_15, ctx.getColor(R.color.text), false));
+        LinearLayout titleRow = Ui.row(ctx);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(Ui.text(ctx, titleText, Tokens.SP_15, ctx.getColor(R.color.text), false), Ui.weight());
+        if (showTrend) {
+            TextView week = Ui.text(ctx, "7 天 ›", Tokens.SP_13, Ui.accentColor(ctx), true);
+            Ui.clickable(week, () -> BatteryDetailDialog.show(ctx));
+            week.setContentDescription("查看 7 天电量趋势");
+            titleRow.addView(week);
+        }
+        block.addView(titleRow);
         String charge = chargeText(st);
         infoCharge = Ui.text(ctx, charge, Tokens.SP_12, ctx.getColor(R.color.text3), false);
         infoCharge.setVisibility(charge.isEmpty() ? View.GONE : View.VISIBLE);
@@ -1314,7 +1333,8 @@ public final class HomePage extends Page {
         boolean charging = anyCharging(st);
         if (heroRing != null) heroRing.set(headlineBattery(st), showBattery && charging);
         updateRingCaption(showBattery, showBattery && charging);
-        syncText(heroMicro, batteryFreshnessText());
+        syncText(heroMicro, batteryFreshnessText() + " · 详情 ›");
+        if (heroMicro != null) heroMicro.setContentDescription("电量详情：" + batteryFreshnessText());
         if (modeSeg != null) {
             if (rt.xiaomiMode()) {
                 PodRuntime.XiaomiState xs = rt.xiaomi();

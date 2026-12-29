@@ -157,6 +157,7 @@ public final class AppUpdater {
     private volatile long lastCheckAt;
     private volatile String pendingVersion = "";
     private volatile long downloadedBytes;
+    private volatile HttpURLConnection activeDownloadConn;
 
     private AppUpdater(Context ctx) {
         this.app = ctx;
@@ -326,9 +327,37 @@ public final class AppUpdater {
         }
     }
 
+    private boolean offline() {
+        return PodRuntime.offlineEnabled(app);
+    }
+
+    /** Called when the offline switch turns on/off; an active download is paused. */
+    public void onOfflineChanged() {
+        if (!offline()) return;
+        boolean cancel = false;
+        synchronized (dlLock) {
+            if (downloading) {
+                downloading = false;
+                progress = -1;
+                error = "离线模式已开启，已暂停下载";
+                cancel = true;
+            }
+        }
+        if (cancel) {
+            HttpURLConnection c = activeDownloadConn;
+            if (c != null) {
+                try { c.disconnect(); } catch (Throwable ignored) {}
+            }
+            prefs.edit().putBoolean(KEY_READY, false).apply();
+            publish();
+        }
+    }
+
     /** Called from MainActivity on start/resume: auto-download pending update, auto-check (throttled). */
     public void onAppStart() {
+        if (offline()) return;
         exec.execute(() -> {
+            if (offline()) return;
             if (hasUpdate && !ready && !downloading && !checking && autoDownload()
                     && (!wifiOnly() || isWifiConnected())) {
                 startDownloadAsync(false);
@@ -368,6 +397,11 @@ public final class AppUpdater {
 
     /** Manual or automatic check. Network work runs on the update thread. */
     public void checkNow(boolean manual) {
+        if (offline()) {
+            error = "离线模式已开启，未发起联网";
+            publish();
+            return;
+        }
         if (checking) return;
         checking = true;
         error = "";
@@ -456,7 +490,7 @@ public final class AppUpdater {
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("Accept", "application/vnd.github+json");
             conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
-            conn.setRequestProperty("User-Agent", "TingLan/2.1.0 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.2.0 (Android)");
             int code = conn.getResponseCode();
             if (code == 404) throw new IllegalStateException("未找到 GitHub 发布信息（仓库需公开且已创建 Release）");
             if (code == 403 || code == 429) throw new IllegalStateException("GitHub API 请求过于频繁，请稍后重试（HTTP " + code + "）");
@@ -487,6 +521,11 @@ public final class AppUpdater {
 
     /** Manual button: download newest APK, or check first when metadata is absent. */
     public void downloadNow() {
+        if (offline()) {
+            error = "离线模式已开启，未发起联网";
+            publish();
+            return;
+        }
         if (checking) return;
         if (hasUpdate && assetUrl != null && !assetUrl.isEmpty()) {
             startDownloadAsync(true);
@@ -496,6 +535,15 @@ public final class AppUpdater {
     }
 
     private void startDownloadAsync(boolean manual) {
+        if (offline()) {
+            synchronized (dlLock) {
+                error = "离线模式已开启，未发起联网";
+                downloading = false;
+                progress = -1;
+            }
+            publish();
+            return;
+        }
         synchronized (dlLock) {
             if (downloading || ready) return;
             downloading = true;
@@ -529,6 +577,7 @@ public final class AppUpdater {
         HttpURLConnection conn = null;
         File part = null;
         try {
+            if (offline()) throw new IllegalStateException("离线模式已开启，未发起联网");
             if (!isNetworkAvailable()) throw new IllegalStateException("网络不可用，无法下载更新包");
             if (!manual && wifiOnly() && !isWifiConnected()) {
                 throw new IllegalStateException("已开启仅 Wi-Fi 下载，请连接 Wi-Fi 后重试");
@@ -551,10 +600,11 @@ public final class AppUpdater {
                 outFile.delete();
             }
             conn = (HttpURLConnection) new URL(assetUrl).openConnection();
+            activeDownloadConn = conn;
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(20000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.1.0 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.2.0 (Android)");
             conn.setRequestProperty("Accept", "application/octet-stream");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("下载失败：HTTP " + code);
@@ -568,6 +618,7 @@ public final class AppUpdater {
                 byte[] buf = new byte[16384];
                 int n;
                 while ((n = in.read(buf)) > 0) {
+                    if (offline()) throw new IllegalStateException("离线模式已开启，已暂停下载");
                     out.write(buf, 0, n);
                     md.update(buf, 0, n);
                     done += n;
@@ -610,9 +661,20 @@ public final class AppUpdater {
                 // noinspection ResultOfMethodCallIgnored
                 part.delete();
             }
-            failDownload(t);
+            if (offline()) {
+                synchronized (dlLock) {
+                    downloading = false;
+                    ready = false;
+                    progress = -1;
+                    error = "离线模式已开启，已暂停下载";
+                }
+                diag("download paused: offline mode");
+            } else {
+                failDownload(t);
+            }
             publish();
         } finally {
+            activeDownloadConn = null;
             if (conn != null) conn.disconnect();
         }
     }

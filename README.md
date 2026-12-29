@@ -5,7 +5,7 @@
 >
 > 「听澜」取“聆听声澜、见微知著”之意：在 Android 上把 AirPods 的原生体验、小米 RCSP 的深度配置，
 > 以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 能力，收进一个统一、克制、可审计的原生应用。
-> 仓库：`shiliu-coder/tinglan` · 版本 **2.1.0**（versionCode 210）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
+> 仓库：`shiliu-coder/tinglan` · 版本 **2.2.0**（versionCode 220）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
 
 免 root、免 Xposed。AirPods 通过经典 L2CAP（PSM `0x1001`）使用 AACP 协议，把 iPhone 上
 AirPods 的原生体验搬到安卓；Xiaomi / Redmi / POCO 通过 RCSP（RFCOMM / BLE GATT 回退）深度管理；
@@ -24,9 +24,29 @@ Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信�
 AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
 爬虫、代理或云端通道读取本仓库或衍生内容。**
 
+## 2.2.0 可信闭环：电量详情、连接环境、固件时间线与本机数据（PH-7，仅 Android）
+
+> 版本 **2.2.0**（versionCode 220），在 2.1.0 基础上补齐 PH-7 的六项闭环；2.1.0 与更早发布包保留在 `dist/`，不覆盖旧产物。2.2.0 已完成本地 release/debug 构建与模拟器回归（未推送、未发布 Release）。
+
+### 已落地功能
+
+- **BATT-09 电量详情**：新增 `core/BatteryTrend` 与 `ui/BatteryDetailDialog`。首页/控制页读数与趋势入口可打开详情：显示读回来源与时间（未知/过期明确标注，≥10 分钟提示可能已过期）、充电盒单独读取说明、近 6 小时原始样本与近 7 天按小时聚合/最多 48 点趋势、统计值、一次性「刷新一次」与 1.5 秒超时提示，并声明数据仅本机、仅作参考、不作为测量依据。
+- **CHECK-08 连接体检与验机卡**：新增 `core/CheckupCard`；设备页新增默认折叠的「本机连接环境」卡：原始 Build 字段（不推断 ROM）、连接通道与原生接入未知边界、`Readiness` 就绪缺项（不含电话权限）与单步跳转、完整 8×17 能力矩阵弹窗、脱敏验机卡（≤400 字、复制/分享）及「记一次连接成功」；`PodRuntime` 记录最近 3 次连接结果（1/0 位串）。
+- **FW-11 固件时间线（只读）**：新增 `core/FirmwareTimeline`；`PodRuntime` 以 SHA-256 短哈希标识设备，记录已见版本、检测版本变化并等待用户「确认升级完成」（不宣称升级成功），确认后写入最多 10 条本机记录；AirPods/Xiaomi/第三方固件卡与 Beats 信息卡展示三步只读时间线、升级前检查、待确认与清除记录；首页新信息同步提示待确认。仍不下载、不刷写固件。
+- **DATA-10 数据与联网**：设置「信任与系统 → 数据与联网」展示本机数据计数、带确认的清除电量历史/耳机档案、JSON 备份导出/导入与离线模式开关。新增 `core/Backup`（schema 1）：备份不含 IRK/ENC、蓝牙地址、完整 MAC、配对档案密钥、组件令牌、更新缓存与固件目录缓存；导入严格校验 schema/类型，仅合并安全设置、本机记录与去地址电量历史，损坏文件不改现有数据。离线模式阻断更新检查/下载（进行中下载暂停）与固件目录请求；列出 3 类联网目的地，与 `PRIVACY.md` 对齐。
+- **HEAR-12 听力自测留痕**：设置「个性化 → 听力自测与记录」；`core/HearingLog` 最多保留 10 条（本机），新增 `ui/HearingChartView` 显示 250–8000 Hz 8 段左/右耳图、8 段均值、与上次的中性差值（本次 - 上次，dB HL）、CSV 导出与带确认的清除；完成自测自动保存记录（`HearingTestDialog.Finished`），文案明确非医疗、非苹果官方测试、不可替代医院检查，不出现判定词。
+- **开盖弹窗一触即控**：`PopupActivity` 在已连接且能力矩阵允许 NOISE 显示时，于电量下方增加与卡面一致的深色模式条（关闭/降噪/通透/自适应，44dp 触控高度，保留状态标签与无能力隐藏）；点击直接调用 `setListeningMode` 并即时更新选中态。
+
+### 验证记录（2.2.0 工作区）
+
+- Java 核心测试 **90 项** 通过（新增 BatteryTrend / CheckupCard / Backup / FirmwareTimeline / HearingLog）；Rust 参考核心 **86+1 项** 通过（`cargo test --offline`）。
+- 在临时副本构建 `release` 与 `debug` APK 成功（2.2.0 / versionCode 220，签名证书与 2.1.0 一致）；已生成 `dist/TingLan-v2.2.0.apk`（471,075 B，SHA-256 `9dba324adfc28cd43dcf37e2d27811b67dc599d9a2f5e281f7d436344016dc27`），`dist/TingLan-v2.1.0.apk` 及更早发布包保留未覆盖；未推送、未发布 GitHub Release。
+- 静态门禁通过：`Ui.text` 字号均走 `Tokens.SP_*`；`setCornerRadius`/`setDuration` 无常量直写；新界面无「精度/±/误差」及听力判定词；`core/Messages.java` 未改动。
+- 模拟器（现有 `nwsim35`，API 35，debug 包）验证：电量详情 6h/7d 切换、刷新 1.5 秒超时提示；设备页连接环境展开/折叠、完整矩阵、验机卡脱敏与 1/1 连接环更新；固件待确认注入→确认→日志→清除；数据页离线开关阻断更新/固件联网、备份导出（无地址/密钥）与导入；听力页空态、图表/差值/CSV 导出/清除确认，并以完整自测流程验证自动保存；弹窗模式条单次点击从「自适应」切到「通透」；`adb logcat` 无 `FATAL EXCEPTION`。
+
 ## 2.1.0 产品蜕变：先查后控、潮汐设计系统与可信表面（仅 Android）
 
-> 版本 **2.1.0**（versionCode 210），基于 2.0.2 源码的大幅迭代：`dist/TingLan-v2.1.0.apk` 为当前源码构建产物，保留 `dist/TingLan-v2.0.2.apk` 旧发布包不覆盖；已发布 [`v2.1.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.1.0)。
+> 版本 **2.2.0**（versionCode 220），基于 2.0.2 源码的大幅迭代：`dist/TingLan-v2.1.0.apk` 为 2.1.0 发布产物，保留 `dist/TingLan-v2.0.2.apk` 旧发布包不覆盖；已发布 [`v2.1.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.1.0)。
 
 ### 产品卖点与形态
 
@@ -75,7 +95,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 - **真机 P0 回归未执行**（无实体测试硬件）：所有真机未验证能力（含 AirPods/小米/第三方实际电量、降噪、弹窗、查找、心率、ATT 等）继续标为「待验证/未知」，不得写成已验证。
 - **PH-R 用户研究未执行**：未完成 5–8 位目标用户两版首页样稿测试与 10–20 位访谈；按默认保留 4 Tab，主楔子文案未作为已确认对外承诺。
 - **版本与发布**：已升版为 2.1.0 / versionCode 210，生成 `dist/TingLan-v2.1.0.apk` 并发布 GitHub Release [`v2.1.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.1.0)。
-- **PH-7 路线未实现**：电量详情（7 天趋势对话框）、连接体检/验机卡、固件时间线、数据与联网面板/离线开关、听力自测留痕均仅保留规划。
+- **PH-7 路线已在 2.2.0 实现**：电量详情（6 小时/7 天趋势）、连接体检/验机卡、固件时间线、数据与联网/离线开关、听力自测留痕与弹窗模式条，见上方 2.2.0 章节。
 - 未完成完整 1.5× 大字号与所有深色/浅色表面截图集；模拟器验证覆盖关键页面与流程，不替代真机验证。
 
 ## 2.0.2 可读性、触控与设备页信息架构打磨（仅 Android）
@@ -856,7 +876,7 @@ podbridge/
 ├── LICENSE / LICENSE-APACHE-2.0.txt / NOTICE / LEGAL.md / AI_USAGE_POLICY.md
 ├── THIRD_PARTY_NOTICES.md / TRADEMARKS.md / PRIVACY.md / SECURITY.md / CONTRIBUTING.md
 ├── android/ shell/ web/          早期自写原型归档（不参与 1.0.0 构建）
-└── dist/                        发布产物目录（按版本命名；保留 2.0.0~2.0.2 历史 APK，含 2.1.0 APK）
+└── dist/                        发布产物目录（按版本命名；保留 2.0.0~2.1.0 历史 APK，含 2.2.0 APK）
 ```
 
 > 目录名 `podbridge/` 为历史本地路径；仓库已更名为 `shiliu-coder/tinglan`。
