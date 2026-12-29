@@ -282,7 +282,7 @@ public final class SettingsPage extends Page {
                 buildDeveloperPage(conn);
                 break;
             case "data":
-                addSubpageHeader("数据与联网", "本机数据、备份与恢复、联网目的地与离线模式");
+                addSubpageHeader("数据与联网", "本机数据、备份恢复与联网控制");
                 buildDataPage();
                 break;
             case "hearing":
@@ -1867,17 +1867,26 @@ public final class SettingsPage extends Page {
         backup.addView(brow, brlp);
         addCard("备份与恢复", backup);
 
-        LinearLayout net = Ui.column(ctx);
+        LinearLayout offlineCard = Ui.column(ctx);
         View off = Ui.switchItem(ctx, "离线模式",
-                "开启后不发起更新检查/下载与固件目录联网请求；已进行中的下载会暂停。外部浏览器/官方 App 链接仍由你主动打开，将离开听澜并联网。",
+                "开启后不发起更新检查/下载与固件目录联网请求；已进行中的下载会暂停。",
                 rt.offline(), on -> {
                     if (binding) return;
                     rt.setOffline(on);
                     refresh();
                 });
         swOffline = lastSwitch(off);
-        net.addView(off);
-        net.addView(Ui.divider(ctx));
+        offlineCard.addView(off);
+        TextView offlineNote = Ui.text(ctx,
+                "外部浏览器 / 官方 App 链接仍由你主动打开，将离开听澜并联网。",
+                Tokens.SP_12, ctx.getColor(R.color.text3), false);
+        offlineNote.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams onlp = Ui.matchWrap();
+        onlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+        offlineCard.addView(offlineNote, onlp);
+        addCard("离线模式", offlineCard);
+
+        LinearLayout net = Ui.column(ctx);
         addNetDestination(net, "1. 应用更新（GitHub Releases）",
                 "api.github.com/repos/shiliu-coder/tinglan/releases/latest 与 github.com / *.githubusercontent.com 安装包地址；仅检查或下载更新时联网，可关闭自动检查/下载。");
         net.addView(Ui.divider(ctx));
@@ -1952,7 +1961,7 @@ public final class SettingsPage extends Page {
                 int[][] d = HearingLog.delta(prev.bands, rec.bands);
                 if (d != null) {
                     TextView diff = Ui.text(ctx,
-                            "较上次变化（本次 - 上次，dB HL）：左耳 " + deltaText(d[0]) + "；右耳 " + deltaText(d[1]),
+                            "较上次变化（本次 - 上次，dB HL）：\n左耳 " + deltaText(d[0]) + "\n右耳 " + deltaText(d[1]),
                             Tokens.SP_12, ctx.getColor(R.color.text3), false);
                     diff.setLineSpacing(0f, 1.2f);
                     latest.addView(diff, topGap(Tokens.space(ctx, Tokens.SPACE_4)));
@@ -2070,9 +2079,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.2.0" : v;
+            return v == null ? "2.2.1" : v;
         } catch (Throwable e) {
-            return "2.2.0";
+            return "2.2.1";
         }
     }
 

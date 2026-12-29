@@ -2,11 +2,13 @@ package com.podbridge.app.ui;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.podbridge.app.HearingTonePlayer;
@@ -51,7 +53,8 @@ public final class HearingTestDialog {
         final Handler main = new Handler(Looper.getMainLooper());
         AlertDialog dialog;
         TextView progress, status, result, note;
-        Button replayBtn, heardBtn, notHeardBtn, applyBtn;
+        LinearLayout resultView, answerRow;
+        TextView replayBtn, heardBtn, notHeardBtn, applyBtn;
         boolean presenting;
 
         Controller(Context ctx, Callback cb, Finished finished) {
@@ -61,76 +64,139 @@ public final class HearingTestDialog {
         }
 
         void buildAndShow() {
-            int pad = Ui.dp(ctx, 20);
             LinearLayout col = Ui.column(ctx);
-            col.setPadding(pad, Ui.dp(ctx, 8), pad, 0);
+            Tokens.pad(col, Tokens.SPACE_16, Tokens.SPACE_16, Tokens.SPACE_16, Tokens.SPACE_8);
+
+            LinearLayout head = Ui.row(ctx);
+            head.addView(Ui.text(ctx, "听力自测", Tokens.SP_17, ctx.getColor(R.color.text), true), Ui.weight());
+            TextView badge = Ui.text(ctx, "非医疗", Tokens.SP_12, Ui.accentColor(ctx), true);
+            Ui.stylePill(badge, Ui.accentColor(ctx), Ui.accentSoftColor(ctx));
+            badge.setMinHeight(Ui.dp(ctx, 24));
+            badge.setGravity(Gravity.CENTER);
+            head.addView(badge);
+            col.addView(head);
+
+            TextView subtitle = Ui.text(ctx, "应用内筛查 · 仅作个人记录参考",
+                    Tokens.SP_12, ctx.getColor(R.color.text3), false);
+            LinearLayout.LayoutParams slp = Ui.matchWrap();
+            slp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
+            col.addView(subtitle, slp);
 
             note = Ui.text(ctx, "依次测试左/右耳 500、1000、2000、4000、8000 Hz：听到测试音点「听到了」，没听到点「没听到」。结果仅用于个人记录与填写助听器听力图参考；这是应用内筛查，不是苹果官方听力测试，也不能替代医院检查。",
-                    12, ctx.getColor(R.color.sub), false);
-            note.setLineSpacing(0f, 1.2f);
-            col.addView(note);
+                    Tokens.SP_12, ctx.getColor(R.color.sub), false);
+            note.setLineSpacing(0f, 1.25f);
+            LinearLayout.LayoutParams nlp = Ui.matchWrap();
+            nlp.topMargin = Tokens.space(ctx, Tokens.SPACE_12);
+            col.addView(note, nlp);
 
-            progress = Ui.text(ctx, "", 15, ctx.getColor(R.color.text), true);
+            progress = Ui.text(ctx, "", Tokens.SP_15, ctx.getColor(R.color.text), true);
+            progress.setLineSpacing(0f, 1.2f);
             LinearLayout.LayoutParams plp = Ui.matchWrap();
-            plp.topMargin = Ui.dp(ctx, 10);
+            plp.topMargin = Tokens.space(ctx, Tokens.SPACE_16);
             col.addView(progress, plp);
 
-            status = Ui.text(ctx, "", 13, ctx.getColor(R.color.sub), false);
-            LinearLayout.LayoutParams slp = Ui.matchWrap();
-            slp.topMargin = Ui.dp(ctx, 4);
-            col.addView(status, slp);
+            status = Ui.text(ctx, "", Tokens.SP_13, ctx.getColor(R.color.sub), false);
+            status.setLineSpacing(0f, 1.2f);
+            LinearLayout.LayoutParams stlp = Ui.matchWrap();
+            stlp.topMargin = Tokens.space(ctx, Tokens.SPACE_4);
+            col.addView(status, stlp);
 
             LinearLayout row = Ui.row(ctx);
+            answerRow = row;
             LinearLayout.LayoutParams rlp = Ui.matchWrap();
-            rlp.topMargin = Ui.dp(ctx, 12);
-            replayBtn = new Button(ctx);
-            replayBtn.setText("重播");
-            replayBtn.setOnClickListener(v -> {
+            rlp.topMargin = Tokens.space(ctx, Tokens.SPACE_16);
+            replayBtn = Ui.button(ctx, "重播", false);
+            Tokens.pad(replayBtn, Tokens.SPACE_8, Tokens.SPACE_8, Tokens.SPACE_8, Tokens.SPACE_8);
+            Ui.clickable(replayBtn, () -> {
                 if (!presenting && !test.isDone()) present();
             });
-            row.addView(replayBtn);
-            notHeardBtn = new Button(ctx);
-            notHeardBtn.setText("没听到");
-            notHeardBtn.setOnClickListener(v -> answer(false));
-            LinearLayout.LayoutParams nlp = Ui.wrap();
-            nlp.setMarginStart(Ui.dp(ctx, 6));
-            row.addView(notHeardBtn, nlp);
-            heardBtn = new Button(ctx);
-            heardBtn.setText("听到了");
-            heardBtn.setOnClickListener(v -> answer(true));
-            LinearLayout.LayoutParams hlp = Ui.wrap();
-            hlp.setMarginStart(Ui.dp(ctx, 6));
-            row.addView(heardBtn, hlp);
+            row.addView(replayBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            notHeardBtn = Ui.button(ctx, "没听到", false);
+            Tokens.pad(notHeardBtn, Tokens.SPACE_8, Tokens.SPACE_8, Tokens.SPACE_8, Tokens.SPACE_8);
+            Ui.clickable(notHeardBtn, () -> answer(false));
+            LinearLayout.LayoutParams nblp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            nblp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
+            row.addView(notHeardBtn, nblp);
+            heardBtn = Ui.button(ctx, "听到了", true);
+            Tokens.pad(heardBtn, Tokens.SPACE_8, Tokens.SPACE_8, Tokens.SPACE_8, Tokens.SPACE_8);
+            Ui.clickable(heardBtn, () -> answer(true));
+            LinearLayout.LayoutParams hblp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            hblp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
+            row.addView(heardBtn, hblp);
             col.addView(row, rlp);
 
-            result = Ui.text(ctx, "", 13, ctx.getColor(R.color.text), false);
-            result.setLineSpacing(0f, 1.25f);
-            result.setVisibility(View.GONE);
+            LinearLayout resultBox = Ui.column(ctx);
+            GradientDrawable resultBg = new GradientDrawable();
+            resultBg.setColor(ctx.getColor(R.color.fill));
+            resultBg.setCornerRadius(Ui.dp(ctx, Tokens.RADIUS_INNER));
+            resultBox.setBackground(resultBg);
+            Tokens.pad(resultBox, Tokens.SPACE_12, Tokens.SPACE_12, Tokens.SPACE_12, Tokens.SPACE_12);
+            result = Ui.text(ctx, "", Tokens.SP_13, ctx.getColor(R.color.text), false);
+            result.setLineSpacing(0f, 1.3f);
+            resultBox.addView(result, Ui.matchWrap());
+            resultBox.setVisibility(View.GONE);
+            resultView = resultBox;
             LinearLayout.LayoutParams reslp = Ui.matchWrap();
-            reslp.topMargin = Ui.dp(ctx, 12);
-            col.addView(result, reslp);
+            reslp.topMargin = Tokens.space(ctx, Tokens.SPACE_12);
+            col.addView(resultBox, reslp);
 
-            applyBtn = new Button(ctx);
-            applyBtn.setText("填入听力图");
+            applyBtn = Ui.button(ctx, "填入听力图", true);
             applyBtn.setVisibility(View.GONE);
-            applyBtn.setOnClickListener(v -> {
+            Ui.clickable(applyBtn, () -> {
                 if (test.isDone() && cb != null) {
                     cb.onApply(test.bands());
                     dialog.dismiss();
                 }
             });
-            LinearLayout.LayoutParams alp = Ui.wrap();
-            alp.topMargin = Ui.dp(ctx, 8);
+            LinearLayout.LayoutParams alp = Ui.matchWrap();
+            alp.topMargin = Tokens.space(ctx, Tokens.SPACE_12);
             col.addView(applyBtn, alp);
 
+            LinearLayout footer = Ui.row(ctx);
+            footer.setGravity(Gravity.END);
+            TextView close = Ui.text(ctx, "关闭", Tokens.SP_15, Ui.accentColor(ctx), true);
+            close.setGravity(Gravity.CENTER);
+            close.setMinHeight(Ui.dp(ctx, Tokens.HEIGHT_CONTROL));
+            Tokens.pad(close, Tokens.SPACE_12, Tokens.SPACE_8, Tokens.SPACE_12, Tokens.SPACE_8);
+            Ui.clickable(close, () -> {
+                if (dialog != null) dialog.dismiss();
+            });
+            footer.addView(close);
+            LinearLayout.LayoutParams flp = Ui.matchWrap();
+            flp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+            col.addView(footer, flp);
+
+            ScrollView sv = new ScrollView(ctx);
+            sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            sv.addView(col, Ui.matchWrap());
+
             dialog = new AlertDialog.Builder(ctx)
-                    .setTitle("听力自测（应用内筛查）")
-                    .setView(col)
-                    .setNegativeButton("关闭", null)
+                    .setView(sv)
                     .create();
-            dialog.setOnDismissListener(d -> player.stop());
+            dialog.setOnDismissListener(d -> {
+                player.stop();
+                main.removeCallbacksAndMessages(null);
+            });
             dialog.show();
+            try {
+                if (dialog.getWindow() != null) {
+                    dialog.getWindow().setBackgroundDrawableResource(R.drawable.shape_dialog);
+                }
+            } catch (Throwable ignored) {
+            }
             present();
+        }
+
+        void setAnswerEnabled(boolean enabled) {
+            setBtnEnabled(replayBtn, enabled);
+            setBtnEnabled(notHeardBtn, enabled);
+            setBtnEnabled(heardBtn, enabled);
+        }
+
+        static void setBtnEnabled(TextView btn, boolean enabled) {
+            if (btn == null) return;
+            btn.setEnabled(enabled);
+            btn.setAlpha(enabled ? 1f : 0.45f);
         }
 
         void present() {
@@ -141,9 +207,7 @@ public final class HearingTestDialog {
             presenting = true;
             updateProgress();
             status.setText("正在播放测试音…");
-            heardBtn.setEnabled(false);
-            notHeardBtn.setEnabled(false);
-            replayBtn.setEnabled(false);
+            setAnswerEnabled(false);
             final int ear = test.ear();
             final int freq = test.freqHz();
             final int level = test.level();
@@ -154,9 +218,7 @@ public final class HearingTestDialog {
                     showResult();
                     return;
                 }
-                heardBtn.setEnabled(true);
-                notHeardBtn.setEnabled(true);
-                replayBtn.setEnabled(true);
+                setAnswerEnabled(true);
                 status.setText("刚刚播放：" + freq + " Hz · " + level + " dB HL —— 是否听到？");
             });
         }
@@ -166,9 +228,7 @@ public final class HearingTestDialog {
             // Lock the buttons immediately: the next tone is scheduled shortly after,
             // and a double tap must not submit two answers for the same presentation.
             presenting = true;
-            heardBtn.setEnabled(false);
-            notHeardBtn.setEnabled(false);
-            replayBtn.setEnabled(false);
+            setAnswerEnabled(false);
             HearingTest.Step step = test.respond(heard);
             if (step.allDone) {
                 showResult();
@@ -200,9 +260,7 @@ public final class HearingTestDialog {
 
         void showResult() {
             presenting = false;
-            heardBtn.setEnabled(false);
-            notHeardBtn.setEnabled(false);
-            replayBtn.setEnabled(false);
+            setAnswerEnabled(false);
             updateProgress();
             status.setText(finished != null
                     ? "筛查完成，结果已保存在本机；如需填入助听器听力图，点击「填入听力图」。"
@@ -232,7 +290,8 @@ public final class HearingTestDialog {
             sb.append("左耳：").append(join(b[0]));
             sb.append("\n右耳：").append(join(b[1]));
             result.setText(sb.toString());
-            result.setVisibility(View.VISIBLE);
+            if (answerRow != null) answerRow.setVisibility(View.GONE);
+            if (resultView != null) resultView.setVisibility(View.VISIBLE);
             applyBtn.setVisibility(View.VISIBLE);
         }
 

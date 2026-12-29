@@ -857,7 +857,7 @@ public final class HomePage extends Page {
         heroSub = Ui.text(ctx, "", Tokens.SP_13, ctx.getColor(R.color.sub), false);
         heroSub.setIncludeFontPadding(false);
         heroSub.setLineSpacing(0f, 1.15f);
-        heroSub.setMaxLines(2);
+        heroSub.setMaxLines(ctx.getResources().getConfiguration().fontScale >= 1.25f ? 3 : 2);
         heroSub.setEllipsize(TextUtils.TruncateAt.END);
         left.addView(heroSub);
         final String capLine = capabilityLine();
