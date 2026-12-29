@@ -5,7 +5,7 @@
 >
 > 「听澜」取“聆听声澜、见微知著”之意：在 Android 上把 AirPods 的原生体验、小米 RCSP 的深度配置，
 > 以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 能力，收进一个统一、克制、可审计的原生应用。
-> 仓库：`shiliu-coder/tinglan` · 版本 **2.4.3**（versionCode 243）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
+> 仓库：`shiliu-coder/tinglan` · 版本 **2.4.4**（versionCode 244）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
 
 免 root、免 Xposed。AirPods 通过经典 L2CAP（PSM `0x1001`）使用 AACP 协议，把 iPhone 上
 AirPods 的原生体验搬到安卓；Xiaomi / Redmi / POCO 通过 RCSP（RFCOMM / BLE GATT 回退）深度管理；
@@ -23,6 +23,26 @@ Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信�
 商标与非关联声明见 `TRADEMARKS.md`，隐私见 `PRIVACY.md`，安全见 `SECURITY.md`，
 AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
 爬虫、代理或云端通道读取本仓库或衍生内容。**
+
+## 2.4.4 启动器快捷方式（仅 Android）
+
+> 版本 **2.4.4**（versionCode 244）。长按桌面图标直达三个常用操作，复用 2.4.3 的自动化白名单。已发布 [`v2.4.4`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.4.4)（release id `503194490`）。
+
+- **连接上次设备**：一键重连最近连接过的耳机；无连接记录时提示先在应用内连接一次。
+- **切换聆听模式**：降噪 / 通透 / 关闭循环切换（演示与第三方耳机模式下会说明原因）。
+- **断开当前耳机**：未连接时提示“当前未连接”。
+
+实现要点：
+
+- 通过系统 `ShortcutManager.setDynamicShortcuts` 发布动态快捷方式，不依赖 AndroidX；
+  每次进入主界面（`onResume`）刷新一次，保证与当前状态一致。
+- 快捷方式点击后带 `automation` extra 启动 `MainActivity`，与 v2.4.3 的广播自动化
+  共用同一入口 `AutomationReceiver.run(Context, String)`，白名单校验、Toast 提示、
+  诊断事件记录三条路径完全一致；不会额外触发自动回连（`noAutoConnect`）。
+- 无新增权限、无新增依赖。
+
+- **验证范围**：99 项 Java 核心测试 + Rust 参考核心 86+1 项全部通过；
+  已生成 `dist/TingLan-v2.4.4.apk`（491,555 B，SHA-256 `1234e33445e8c3eaa6afea4bfa84814b315652c7d5aa4f0d2e28f22aec842913`，与 Release 资产 digest 一致），签名证书与既往版本一致。
 
 ## 2.4.3 外部自动化接口（仅 Android）
 
