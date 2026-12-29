@@ -26,7 +26,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 
 ## 2.2.0 可信闭环：电量详情、连接环境、固件时间线与本机数据（PH-7，仅 Android）
 
-> 版本 **2.2.0**（versionCode 220），在 2.1.0 基础上补齐 PH-7 的六项闭环；2.1.0 与更早发布包保留在 `dist/`，不覆盖旧产物。2.2.0 已完成本地 release/debug 构建与模拟器回归（未推送、未发布 Release）。
+> 版本 **2.2.0**（versionCode 220），在 2.1.0 基础上补齐 PH-7 的六项闭环；2.1.0 与更早发布包保留在 `dist/`，不覆盖旧产物。2.2.0 已完成 release/debug 构建与模拟器回归，并发布 [`v2.2.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.2.0)（release id `501689185`）。
 
 ### 已落地功能
 
@@ -40,7 +40,7 @@ AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工�
 ### 验证记录（2.2.0 工作区）
 
 - Java 核心测试 **90 项** 通过（新增 BatteryTrend / CheckupCard / Backup / FirmwareTimeline / HearingLog）；Rust 参考核心 **86+1 项** 通过（`cargo test --offline`）。
-- 在临时副本构建 `release` 与 `debug` APK 成功（2.2.0 / versionCode 220，签名证书与 2.1.0 一致）；已生成 `dist/TingLan-v2.2.0.apk`（471,075 B，SHA-256 `9dba324adfc28cd43dcf37e2d27811b67dc599d9a2f5e281f7d436344016dc27`），`dist/TingLan-v2.1.0.apk` 及更早发布包保留未覆盖；未推送、未发布 GitHub Release。
+- 在临时副本构建 `release` 与 `debug` APK 成功（2.2.0 / versionCode 220，签名证书与 2.1.0 一致）；已生成 `dist/TingLan-v2.2.0.apk`（471,075 B，SHA-256 `9dba324adfc28cd43dcf37e2d27811b67dc599d9a2f5e281f7d436344016dc27`），`dist/TingLan-v2.1.0.apk` 及更早发布包保留未覆盖；已发布 GitHub Release [`v2.2.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.2.0)（tag `v2.2.0` 在远端提交 `24ffd7cb…`，资产 `TingLan-v2.2.0.apk` 471,075 B，sha256 与上方一致）。
 - 静态门禁通过：`Ui.text` 字号均走 `Tokens.SP_*`；`setCornerRadius`/`setDuration` 无常量直写；新界面无「精度/±/误差」及听力判定词；`core/Messages.java` 未改动。
 - 模拟器（现有 `nwsim35`，API 35，debug 包）验证：电量详情 6h/7d 切换、刷新 1.5 秒超时提示；设备页连接环境展开/折叠、完整矩阵、验机卡脱敏与 1/1 连接环更新；固件待确认注入→确认→日志→清除；数据页离线开关阻断更新/固件联网、备份导出（无地址/密钥）与导入；听力页空态、图表/差值/CSV 导出/清除确认，并以完整自测流程验证自动保存；弹窗模式条单次点击从「自适应」切到「通透」；`adb logcat` 无 `FATAL EXCEPTION`。
 
