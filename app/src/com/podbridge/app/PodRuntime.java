@@ -1027,18 +1027,21 @@ public final class PodRuntime {
         }
     }
 
-    /** CSV export of the active (or last saved) heart-rate session; empty when there is no data. */
+    /** CSV export of the active (or last saved) heart-rate session; empty when there is no data.
+     *  The zone column is the HeartRate.zoneIndex (0..5) against the configured max HR. */
     public String heartRateCsv() {
         List<HeartRate.Sample> samples = heartRateSamplesForExport();
         if (samples.isEmpty()) return "";
         SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.US);
-        StringBuilder sb = new StringBuilder(samples.size() * 48 + 48);
-        sb.append("epoch_ms,time_iso,bpm\n");
+        StringBuilder sb = new StringBuilder(samples.size() * 56 + 56);
+        sb.append("epoch_ms,time_iso,bpm,zone\n");
+        int maxHr = heartRateMax();
         for (HeartRate.Sample sample : samples) {
             if (sample == null || sample.atMillis <= 0) continue;
             sb.append(sample.atMillis).append(',')
                     .append(fmt.format(new Date(sample.atMillis))).append(',')
-                    .append(sample.bpm).append('\n');
+                    .append(sample.bpm).append(',')
+                    .append(HeartRate.zoneIndex(sample.bpm, maxHr)).append('\n');
         }
         return sb.toString();
     }
@@ -4518,7 +4521,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.5.1 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.5.2 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -4672,7 +4675,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.5.1 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.5.2 (Android)");
             conn.setRequestProperty("Accept", "application/octet-stream,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IOException("下载失败：HTTP " + code);

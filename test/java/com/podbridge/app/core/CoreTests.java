@@ -1055,6 +1055,12 @@ public final class CoreTests {
                     new HeartRate.Sample(185, 7, 7));
             int[] dist = HeartRate.zoneDistribution(list, 190);
             eq(Arrays.toString(dist), "[1, 1, 1, 1, 1, 2]", "zone distribution");
+            List<HeartRate.Sample> sum = Arrays.asList(
+                    new HeartRate.Sample(100, 1, 1), new HeartRate.Sample(120, 2, 2),
+                    new HeartRate.Sample(140, 3, 3), new HeartRate.Sample(160, 4, 4));
+            eq(HeartRate.zoneSummary(sum, 190), "恢复 25% · 耐力 25% · 节奏 25% · 阈值 25%", "zone summary");
+            eq(HeartRate.zoneSummary(null, 190), "", "null zone summary");
+            eq(HeartRate.zoneSummary(new ArrayList<HeartRate.Sample>(), 190), "", "empty zone summary");
         });
         check("StreamDecoder splits and coalesces RTBuddy heart-rate frames", () -> {
             byte[] hr1 = rtBuddyFrame(heartRateBody(1, 1, 19, hrPayload(75, 0x10, 0x00, 0x00)));

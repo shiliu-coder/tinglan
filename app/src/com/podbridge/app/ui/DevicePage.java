@@ -1744,6 +1744,11 @@ public final class DevicePage extends Page {
             if (!rt.isDemo() && lastN > 0 && (!enabled || activeN == 0)) {
                 hist = "上次记录：" + lastN + " 次采样"
                         + (lastAt > 0 ? " · 保存于 " + formatCheckedAt(lastAt) : "");
+                // 2.5.2: zone distribution of the persisted last session (active is empty here).
+                if (activeN == 0) {
+                    String zoneSum = HeartRate.zoneSummary(rt.heartRateSamplesForExport(), rt.heartRateMax());
+                    if (!zoneSum.isEmpty()) hist += "\n上次区间分布：" + zoneSum;
+                }
             }
             syncText(hrHistoryView, hist);
             hrHistoryView.setVisibility(hist.isEmpty() ? View.GONE : View.VISIBLE);

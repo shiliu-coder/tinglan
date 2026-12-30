@@ -1974,6 +1974,7 @@ public final class SettingsPage extends Page {
                     diff.setLineSpacing(0f, 1.2f);
                     latest.addView(diff, topGap(Tokens.space(ctx, Tokens.SPACE_4)));
                 }
+                attachOverlayCompare(chart, records, records.size() - 1, latest);
             }
         }
         addCard("最近一次记录", latest);
@@ -2071,6 +2072,9 @@ public final class SettingsPage extends Page {
                 content.addView(diff, topGap(Tokens.space(ctx, Tokens.SPACE_8)));
             }
         }
+        if (snapshot.size() >= 2) {
+            attachOverlayCompare(chart, snapshot, index, content);
+        }
 
         LinearLayout bandsBox = Ui.column(ctx);
         GradientDrawable bbg = new GradientDrawable();
@@ -2154,6 +2158,46 @@ public final class SettingsPage extends Page {
         }
     }
 
+    /** Adds a "叠加对比" toggle that overlays any other record on the chart as a thin ghost line. */
+    private void attachOverlayCompare(final HearingChartView chart, final List<HearingLog.Record> snapshot,
+                                      final int index, final LinearLayout parent) {
+        final boolean[] on = {false};
+        TextView btn = Ui.text(ctx, "叠加对比 ›", Tokens.SP_13, Ui.accentColor(ctx), true);
+        btn.setMinHeight(Ui.dp(ctx, Tokens.HEIGHT_CONTROL));
+        Ui.clickable(btn, () -> {
+            if (on[0]) {
+                chart.clearCompare();
+                btn.setText("叠加对比 ›");
+                on[0] = false;
+                return;
+            }
+            final String[] labels = new String[snapshot.size() - 1];
+            final int[] targets = new int[labels.length];
+            int t = 0;
+            for (int i = 0; i < snapshot.size(); i++) {
+                if (i == index) continue;
+                HearingLog.Record r = snapshot.get(i);
+                labels[t] = formatDateTime(r.at) + " · " + (r.device.isEmpty() ? "未知设备" : r.device);
+                targets[t] = i;
+                t++;
+            }
+            try {
+                new AlertDialog.Builder(ctx)
+                        .setTitle("选择叠加对比的记录")
+                        .setItems(labels, (d, which) -> {
+                            chart.setCompare(snapshot.get(targets[which]).bands, labels[which]);
+                            btn.setText("取消叠加");
+                            on[0] = true;
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+            } catch (Throwable ignored) {
+                host.toast("无法打开选择对话框");
+            }
+        });
+        parent.addView(btn, topGap(Tokens.space(ctx, Tokens.SPACE_8)));
+    }
+
     private static String joinBands(int[] b) {
         if (b == null) return "";
         StringBuilder sb = new StringBuilder();
@@ -2234,9 +2278,9 @@ public final class SettingsPage extends Page {
     private String appVersion() {
         try {
             String v = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName;
-            return v == null ? "2.5.1" : v;
+            return v == null ? "2.5.2" : v;
         } catch (Throwable e) {
-            return "2.5.1";
+            return "2.5.2";
         }
     }
 

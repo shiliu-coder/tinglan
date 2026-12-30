@@ -300,6 +300,9 @@ public final class HeartRate {
 
     // ---- zone model ---------------------------------------------------------
 
+    /** UI names for zone indexes 0..5 (kept in sync with DevicePage.HR_ZONE_SHORT). */
+    public static final String[] ZONE_NAMES = {"低于目标", "恢复", "耐力", "节奏", "阈值", "峰值"};
+
     /** 0 below target, 1 recovery, 2 endurance, 3 tempo, 4 threshold, 5 peak. */
     public static int zoneIndex(int bpm, int maxHeartRate) {
         int max = Math.max(MIN_CONFIGURED_MAX_HR, Math.min(MAX_CONFIGURED_MAX_HR, maxHeartRate));
@@ -320,6 +323,21 @@ public final class HeartRate {
             }
         }
         return counts;
+    }
+
+    /** One-line zone distribution, e.g. "恢复 25% · 耐力 25% · 节奏 25% · 阈值 25%"; "" when no samples. */
+    public static String zoneSummary(List<Sample> samples, int maxHeartRate) {
+        int[] counts = zoneDistribution(samples, maxHeartRate);
+        int total = 0;
+        for (int c : counts) total += c;
+        if (total == 0) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int z = 0; z < ZONE_NAMES.length; z++) {
+            if (counts[z] == 0) continue;
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(ZONE_NAMES[z]).append(' ').append(Math.round(counts[z] * 100f / total)).append('%');
+        }
+        return sb.toString();
     }
 
     // ---- protobuf mini-parser ----------------------------------------------

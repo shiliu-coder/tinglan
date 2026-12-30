@@ -15,6 +15,7 @@ import java.util.Locale;
 /**
  * Local-only 8-band hearing-record chart (250..8000 Hz, 0..120 dB HL, Y inverted).
  * Left ear: accent solid line + filled dots. Right ear: secondary dashed line + hollow dots.
+ * Optional overlay compare: another record is drawn behind as a thin ghost line.
  */
 public final class HearingChartView extends View {
     private final Paint grid = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -25,10 +26,15 @@ public final class HearingChartView extends View {
     private final Paint rightDot = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path leftPath = new Path();
     private final Path rightPath = new Path();
+    private final Paint compareLine = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint compareDot = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path comparePath = new Path();
     private final int accent;
     private final int sub;
     private final int text3;
     private int[][] bands;
+    private int[][] compareBands;
+    private String compareLabel;
     private final float density;
 
     public HearingChartView(Context c) {
@@ -57,11 +63,38 @@ public final class HearingChartView extends View {
         rightDot.setStyle(Paint.Style.STROKE);
         rightDot.setStrokeWidth(1.8f * density);
         rightDot.setColor(sub);
+        compareLine.setStyle(Paint.Style.STROKE);
+        compareLine.setStrokeWidth(1.5f * density);
+        compareLine.setStrokeCap(Paint.Cap.ROUND);
+        compareLine.setColor(text3);
+        compareDot.setStyle(Paint.Style.STROKE);
+        compareDot.setStrokeWidth(1.5f * density);
+        compareDot.setColor(text3);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
     }
 
     public void setBands(int[][] bands) {
         this.bands = bands;
+        refreshDescription();
+        invalidate();
+    }
+
+    /** Overlays another record as a thin ghost line so two sessions can be compared at a glance. */
+    public void setCompare(int[][] bands, String label) {
+        compareBands = bands != null && bands.length >= 2 ? bands : null;
+        compareLabel = compareBands != null && label != null && !label.isEmpty() ? label : null;
+        refreshDescription();
+        invalidate();
+    }
+
+    public void clearCompare() {
+        compareBands = null;
+        compareLabel = null;
+        refreshDescription();
+        invalidate();
+    }
+
+    private void refreshDescription() {
         if (bands != null && bands.length >= 2) {
             StringBuilder sb = new StringBuilder("最近一次听力记录图：左耳 ");
             for (int i = 0; i < HearingLog.BANDS; i++) {
@@ -73,11 +106,11 @@ public final class HearingChartView extends View {
                 if (i > 0) sb.append("、");
                 sb.append(HearingLog.FREQS[i]).append("赫兹 ").append(bands[1][i]).append("分贝");
             }
+            if (compareLabel != null) sb.append("。叠加对比：").append(compareLabel);
             setContentDescription(sb.toString());
         } else {
             setContentDescription("暂无听力记录");
         }
-        invalidate();
     }
 
     @Override
@@ -130,6 +163,10 @@ public final class HearingChartView extends View {
         canvas.drawText("左耳", plotL + 14f * density, ly, axisText);
         canvas.drawCircle(plotL + 62f * density, ly - 4f * density, 4f * density, rightDot);
         canvas.drawText("右耳", plotL + 71f * density, ly, axisText);
+        if (compareLabel != null) {
+            canvas.drawCircle(plotL + 119f * density, ly - 4f * density, 4f * density, compareDot);
+            canvas.drawText("对比", plotL + 128f * density, ly, axisText);
+        }
 
         if (bands == null || bands.length < 2) {
             axisText.setTextAlign(Paint.Align.CENTER);
@@ -151,6 +188,21 @@ public final class HearingChartView extends View {
             } else {
                 leftPath.lineTo(x[i], ly2[i]);
                 rightPath.lineTo(x[i], ry[i]);
+            }
+        }
+        // Ghost line for the overlaid record (left/right average), drawn behind the main lines.
+        if (compareBands != null && compareBands.length >= 2) {
+            comparePath.reset();
+            float[] cy = new float[HearingLog.BANDS];
+            for (int i = 0; i < HearingLog.BANDS; i++) {
+                int band = compareBands[0] != null && i < compareBands[0].length ? compareBands[0][i]
+                        : compareBands[1] != null && i < compareBands[1].length ? compareBands[1][i] : 0;
+                cy[i] = plotT + (plotB - plotT) * Math.max(0f, Math.min(120f, band)) / 120f;
+                if (i == 0) comparePath.moveTo(x[i], cy[i]); else comparePath.lineTo(x[i], cy[i]);
+            }
+            canvas.drawPath(comparePath, compareLine);
+            for (int i = 0; i < HearingLog.BANDS; i++) {
+                canvas.drawCircle(x[i], cy[i], 3.2f * density, compareDot);
             }
         }
         canvas.drawPath(rightPath, rightLine);
