@@ -5,7 +5,7 @@
 >
 > 「听澜」取“聆听声澜、见微知著”之意：在 Android 上把 AirPods 的原生体验、小米 RCSP 的深度配置，
 > 以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 能力，收进一个统一、克制、可审计的原生应用。
-> 仓库：`shiliu-coder/tinglan` · 版本 **2.5.0**（versionCode 250）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
+> 仓库：`shiliu-coder/tinglan` · 版本 **2.5.1**（versionCode 251）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
 
 免 root、免 Xposed。AirPods 通过经典 L2CAP（PSM `0x1001`）使用 AACP 协议，把 iPhone 上
 AirPods 的原生体验搬到安卓；Xiaomi / Redmi / POCO 通过 RCSP（RFCOMM / BLE GATT 回退）深度管理；
@@ -23,6 +23,15 @@ Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信�
 商标与非关联声明见 `TRADEMARKS.md`，隐私见 `PRIVACY.md`，安全见 `SECURITY.md`，
 AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
 爬虫、代理或云端通道读取本仓库或衍生内容。**
+
+## 2.5.1 第三方耳机增强（仅 Android）
+
+> 版本 **2.5.1**（versionCode 251）。已发布 [`v2.5.1`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.5.1)（release id `503255980`）。
+
+- **0x2BED 电量状态**：第三方耳机连接时额外读取标准 BLE「Battery Level Status」特征，设备页「信息」分栏新增「电量状态」行（如 `85% · 充电中`）；设备未开放该特征时不显示，行为与 2.5.0 一致，不影响既有 0x180F 电量。
+- **播放状态展示**：媒体控制卡片正在播放行带播放状态前缀（播放中 / 已暂停 / 缓冲中 …），无媒体会话时保持原文案。
+- **解析抽核可单测**：新增纯 Java `core/ThirdPartyInfo`（0x2BED 解析 / describe / hex / DIS 清理），`ThirdPartyClient` 改为调用该核；新增 7 项单测（Java 99 → 106）。
+- **验证范围**：106 项 Java 核心测试 + Rust 参考核心 86+1 项全部通过；`dist/TingLan-v2.5.1.apk`（491,555 B，SHA-256 `322e221a20d2c88c8658ac359af975a31bd30d0098502e73e06b8ee8e7d5741e`，与 Release 资产 digest 一致），签名证书与既往版本一致。
 
 ## 2.5.0 固件更新可发现性（仅 Android）
 
