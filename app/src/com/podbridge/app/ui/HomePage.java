@@ -1165,7 +1165,9 @@ public final class HomePage extends Page {
         row.addView(text, Ui.weight());
         boolean pending = rt.firmwarePending() != null;
         boolean updatable = rt.xiaomiMode() && rt.xiaomiFirmwareResult().status == Firmware.Status.UPDATE_AVAILABLE;
-        TextView action = Ui.text(ctx, pending ? "去确认 ›" : (updatable ? "去更新 ›" : "查看 ›"),
+        // 2.5.0: 小米已暂存固件时也显示「去更新」，让首页入口与「开始更新」流程对应。
+        boolean stagedXiaomi = rt.xiaomiMode() && rt.xiaomiStagedFirmware();
+        TextView action = Ui.text(ctx, pending ? "去确认 ›" : ((updatable || stagedXiaomi) ? "去更新 ›" : "查看 ›"),
                 Tokens.SP_13, Ui.accentColor(ctx), true);
         LinearLayout.LayoutParams alp = Ui.wrap();
         alp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_12));

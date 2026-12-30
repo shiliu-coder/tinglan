@@ -176,7 +176,7 @@ public final class DevicePage extends Page {
     private boolean fwIsXiaomi;
     private TextView fwStatus, fwDetail, fwMsg, fwButton, fwDetailsBtn, fwGuideBtn, fwOpenAppBtn;
     private TextView fwTimeline, fwPendingView, fwLogView, fwConfirmBtn, fwClearLogBtn;
-    private TextView fwOtaInfo, fwOtaStaged, fwOtaStatus, fwDownloadBtn, fwPickBtn, fwStartBtn, fwClearFileBtn;
+    private TextView fwOtaInfo, fwOtaStaged, fwOtaStatus, fwDownloadBtn, fwPickBtn, fwStartBtn, fwClearFileBtn, fwStartHint;
 
     public DevicePage(Host host) {
         super(host);
@@ -1062,7 +1062,7 @@ public final class DevicePage extends Page {
         tpRefreshBtn = tpGuide = tpInfo = null;
         fwStatus = fwDetail = fwMsg = fwButton = fwDetailsBtn = fwGuideBtn = fwOpenAppBtn = null;
         fwTimeline = fwPendingView = fwLogView = fwConfirmBtn = fwClearLogBtn = null;
-        fwOtaInfo = fwOtaStaged = fwOtaStatus = fwDownloadBtn = fwPickBtn = fwStartBtn = fwClearFileBtn = null;
+        fwOtaInfo = fwOtaStaged = fwOtaStatus = fwDownloadBtn = fwPickBtn = fwStartBtn = fwClearFileBtn = fwStartHint = null;
         deviceSeg = null;
 
         String ctxMode = rt.thirdPartyMode() ? "T" : rt.xiaomiMode() ? "X" : "A";
@@ -2939,7 +2939,6 @@ public final class DevicePage extends Page {
             LinearLayout.LayoutParams or2 = Ui.matchWrap();
             or2.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
             fwStartBtn = Ui.button(ctx, "开始更新", true);
-            fwStartBtn.setVisibility(View.GONE);
             Ui.clickable(fwStartBtn, this::confirmStartXiaomiOta);
             otaRow2.addView(fwStartBtn);
             fwClearFileBtn = Ui.button(ctx, "移除固件", false);
@@ -2953,6 +2952,13 @@ public final class DevicePage extends Page {
             cflp.setMarginStart(Tokens.space(ctx, Tokens.SPACE_8));
             otaRow2.addView(fwClearFileBtn, cflp);
             col.addView(otaRow2, or2);
+            // 2.5.0: 「开始更新」常驻可见；未就绪时用提示行说明下一步，避免"没有更新按钮"的困惑。
+            fwStartHint = Ui.text(ctx, "", Tokens.SP_12, ctx.getColor(R.color.text3), false);
+            fwStartHint.setLineSpacing(0f, 1.15f);
+            fwStartHint.setVisibility(View.GONE);
+            LinearLayout.LayoutParams hlp = Ui.matchWrap();
+            hlp.topMargin = Tokens.space(ctx, Tokens.SPACE_8);
+            col.addView(fwStartHint, hlp);
         }
         addFirmwareTimelineViews(col);
         LinearLayout row = Ui.row(ctx);
@@ -3205,15 +3211,31 @@ public final class DevicePage extends Page {
             fwPickBtn.setAlpha(en ? 1f : 0.45f);
         }
         if (fwStartBtn != null) {
-            boolean show = staged && !busy;
-            fwStartBtn.setVisibility(show ? View.VISIBLE : View.GONE);
-            boolean en = show && connected && !rt.isDemo();
+            // 常驻可见：未暂存固件时置灰，由下方提示行解释原因（2.5.0 可发现性修复）。
+            fwStartBtn.setVisibility(View.VISIBLE);
+            boolean en = staged && !busy && connected && !rt.isDemo();
             fwStartBtn.setEnabled(en);
             fwStartBtn.setAlpha(en ? 1f : 0.45f);
         }
         if (fwClearFileBtn != null) {
             boolean show = staged && !busy;
             fwClearFileBtn.setVisibility(show ? View.VISIBLE : View.GONE);
+        }
+        if (fwStartHint != null) {
+            String hint;
+            if (busy) {
+                hint = "";
+            } else if (!staged) {
+                hint = "提示：先点「下载固件」或「选择文件」备好固件包，「开始更新」才会可点。";
+            } else if (!connected) {
+                hint = "提示：请先连接耳机，再开始更新。";
+            } else if (rt.isDemo()) {
+                hint = "提示：演示模式不支持写入固件。";
+            } else {
+                hint = "";
+            }
+            fwStartHint.setVisibility(hint.isEmpty() ? View.GONE : View.VISIBLE);
+            syncText(fwStartHint, hint);
         }
     }
 
