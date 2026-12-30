@@ -5,7 +5,7 @@
 >
 > 「听澜」取“聆听声澜、见微知著”之意：在 Android 上把 AirPods 的原生体验、小米 RCSP 的深度配置，
 > 以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 能力，收进一个统一、克制、可审计的原生应用。
-> 仓库：`shiliu-coder/tinglan` · 版本 **2.5.2**（versionCode 252）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
+> 仓库：`shiliu-coder/tinglan` · 版本 **2.6.0**（versionCode 260）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
 
 免 root、免 Xposed。AirPods 通过经典 L2CAP（PSM `0x1001`）使用 AACP 协议，把 iPhone 上
 AirPods 的原生体验搬到安卓；Xiaomi / Redmi / POCO 通过 RCSP（RFCOMM / BLE GATT 回退）深度管理；
@@ -23,6 +23,16 @@ Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信�
 商标与非关联声明见 `TRADEMARKS.md`，隐私见 `PRIVACY.md`，安全见 `SECURITY.md`，
 AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
 爬虫、代理或云端通道读取本仓库或衍生内容。**
+
+## 2.6.0 小组件深链与构建可验证（仅 Android）
+
+> 版本 **2.6.0**（versionCode 260）。已发布 [`v2.6.0`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.6.0)（release id `503280414`），随附 `SHA256SUMS` 校验文件。
+
+- **小组件深链参数化**：桌面小组件点击不再一律回首页——2×2 电量与 4×2 设备卡的根区域点击直达「控制」页（电量详情与聆听模式所在），4×1 状态条仍进「首页」；小组件"切换模式"不可用时的兜底跳转同样落到「控制」页。`BaseWidgetProvider.openHome` 重构为参数化的 `openRoute`，所有路由仍经 `MainActivity.normalizeRoute` 校验，未知值一律回首页。
+- **build.sh 生成 SHA256SUMS**：每次构建在输出目录生成 `SHA256SUMS`（`shasum -a 256` 标准格式），随 Release 作为第二资产上传，用户可 `shasum -a 256 -c SHA256SUMS` 自行核验；应用内自更新不受影响（`pickApk` 只挑 `.apk` 资产）。
+- **可复现构建实证**：同一源码树连续两次构建输出逐字节一致（sha256 相同，APK 内全部条目时间戳归一化为 1980-01-01）；依赖条件清单与换环境核对表见新增的 [`BUILD_RESEARCH.md`](BUILD_RESEARCH.md)。
+- **fuzz 调研结论**：`cargo-fuzz` / Jazzer 均未安装，本版不引入新工具；推荐后续小版本落地"仓库内纯 Java 随机字节测试器"方案（零依赖、可挂进 test.sh），对比与理由见 `BUILD_RESEARCH.md`。
+- **验证范围**：106 项 Java 核心测试 + Rust 参考核心 86+1 项全部通过；`dist/TingLan-v2.6.0.apk`（491,555 B，SHA-256 `eaaa5839bdd3e77ee248a1d6efe24aa07ce0edf3052c40440fdabfe49fba35e1`，与 Release 资产 digest 及随附 SHA256SUMS 一致），签名证书与既往版本一致。
 
 ## 2.5.2 听力对比与心率区间（仅 Android）
 
