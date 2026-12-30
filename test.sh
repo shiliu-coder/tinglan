@@ -27,6 +27,16 @@ mkdir -p "$ROOT/build/core-test"
   "$ROOT"/test/java/com/podbridge/app/core/CoreTests.java
 "$JDK/bin/java" -cp "$ROOT/build/core-test" com.podbridge.app.core.CoreTests
 
+# 2.6.1: optional pure-Java random-byte tester for the protocol parsers
+# (fixed seed, reproducible). Enable with FUZZ=1; override rounds with FUZZ_ROUNDS.
+if [ "${FUZZ:-0}" = "1" ]; then
+  echo "▶ Java fuzz tester (FUZZ=1, ${FUZZ_ROUNDS:-2000} rounds/target)"
+  "$JDK/bin/javac" -encoding UTF-8 -d "$ROOT/build/core-test" \
+    "$ROOT"/app/src/com/podbridge/app/core/*.java \
+    "$ROOT"/test/java/com/podbridge/app/core/FuzzTests.java
+  "$JDK/bin/java" -cp "$ROOT/build/core-test" com.podbridge.app.core.FuzzTests "${FUZZ_ROUNDS:-2000}"
+fi
+
 if command -v cargo >/dev/null 2>&1; then
   echo "▶ Rust reference core tests (core/)"
   (cd "$ROOT/core" && cargo test --offline --quiet)
