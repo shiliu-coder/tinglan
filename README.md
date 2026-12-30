@@ -5,7 +5,7 @@
 >
 > 「听澜」取“聆听声澜、见微知著”之意：在 Android 上把 AirPods 的原生体验、小米 RCSP 的深度配置，
 > 以及 OPPO / 华为 / vivo 等第三方耳机的标准 BLE 能力，收进一个统一、克制、可审计的原生应用。
-> 仓库：`shiliu-coder/tinglan` · 版本 **2.5.1**（versionCode 251）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
+> 仓库：`shiliu-coder/tinglan` · 版本 **2.5.2**（versionCode 252）· 应用 ID `com.podbridge.app`（仅用于 0.9.x 无损升级）。
 
 免 root、免 Xposed。AirPods 通过经典 L2CAP（PSM `0x1001`）使用 AACP 协议，把 iPhone 上
 AirPods 的原生体验搬到安卓；Xiaomi / Redmi / POCO 通过 RCSP（RFCOMM / BLE GATT 回退）深度管理；
@@ -23,6 +23,15 @@ Battery/Device Information 服务（0x180F / 0x180A）读取电量与设备信�
 商标与非关联声明见 `TRADEMARKS.md`，隐私见 `PRIVACY.md`，安全见 `SECURITY.md`，
 AI 使用限制见 `AI_USAGE_POLICY.md`。**禁止任何 Claude / Anthropic 工具、模型、插件、MCP、
 爬虫、代理或云端通道读取本仓库或衍生内容。**
+
+## 2.5.2 听力对比与心率区间（仅 Android）
+
+> 版本 **2.5.2**（versionCode 252）。已发布 [`v2.5.2`](https://github.com/shiliu-coder/tinglan/releases/tag/v2.5.2)（release id `503272871`）。
+
+- **听力记录叠加对比**：「最近一次记录」与任意历史记录详情弹窗新增「叠加对比」，可选另一条记录以灰色细 ghost 线（左右耳平均）叠加在同一张 8 段图上，图例新增「对比」项，再点一次取消；图表无障碍描述同步带出被叠加记录。
+- **心率 CSV 区间列**：导出表头变为 `epoch_ms,time_iso,bpm,zone`，`zone` 为按配置最大心率计算的区间索引 0–5（低于目标 / 恢复 / 耐力 / 节奏 / 阈值 / 峰值），与设备页区间条同一模型。
+- **上次会话区间统计**：设备页「上次记录」行新增上次会话的区间分布摘要（如「恢复 25% · 耐力 50% · 节奏 25%」）；核心新增纯函数 `HeartRate.zoneSummary()` 与 `ZONE_NAMES`。
+- **验证范围**：106 项 Java 核心测试 + Rust 参考核心 86+1 项全部通过；`dist/TingLan-v2.5.2.apk`（491,555 B，SHA-256 `8cad0b32c6bfa7f36a39977caa877c851032c9b7cd15996c6c9291a8b2ad47f8`，与 Release 资产 digest 一致），签名证书与既往版本一致。
 
 ## 2.5.1 第三方耳机增强（仅 Android）
 
