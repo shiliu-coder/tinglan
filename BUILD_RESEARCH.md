@@ -63,6 +63,10 @@
 未来单独一个小版本落地方案 1：随机种子固定可重放、每轮解码结果做不变量断言、
 失败时打印十六进制输入便于回归。不在 v2.6.0 范围内，避免扩大本版改动面。
 
+**后续（v2.6.1，已完成）**：方案 1 已落地为 `test/java/com/podbridge/app/core/FuzzTests.java`
+（固定种子 `0x5a2bed26`，`FUZZ=1 ./test.sh` 启用，`FUZZ_ROUNDS=N` 覆盖轮数），覆盖本节列出的
+全部六个目标；100,000 轮/目标压测零违例。
+
 ## 三、v2.6.0 其余改动备忘
 
 - **Widget 深链参数化**：`PodWidgets.widgetRootRoute(kind)` —— 2×2 电量与 4×2 设备卡点击
