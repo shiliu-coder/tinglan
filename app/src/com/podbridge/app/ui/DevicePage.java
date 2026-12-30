@@ -30,6 +30,7 @@ import com.podbridge.app.core.HeartRate;
 import com.podbridge.app.core.Messages;
 import com.podbridge.app.core.Models;
 import com.podbridge.app.core.Session;
+import com.podbridge.app.core.ThirdPartyInfo;
 import com.podbridge.app.core.XiaomiProtocol;
 
 import java.util.ArrayList;
@@ -1371,8 +1372,16 @@ public final class DevicePage extends Page {
     /** Refreshes the now-playing line on bind only (never polls). */
     private void bindMediaInfo() {
         if (mediaInfo == null) return;
+        // 2.5.1: 带上播放状态（播放中 / 已暂停 …），无会话时保持原文案。
+        String state = rt.mediaPlaybackState();
         String np = rt.mediaNowPlaying();
-        syncText(mediaInfo, np == null || np.isEmpty() ? "控制手机当前播放的媒体" : np);
+        String text;
+        if (np == null || np.isEmpty()) {
+            text = state == null ? "控制手机当前播放的媒体" : "播放状态：" + state;
+        } else {
+            text = (state == null ? "" : state + " · ") + np;
+        }
+        syncText(mediaInfo, text);
     }
 
     /** Shared battery history card shown on every brand's info tab once two samples exist. */
@@ -1897,6 +1906,8 @@ public final class DevicePage extends Page {
                     .append("\n制造商：").append(emptyDash(ts.manufacturer))
                     .append("\n固件版本：").append(emptyDash(ts.firmware));
             if (!ts.softwareRevision.isEmpty()) infoText.append("\n软件版本：").append(ts.softwareRevision);
+            // 2.5.1: 0x2BED Battery Level Status（充电状态），设备未提供时不显示。
+            if (ts.batteryStatus != null) infoText.append("\n电量状态：").append(ThirdPartyInfo.describe(ts.batteryStatus));
             infoText.append("\n序列号：").append(emptyDash(ts.serial));
             if (!ts.systemId.isEmpty()) infoText.append("\nSystem ID：").append(ts.systemId);
             if (!ts.pnpId.isEmpty()) infoText.append("\nPnP ID：").append(ts.pnpId);

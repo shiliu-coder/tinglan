@@ -30,6 +30,7 @@ import com.podbridge.app.core.CapabilityMatrix;
 import com.podbridge.app.core.FastPair;
 import com.podbridge.app.core.FirmwareTimeline;
 import com.podbridge.app.core.Controls;
+import com.podbridge.app.core.ThirdPartyInfo;
 import com.podbridge.app.core.DeviceProfiles;
 import com.podbridge.app.core.Firmware;
 import com.podbridge.app.core.Frames;
@@ -322,6 +323,8 @@ public final class PodRuntime {
         public final long updatedAt;
         /** Timestamp + source of the last successful standard BLE 0x180F readback. */
         public final BatteryStamp batteryStamp;
+        /** Optional 0x2BED Battery Level Status (charging state); null when not exposed. */
+        public final ThirdPartyInfo.BatteryStatus batteryStatus;
         /** Convenience mirrors of {@link #batteryStamp}; 0 / UNKNOWN when never read back. */
         public final long batteryAt;
         public final BatteryStamp.Source batterySource;
@@ -329,7 +332,7 @@ public final class PodRuntime {
         ThirdPartyState(String name, String brandKey, String address, String manufacturer, String model,
                         String firmware, String serial, String softwareRevision, String systemId, String pnpId,
                         String error, int battery, boolean gattConnected, long updatedAt,
-                        BatteryStamp batteryStamp) {
+                        BatteryStamp batteryStamp, ThirdPartyInfo.BatteryStatus batteryStatus) {
             this.name = name == null ? "" : name;
             this.brandKey = brandKey == null ? "" : brandKey;
             this.address = address == null ? "" : address;
@@ -347,6 +350,7 @@ public final class PodRuntime {
             this.batteryStamp = batteryStamp == null ? BatteryStamp.UNKNOWN : batteryStamp;
             this.batteryAt = this.batteryStamp.at;
             this.batterySource = this.batteryStamp.source;
+            this.batteryStatus = batteryStatus;
         }
 
         public Brands.Brand brand() {
@@ -610,6 +614,7 @@ public final class PodRuntime {
     private final Object thirdPartyLock = new Object();
     private String tpName = "", tpAddress = "", tpManufacturer = "", tpModel = "", tpFirmware = "", tpSerial = "";
     private String tpSoftware = "", tpSystemId = "", tpPnpId = "";
+    private ThirdPartyInfo.BatteryStatus tpBatteryStatus;
     private String tpError = "";
     private int tpBattery = -1;
     private boolean tpGattConnected;
@@ -3471,13 +3476,13 @@ public final class PodRuntime {
     // ---- third-party earbuds (OPPO / HUAWEI / vivo, standard BLE GATT) -----
     private static ThirdPartyState emptyThirdParty() {
         return new ThirdPartyState("", "", "", "", "", "", "", "", "", "", "", -1, false, 0,
-                BatteryStamp.UNKNOWN);
+                BatteryStamp.UNKNOWN, null);
     }
 
     private ThirdPartyState buildThirdPartyLocked() {
         return new ThirdPartyState(tpName, thirdPartyBrand, tpAddress, tpManufacturer, tpModel, tpFirmware,
                 tpSerial, tpSoftware, tpSystemId, tpPnpId, tpError, tpBattery, tpGattConnected, tpUpdatedAt,
-                tpBatteryStamp);
+                tpBatteryStamp, tpBatteryStatus);
     }
 
     private void resetThirdPartyLocked(String brandKey) {
@@ -3486,6 +3491,7 @@ public final class PodRuntime {
         tpAddress = "";
         tpManufacturer = tpModel = tpFirmware = tpSerial = "";
         tpSoftware = tpSystemId = tpPnpId = "";
+        tpBatteryStatus = null;
         tpError = "";
         tpBattery = -1;
         tpGattConnected = false;
@@ -3591,6 +3597,7 @@ public final class PodRuntime {
             tpAddress = target;
             tpManufacturer = tpModel = tpFirmware = tpSerial = "";
             tpSoftware = tpSystemId = tpPnpId = "";
+            tpBatteryStatus = null;
             tpError = "";
             tpBattery = -1;
             tpGattConnected = false;
@@ -3616,6 +3623,12 @@ public final class PodRuntime {
                 @Override
                 public void onBattery(final int percent) {
                     main.post(() -> handleThirdPartyBattery(gen, percent));
+                }
+
+                @Override
+                public void onBatteryStatus(final int level, final boolean charging,
+                                            final boolean discharging, final boolean unavailable) {
+                    main.post(() -> handleThirdPartyBatteryStatus(gen, level, charging, discharging, unavailable));
                 }
 
                 @Override
@@ -3754,6 +3767,19 @@ public final class PodRuntime {
         } else if (!hit.isLow() && percent > threshold + 5 && tpBatteryAlerted) {
             tpBatteryAlerted = false;
         }
+    }
+
+    private void handleThirdPartyBatteryStatus(long gen, int level, boolean charging,
+                                               boolean discharging, boolean unavailable) {
+        if (gen != connectGeneration || !thirdPartyMode) return;
+        ThirdPartyInfo.BatteryStatus st = new ThirdPartyInfo.BatteryStatus(level, charging, discharging, unavailable);
+        synchronized (thirdPartyLock) {
+            tpBatteryStatus = st;
+            tpUpdatedAt = System.currentTimeMillis();
+            thirdPartySnap = buildThirdPartyLocked();
+        }
+        diag("thirdparty battery status (0x2BED): " + ThirdPartyInfo.describe(st));
+        publishThirdParty();
     }
 
     private void handleThirdPartyExtendedInfo(long gen, String softwareRevision, String systemId, String pnpId) {
@@ -4492,7 +4518,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(12000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.5.0 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.5.1 (Android)");
             conn.setRequestProperty("Accept", "text/html,text/plain,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IllegalStateException("HTTP " + code);
@@ -4646,7 +4672,7 @@ public final class PodRuntime {
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "TingLan/2.5.0 (Android)");
+            conn.setRequestProperty("User-Agent", "TingLan/2.5.1 (Android)");
             conn.setRequestProperty("Accept", "application/octet-stream,*/*");
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) throw new IOException("下载失败：HTTP " + code);
@@ -6382,6 +6408,15 @@ public final class PodRuntime {
     public String mediaNowPlaying() {
         try {
             return MediaKeys.nowPlaying(app);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Current playback state label (播放中 / 已暂停 …); null when no active session. */
+    public String mediaPlaybackState() {
+        try {
+            return MediaKeys.playbackStateLabel(app);
         } catch (Throwable t) {
             return null;
         }

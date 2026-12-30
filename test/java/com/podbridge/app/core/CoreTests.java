@@ -84,6 +84,7 @@ public final class CoreTests {
         testXiaomiConnectGuide();
         testFastPair();
         testAutomation();
+        testThirdPartyInfo();
         System.out.println("\n" + passed + " passed");
     }
 
@@ -2649,6 +2650,58 @@ public final class CoreTests {
             eq(Automation.describe(Automation.DISCONNECT), "断开当前耳机", "describe disconnect");
             eq(Automation.describe(Automation.CYCLE_LISTENING_MODE), "切换聆听模式", "describe cycle");
             eq(Automation.describe("nope"), "", "describe unknown");
+        });
+    }
+
+    // ---- ThirdPartyInfo (0x2BED + DIS helpers) --------------------------------
+    static void testThirdPartyInfo() {
+        check("0x2BED: level + discharging flag", () -> {
+            ThirdPartyInfo.BatteryStatus s = ThirdPartyInfo.parseBatteryLevelStatus(hex("55 02"));
+            ok(s != null, "parses");
+            eq(s.level, 85, "level");
+            ok(!s.charging, "not charging");
+            ok(s.discharging, "discharging");
+            ok(!s.unavailable, "available");
+            eq(ThirdPartyInfo.describe(s), "85% · 放电中", "describe discharging");
+        });
+        check("0x2BED: charging flag wins over discharging", () -> {
+            ThirdPartyInfo.BatteryStatus s = ThirdPartyInfo.parseBatteryLevelStatus(hex("2A 03"));
+            ok(s != null, "parses");
+            eq(s.level, 42, "level");
+            ok(s.charging, "charging");
+            ok(s.discharging, "discharging bit also set");
+            eq(ThirdPartyInfo.describe(s), "42% · 充电中", "describe charging");
+        });
+        check("0x2BED: 255 means unknown level", () -> {
+            ThirdPartyInfo.BatteryStatus s = ThirdPartyInfo.parseBatteryLevelStatus(hex("FF 01"));
+            ok(s != null, "parses");
+            eq(s.level, -1, "unknown level");
+            eq(ThirdPartyInfo.describe(s), "电量未知 · 充电中", "describe unknown level");
+        });
+        check("0x2BED: unavailable flag suppresses level", () -> {
+            ThirdPartyInfo.BatteryStatus s = ThirdPartyInfo.parseBatteryLevelStatus(hex("FF 04"));
+            ok(s != null, "parses");
+            ok(s.unavailable, "unavailable");
+            eq(ThirdPartyInfo.describe(s), "状态不可用", "describe unavailable");
+        });
+        check("0x2BED: no flags and boundary levels", () -> {
+            ThirdPartyInfo.BatteryStatus s = ThirdPartyInfo.parseBatteryLevelStatus(hex("0A 00"));
+            ok(s != null, "parses");
+            eq(ThirdPartyInfo.describe(s), "10%", "no flags");
+            eq(ThirdPartyInfo.describe(ThirdPartyInfo.parseBatteryLevelStatus(hex("64 00"))), "100%", "full");
+            eq(ThirdPartyInfo.parseBatteryLevelStatus(hex("65 00")).level, -1, "101 rejected as unknown");
+        });
+        check("0x2BED: short / null payloads rejected", () -> {
+            eq(ThirdPartyInfo.parseBatteryLevelStatus(null), null, "null");
+            eq(ThirdPartyInfo.parseBatteryLevelStatus(new byte[0]), null, "empty");
+            eq(ThirdPartyInfo.parseBatteryLevelStatus(hex("55")), null, "single octet");
+        });
+        check("ThirdPartyInfo: hex and cleanDis helpers", () -> {
+            eq(ThirdPartyInfo.hex(hex("4C B1 6C")), "4CB16C", "hex");
+            eq(ThirdPartyInfo.hex(null), "", "hex null");
+            eq(ThirdPartyInfo.hex(new byte[0]), "", "hex empty");
+            eq(ThirdPartyInfo.cleanDis("OPPO\0\0  "), "OPPO", "clean dis");
+            eq(ThirdPartyInfo.cleanDis(null), "", "clean null");
         });
     }
 

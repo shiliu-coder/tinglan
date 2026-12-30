@@ -133,6 +133,34 @@ final class MediaKeys {
         }
     }
 
+    /** Human-readable playback state of the current session; null when no session exists. */
+    static String playbackStateLabel(Context ctx) {
+        try {
+            MediaSessionManager msm = (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (msm == null) return null;
+            ComponentName listener = new ComponentName(ctx, PodNotificationListener.class);
+            List<MediaController> sessions = msm.getActiveSessions(listener);
+            MediaController controller = pickController(sessions);
+            if (controller == null) return null;
+            PlaybackState ps = controller.getPlaybackState();
+            if (ps == null) return null;
+            switch (ps.getState()) {
+                case PlaybackState.STATE_PLAYING: return "播放中";
+                case PlaybackState.STATE_PAUSED: return "已暂停";
+                case PlaybackState.STATE_BUFFERING: return "缓冲中";
+                case PlaybackState.STATE_CONNECTING: return "连接中";
+                case PlaybackState.STATE_STOPPED: return "已停止";
+                case PlaybackState.STATE_FAST_FORWARDING: return "快进中";
+                case PlaybackState.STATE_REWINDING: return "快退中";
+                case PlaybackState.STATE_SKIPPING_TO_NEXT: return "切歌中";
+                case PlaybackState.STATE_SKIPPING_TO_PREVIOUS: return "切歌中";
+                default: return null;
+            }
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     private static MediaController pickController(List<MediaController> sessions) {
         if (sessions == null || sessions.isEmpty()) return null;
         MediaController fallback = null;
