@@ -11,8 +11,10 @@ import com.podbridge.app.core.CapabilityMatrix;
  * Shared receiver logic for the three TingLan widgets.
  *
  * <p>Cold taps never connect automatically: an unconnected / cold / unsupported tap
- * opens the app at route=home, while a connected hot runtime with matrix + runtime
- * mode support cycles the listening mode. The per-install token check stays intact.</p>
+ * opens the app at a parameterized route (2.6.0: the cycle fallback lands on the
+ * control page where the mode lives), while a connected hot runtime with matrix +
+ * runtime mode support cycles the listening mode. The per-install token check stays
+ * intact.</p>
  */
 public abstract class BaseWidgetProvider extends AppWidgetProvider {
     @Override
@@ -34,7 +36,9 @@ public abstract class BaseWidgetProvider extends AppWidgetProvider {
                         && controllable && rt.modeControllable()) {
                     rt.cycleListeningMode();
                 } else {
-                    openHome(context);
+                    // 2.6.0: the cycle pill only exists on the device/status widgets, and the
+                    // mode switch lives on the control page — deep-link there instead of home.
+                    openRoute(context, "control");
                 }
                 PodWidgets.updateAll(context);
                 return;
@@ -51,12 +55,13 @@ public abstract class BaseWidgetProvider extends AppWidgetProvider {
         }
     }
 
-    private static void openHome(Context context) {
+    /** 2.6.0: parameterized deep link; MainActivity.normalizeRoute validates unknown keys to home. */
+    static void openRoute(Context context, String route) {
         try {
             Intent open = new Intent(context, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
                             | Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    .putExtra("route", "home")
+                    .putExtra("route", route)
                     .putExtra("noAutoConnect", true);
             context.startActivity(open);
         } catch (Throwable ignored) {

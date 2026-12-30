@@ -100,8 +100,13 @@ apksigner sign --ks "$KEY" --ks-pass "pass:$PASS" --ks-key-alias podbridge --key
   --out "$WORK/signed.apk" "$WORK/aligned.apk"
 cp "$WORK/signed.apk" "$OUT"
 
+# 2.6.0: publish a checksum file next to the APK (shasum -a 256 format); upload it
+# alongside the release asset so users can verify downloads out-of-band.
+( cd "$OUT_DIR" && shasum -a 256 "$APK" > SHA256SUMS )
+
 echo
 echo "✔ $OUT"
 apksigner verify --print-certs "$OUT" | head -3
 aapt dump badging "$OUT" | grep -E "^package|sdkVersion|application-label|launchable" | head -5
-ls -la "$OUT"
+ls -la "$OUT" "$OUT_DIR/SHA256SUMS"
+cat "$OUT_DIR/SHA256SUMS"

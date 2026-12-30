@@ -355,12 +355,22 @@ public final class PodWidgets {
 
         Intent open = new Intent(ctx, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .putExtra("route", "home")
+                .putExtra("route", widgetRootRoute(kind))
                 .putExtra("noAutoConnect", true);
         rv.setOnClickPendingIntent(R.id.w_root, PendingIntent.getActivity(ctx, 20 + kind, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         rv.setContentDescription(R.id.w_root, fullDescription(snap, kind, now));
         return rv;
+    }
+
+    /**
+     * 2.6.0 deep-link parameterization: where a widget root tap lands. The battery and
+     * device-card widgets open the control page (battery detail + listening mode live
+     * there); the status strip keeps opening home. MainActivity.normalizeRoute validates
+     * the key, so an unknown value can never strand the user.
+     */
+    static String widgetRootRoute(int kind) {
+        return kind == 2 ? "home" : "control";
     }
 
     private static int accentIndex(Context ctx) {
